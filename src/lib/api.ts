@@ -1,0 +1,288 @@
+export type Rating = 1 | 2 | 3 | 4;
+export type CardState = "new" | "learning" | "review" | "relearning";
+export type DiagramType = "none" | "svg" | "ascii" | "image";
+
+export interface DomainDTO {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+  color: string;
+  icon: string;
+  createdAt: string;
+  totalCards: number;
+  dueCards: number;
+  masteredCards: number;
+}
+
+export interface IntervalPreview {
+  rating: Rating;
+  label: string;
+  scheduledDays: number;
+  dueAt: string;
+  nextState: CardState;
+}
+
+export type IntervalPreviews = Record<Rating, IntervalPreview>;
+
+export interface CardDTO {
+  id: number;
+  domainId: number;
+  domainSlug: string;
+  domainName: string;
+  domainColor: string;
+  domainIcon: string;
+  term: string;
+  termSlug: string;
+  shortDefinition: string;
+  paraphraseTrigger: string;
+  example: string;
+  diagramType: DiagramType;
+  diagramContent: string;
+  sourceSignal: string;
+  tags: string[];
+  state: CardState;
+  dueAt: string;
+  stability: number;
+  difficulty: number;
+  elapsedDays: number;
+  scheduledDays: number;
+  reps: number;
+  lapses: number;
+  lastReviewAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CardWithPreviewsDTO extends CardDTO {
+  intervalPreviews: IntervalPreviews;
+}
+
+export interface ReviewLogDTO {
+  id: number;
+  cardId: number;
+  rating: Rating;
+  stateBefore: CardState;
+  stateAfter: CardState;
+  stabilityBefore: number;
+  stabilityAfter: number;
+  difficultyBefore: number;
+  difficultyAfter: number;
+  scheduledDays: number;
+  reviewedAt: string;
+}
+
+export interface DailyStatsDTO {
+  dueNow: number;
+  dueToday: number;
+  reviewedToday: number;
+  currentStreakDays: number;
+}
+
+export interface DueResponse {
+  cards: CardWithPreviewsDTO[];
+  totalDue: number;
+  counts: {
+    overdue: number;
+    learning: number;
+    newCards: number;
+  };
+}
+
+export interface AnswerResponse {
+  card: CardWithPreviewsDTO;
+  reviewLog: ReviewLogDTO;
+  intervalPreviews: IntervalPreviews;
+  dailyStats: DailyStatsDTO;
+}
+
+export interface CardsListResponse {
+  cards: CardDTO[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface DomainMasteryDTO {
+  id: number;
+  slug: string;
+  name: string;
+  color: string;
+  icon: string;
+  totalCards: number;
+  newCards: number;
+  learningCards: number;
+  reviewCards: number;
+  masteredCards: number;
+  dueCards: number;
+  masteryPercent: number;
+}
+
+export interface HistoryDayDTO {
+  date: string;
+  reviews: number;
+  again: number;
+  hard: number;
+  good: number;
+  easy: number;
+}
+
+export interface CurationRunDTO {
+  id: number;
+  source: string;
+  summary: string;
+  cardsAdded: number;
+  cardsUpdated: number;
+  ranAt: string;
+}
+
+export interface StatsResponse {
+  totalCards: number;
+  dueNow: number;
+  dueToday: number;
+  reviewedToday: number;
+  currentStreakDays: number;
+  stateBreakdown: {
+    new: number;
+    learning: number;
+    review: number;
+    relearning: number;
+    mastered: number;
+  };
+  domainMastery: DomainMasteryDTO[];
+  history14Days: HistoryDayDTO[];
+  recentCurationRuns: CurationRunDTO[];
+}
+
+export interface CreateCardInput {
+  domainSlug: string;
+  term: string;
+  shortDefinition: string;
+  paraphraseTrigger?: string;
+  example?: string;
+  diagramType?: DiagramType;
+  diagramContent?: string;
+  sourceSignal?: string;
+  tags?: string[];
+}
+
+export type UpdateCardInput = Partial<CreateCardInput>;
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, init);
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const message =
+      payload &&
+      typeof payload === "object" &&
+      "error" in payload &&
+      typeof (payload as { error: unknown }).error === "string"
+        ? (payload as { error: string }).error
+        : `Request failed with status ${response.status}`;
+    throw new ApiError(message, response.status);
+  }
+
+  return payload as T;
+}
+
+export async function fetchDomains(signal?: AbortSignal): Promise<DomainDTO[]> {
+  const data = await requestJson<{ domains: DomainDTO[] }>("/api/domains", { signal });
+  return data.domains;
+}
+
+export async function fetchDueCards(
+  params?: { domain?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<DueResponse> {
+  const query = new URLSearchParams();
+  if (params?.domain) query.set("domain", params.domain);
+  if (params?.limit) query.set("limit", String(params.limit));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return requestJson<DueResponse>(`/api/review/due${suffix}`, { signal });
+}
+
+export async function submitReviewAnswer(
+  cardId: number,
+  rating: Rating,
+): Promise<AnswerResponse> {
+  return requestJson<AnswerResponse>("/api/review/answer", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cardId, rating }),
+  });
+}
+
+export async function fetchCards(
+  params?: {
+    domain?: string;
+    q?: string;
+    state?: CardState | "";
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal,
+): Promise<CardsListResponse> {
+  const query = new URLSearchParams();
+  if (params?.domain) query.set("domain", params.domain);
+  if (params?.q?.trim()) query.set("q", params.q.trim());
+  if (params?.state) query.set("state", params.state);
+  if (params?.limit !== undefined) query.set("limit", String(params.limit));
+  if (params?.offset !== undefined) query.set("offset", String(params.offset));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return requestJson<CardsListResponse>(`/api/cards${suffix}`, { signal });
+}
+
+export async function fetchCardById(
+  id: number,
+  signal?: AbortSignal,
+): Promise<CardWithPreviewsDTO> {
+  const data = await requestJson<{ card: CardWithPreviewsDTO }>(`/api/cards/${id}`, { signal });
+  return data.card;
+}
+
+export async function createCard(input: CreateCardInput): Promise<CardWithPreviewsDTO> {
+  const data = await requestJson<{ card: CardWithPreviewsDTO }>("/api/cards", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return data.card;
+}
+
+export async function updateCard(
+  id: number,
+  input: UpdateCardInput,
+): Promise<CardWithPreviewsDTO> {
+  const data = await requestJson<{ card: CardWithPreviewsDTO }>(`/api/cards/${id}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return data.card;
+}
+
+export async function deleteCard(id: number): Promise<{ deleted: true; id: number }> {
+  return requestJson<{ deleted: true; id: number }>(`/api/cards/${id}`, {
+    method: "DELETE",
+  });
+}
+
+export async function fetchStats(signal?: AbortSignal): Promise<StatsResponse> {
+  return requestJson<StatsResponse>("/api/stats", { signal });
+}
