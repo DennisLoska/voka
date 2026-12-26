@@ -66,7 +66,7 @@ if (isMain) {
   }
 
   try {
-    const summary = upsertDeckFile(fileArg, process.env.VOCA_DB_PATH);
+    const summary = upsertDeckFile(fileArg, process.env.VOKA_DB_PATH);
     console.log(JSON.stringify(summary));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

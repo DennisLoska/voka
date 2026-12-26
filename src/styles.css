@@ -25,11 +25,11 @@ body,
 }
 
 /* 3D Flashcard Flip Stage */
-.voca-scene {
+.voka-scene {
   perspective: 1200px;
 }
 
-.voca-card-inner {
+.voka-card-inner {
   display: grid;
   position: relative;
   width: 100%;
@@ -38,35 +38,35 @@ body,
   will-change: transform;
 }
 
-.voca-card-inner.is-flipped {
+.voka-card-inner.is-flipped {
   transform: rotateY(180deg);
 }
 
-.voca-card-face {
+.voka-card-face {
   grid-area: 1 / 1;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
   min-width: 0;
 }
 
-.voca-card-face-front {
+.voka-card-face-front {
   transform: rotateY(0deg);
 }
 
-.voca-card-face-back {
+.voka-card-face-back {
   transform: rotateY(180deg);
 }
 
-.voca-card-inner.is-flipped .voca-card-face-front {
+.voka-card-inner.is-flipped .voka-card-face-front {
   pointer-events: none;
 }
 
-.voca-card-inner:not(.is-flipped) .voca-card-face-back {
+.voka-card-inner:not(.is-flipped) .voka-card-face-back {
   pointer-events: none;
 }
 
 /* Tactile card advance animations */
-@keyframes voca-card-enter {
+@keyframes voka-card-enter {
   0% {
     opacity: 0;
     transform: translateY(10px) scale(0.985);
@@ -77,7 +77,7 @@ body,
   }
 }
 
-@keyframes voca-card-exit-good {
+@keyframes voka-card-exit-good {
   0% {
     opacity: 1;
     transform: translateX(0) scale(1);
@@ -88,7 +88,7 @@ body,
   }
 }
 
-@keyframes voca-card-exit-again {
+@keyframes voka-card-exit-again {
   0% {
     opacity: 1;
     transform: translateX(0) scale(1);
@@ -99,20 +99,20 @@ body,
   }
 }
 
-.voca-card-enter {
-  animation: voca-card-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+.voka-card-enter {
+  animation: voka-card-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.voca-card-exit-good {
-  animation: voca-card-exit-good 160ms ease-in forwards;
+.voka-card-exit-good {
+  animation: voka-card-exit-good 160ms ease-in forwards;
 }
 
-.voca-card-exit-again {
-  animation: voca-card-exit-again 160ms ease-in forwards;
+.voka-card-exit-again {
+  animation: voka-card-exit-again 160ms ease-in forwards;
 }
 
 /* Inline SVG diagram scaling */
-.voca-diagram-svg svg {
+.voka-diagram-svg svg {
   display: block;
   width: 100%;
   max-width: 100%;
@@ -120,42 +120,42 @@ body,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .voca-card-inner {
+  .voka-card-inner {
     transition: none;
     transform-style: flat;
   }
 
-  .voca-card-inner.is-flipped {
+  .voka-card-inner.is-flipped {
     transform: none;
   }
 
-  .voca-card-face {
+  .voka-card-face {
     transition: opacity 150ms ease;
     backface-visibility: visible;
     -webkit-backface-visibility: visible;
   }
 
-  .voca-card-face-front {
+  .voka-card-face-front {
     transform: none;
     opacity: 1;
   }
 
-  .voca-card-face-back {
+  .voka-card-face-back {
     transform: none;
     opacity: 0;
   }
 
-  .voca-card-inner.is-flipped .voca-card-face-front {
+  .voka-card-inner.is-flipped .voka-card-face-front {
     opacity: 0;
   }
 
-  .voca-card-inner.is-flipped .voca-card-face-back {
+  .voka-card-inner.is-flipped .voka-card-face-back {
     opacity: 1;
   }
 
-  .voca-card-enter,
-  .voca-card-exit-good,
-  .voca-card-exit-again {
+  .voka-card-enter,
+  .voka-card-exit-good,
+  .voka-card-exit-again {
     animation: none;
   }
 }

@@ -23,7 +23,7 @@ import {
   Toaster,
   type IconProps,
 } from "@pelen/kit/ui";
-import { VocaLogo } from "./components/VocaBrand.tsx";
+import { VokaLogo } from "./components/VokaBrand.tsx";
 import { fetchStats } from "./lib/api.ts";
 import { IconBarChart, IconBookOpen, IconLayers } from "./lib/domain-style.tsx";
 import { currentPath, navigate, useHistorySync } from "./lib/router.ts";
@@ -50,15 +50,15 @@ const KNOWN_PATHS = new Set(NAV_ITEMS.map((item) => item.path));
 function titleForPath(path: string): string {
   switch (path) {
     case "/":
-      return "Review - Voca";
+      return "Review - Voka";
     case "/glossary":
-      return "Glossary - Voca";
+      return "Glossary - Voka";
     case "/stats":
-      return "Stats - Voca";
+      return "Stats - Voka";
     case "/settings":
-      return "Settings - Voca";
+      return "Settings - Voka";
     default:
-      return "Not Found - Voca";
+      return "Not Found - Voka";
   }
 }
 
@@ -111,8 +111,8 @@ function AppContent(): JSX.Element {
             onClick={() => navigate("/")}
             class="inline-flex min-h-[44px] items-center gap-2.5 rounded-lg pr-2 text-left transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
-            <VocaLogo size={28} />
-            <span class="text-base font-semibold tracking-tight text-foreground">Voca</span>
+            <VokaLogo size={28} />
+            <span class="text-base font-semibold tracking-tight text-foreground">Voka</span>
             <Show when={dueNow() > 0}>
               <Badge
                 variant="secondary"

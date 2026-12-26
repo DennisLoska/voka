@@ -1,21 +1,21 @@
-# Voca
+# Voka
 
 Personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabulary and concept mastery web app built with SolidJS, Hono, Bun SQLite (`bun:sqlite`), and `@pelen/kit@0.6.0`.
 
-Voca turns paraphrased ideas, newly encountered engineering concepts, and custom domain decks into quick daily recall sessions accessible on desktop and phone (including over Tailscale or a local network).
+Voka turns paraphrased ideas, newly encountered engineering concepts, and custom domain decks into quick daily recall sessions accessible on desktop and phone (including over Tailscale or a local network).
 
 ## Highlights
 
 - **FSRS-5 Spaced-Repetition Engine (`server/fsrs.ts`):** Tracks `new`, `learning`, `review`, and `relearning` states with 4 ratings (`Again`, `Hard`, `Good`, `Easy`), live interval previews, stability/difficulty updates, full `review_logs`, mastery counts, and daily study streaks.
-- **12-Factor Data Separation:** The tracked repository ships only application code, tests, ops templates, and a small generic sample deck (`seed/initial-deck.json`: 15 cards across 3 domains). Personal decks and your live SQLite database live in gitignored `data/` and are configured via `VOCA_DB_PATH` and `VOCA_SEED_PATH` (or upserted via `scripts/upsert-cards.ts`).
+- **12-Factor Data Separation:** The tracked repository ships only application code, tests, ops templates, and a small generic sample deck (`seed/initial-deck.json`: 15 cards across 3 domains). Personal decks and your live SQLite database live in gitignored `data/` and are configured via `VOKA_DB_PATH` and `VOKA_SEED_PATH` (or upserted via `scripts/upsert-cards.ts`).
 - **Domain-Agnostic Architecture:** Domains are loaded dynamically from SQLite. Create any domains you want via your own seed file, curation batches, or the UI.
 - **Mobile-First 3D Card-Flip UI (`src/`):** Built on SolidJS and `@pelen/kit/ui` themes with responsive study controls, keyboard shortcuts, domain filtering, deck browsing/search, card editing/creation, and progress stats.
 - **Automated Daily Curation Template (`docs/curation-workflow.md`):** A ready-to-schedule, domain-agnostic curation prompt mines recent work sessions for vocabulary gaps and high-leverage concepts, deduplicates against SQLite, and upserts batches via `scripts/upsert-cards.ts` without resetting FSRS progress.
-- **Self-Contained Bun + SQLite Deployment (`deploy/voca.service`):** Single Bun process serving the built Vite SPA and Hono REST API backed by WAL-mode SQLite, installed dynamically via `scripts/deploy-local.sh`.
+- **Self-Contained Bun + SQLite Deployment (`deploy/voka.service`):** Single Bun process serving the built Vite SPA and Hono REST API backed by WAL-mode SQLite, installed dynamically via `scripts/deploy-local.sh`.
 
 ## Sample Public Deck (`seed/initial-deck.json`)
 
-On first startup against an empty database, Voca auto-seeds from `VOCA_SEED_PATH` (defaulting to `seed/initial-deck.json`). The tracked sample deck contains 15 cards across 3 generic domains with inline `currentColor` SVGs and compact ASCII diagrams:
+On first startup against an empty database, Voka auto-seeds from `VOKA_SEED_PATH` (defaulting to `seed/initial-deck.json`). The tracked sample deck contains 15 cards across 3 generic domains with inline `currentColor` SVGs and compact ASCII diagrams:
 
 | Domain Slug | Domain Name | Sample Cards |
 | --- | --- | --- |
@@ -29,13 +29,13 @@ Keep all personal decks and SQLite databases inside the gitignored `data/` direc
 
 1. Save your personal deck JSON to `data/personal-deck.json` (matching the schema in `seed/initial-deck.json`).
 2. Configure startup auto-seeding via environment variables (in `.env` or your service unit):
-   - `VOCA_DB_PATH=data/voca.sqlite` (SQLite database path)
-   - `VOCA_SEED_PATH=data/personal-deck.json` (used only when the `cards` table is empty)
-   - Or set `VOCA_SEED_PATH=none` to skip auto-seeding and start with an empty database.
+   - `VOKA_DB_PATH=data/voka.sqlite` (SQLite database path)
+   - `VOKA_SEED_PATH=data/personal-deck.json` (used only when the `cards` table is empty)
+   - Or set `VOKA_SEED_PATH=none` to skip auto-seeding and start with an empty database.
 3. Or upsert any deck/batch incrementally at any time without losing FSRS progress:
 
 ```sh
-VOCA_DB_PATH=data/voca.sqlite bun run scripts/upsert-cards.ts data/personal-deck.json
+VOKA_DB_PATH=data/voka.sqlite bun run scripts/upsert-cards.ts data/personal-deck.json
 ```
 
 ## Local Development & Verification
@@ -62,7 +62,7 @@ Verification & quality scripts:
 
 ## REST API Overview
 
-All Voca endpoints live under `/api`:
+All Voka endpoints live under `/api`:
 
 | Endpoint | Description |
 | --- | --- |
@@ -83,17 +83,17 @@ All Voca endpoints live under `/api`:
 | Path | Responsibility |
 | --- | --- |
 | `src/` | SolidJS frontend views, components, router, and `@pelen/kit` styles |
-| `server/main.ts` | Production Bun HTTP server (`dist/` + `/api/*`, auto-seed on empty DB via `VOCA_SEED_PATH`) |
-| `server/app.ts` | Hono app mounting Voca routes and Pelen server features |
-| `server/db.ts` | SQLite schema (`domains`, `cards`, `review_logs`, `curation_runs`), `VOCA_SEED_PATH` seeding, and idempotent upserts |
+| `server/main.ts` | Production Bun HTTP server (`dist/` + `/api/*`, auto-seed on empty DB via `VOKA_SEED_PATH`) |
+| `server/app.ts` | Hono app mounting Voka routes and Pelen server features |
+| `server/db.ts` | SQLite schema (`domains`, `cards`, `review_logs`, `curation_runs`), `VOKA_SEED_PATH` seeding, and idempotent upserts |
 | `server/fsrs.ts` | FSRS-5 scheduling math and interval previews |
-| `server/routes/voca.ts` | Voca REST API handlers and input validation |
+| `server/routes/voka.ts` | Voka REST API handlers and input validation |
 | `seed/initial-deck.json` | Generic 15-card public sample deck (3 domains) |
 | `scripts/upsert-cards.ts` | CLI deck/batch upserter |
 | `scripts/check-emdash.ts` | Repository-wide U+2014 emdash guard |
 | `scripts/check-public-hygiene.ts` | Git-tracked public-hygiene guard (paths, private IPs, secrets, personal identifiers) |
 | `scripts/deploy-local.sh` | Local build, dynamic systemd unit rendering/install, restart, and health check |
-| `deploy/voca.service` | Parameterized user systemd unit template |
+| `deploy/voka.service` | Parameterized user systemd unit template |
 | `docs/curation-workflow.md` | Generic daily curation prompt template and batch schema |
 | `tests/` | Unit, API, FSRS, seed-deck, emdash, hygiene, and smoke tests |
 
@@ -102,28 +102,28 @@ All Voca endpoints live under `/api`:
 From your primary local checkout (not a temporary git worktree):
 
 ```sh
-cd <path-to-voca>
+cd <path-to-voka>
 ./scripts/deploy-local.sh
 ```
 
-`scripts/deploy-local.sh` auto-detects the repository root, builds `dist/`, renders `deploy/voca.service` into `~/.config/systemd/user/voca.service`, reloads systemd, enables and restarts `voca.service`, verifies `/api/health`, and prints the local URL (plus the Tailscale URL if `tailscale` is installed).
+`scripts/deploy-local.sh` auto-detects the repository root, builds `dist/`, renders `deploy/voka.service` into `~/.config/systemd/user/voka.service`, reloads systemd, enables and restarts `voka.service`, verifies `/api/health`, and prints the local URL (plus the Tailscale URL if `tailscale` is installed).
 
 Configurable environment variables for `scripts/deploy-local.sh` (and `.env` / runtime):
 
-- `VOCA_HOST` / `HOST`: Bind address (default `0.0.0.0`).
-- `VOCA_PORT` / `PORT`: Listen port (default `3010`).
-- `VOCA_DB_PATH`: SQLite path (default `<repo>/data/voca.sqlite`).
-- `VOCA_SEED_PATH`: Startup seed deck JSON (default `<repo>/data/personal-deck.json` if present, else `<repo>/seed/initial-deck.json`; set to `none` to disable auto-seeding).
+- `VOKA_HOST` / `HOST`: Bind address (default `0.0.0.0`).
+- `VOKA_PORT` / `PORT`: Listen port (default `3010`).
+- `VOKA_DB_PATH`: SQLite path (default `<repo>/data/voka.sqlite`).
+- `VOKA_SEED_PATH`: Startup seed deck JSON (default `<repo>/data/personal-deck.json` if present, else `<repo>/seed/initial-deck.json`; set to `none` to disable auto-seeding).
 - `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENCODE_API_KEY`: Optional keys in gitignored `.env` for Pelen chat features; with none set, chat runs in Offline Mode.
-- Logs: `~/.cache/voca/voca.log`
+- Logs: `~/.cache/voka/voka.log`
 
 ## Daily Curation Workflow
 
-See [docs/curation-workflow.md](docs/curation-workflow.md) for the ready-to-schedule **Voca Daily Curator** template. You can also upsert any curated JSON batch manually:
+See [docs/curation-workflow.md](docs/curation-workflow.md) for the ready-to-schedule **Voka Daily Curator** template. You can also upsert any curated JSON batch manually:
 
 ```sh
 bun scripts/check-emdash.ts /tmp/batch.json
-VOCA_DB_PATH=data/voca.sqlite bun run scripts/upsert-cards.ts /tmp/batch.json
+VOKA_DB_PATH=data/voka.sqlite bun run scripts/upsert-cards.ts /tmp/batch.json
 ```
 
 See [AGENTS.md](AGENTS.md) for agent conventions and the full Verification Matrix.

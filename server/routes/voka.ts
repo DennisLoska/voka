@@ -92,7 +92,7 @@ export interface DailyStatsDTO {
   currentStreakDays: number;
 }
 
-export interface VocaRoutesOptions {
+export interface VokaRoutesOptions {
   now?: () => Date;
 }
 
@@ -377,12 +377,12 @@ function getCardById(db: Database, id: number): CardWithDomainRow | null {
     .get(id);
 }
 
-/** Creates the Hono sub-app serving all Voca REST API endpoints under `/api`. */
-export function createVocaRoutes(db: Database, options: VocaRoutesOptions = {}): Hono {
+/** Creates the Hono sub-app serving all Voka REST API endpoints under `/api`. */
+export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}): Hono {
   const app = new Hono();
   const getNow = options.now ?? (() => new Date());
 
-  // Same-origin and JSON Content-Type guard scoped strictly to Voca mutating routes
+  // Same-origin and JSON Content-Type guard scoped strictly to Voka mutating routes
   // (never intercepts Pelen routes such as binary uploads to /api/chat/attachments).
   const guardVocaMutation = async (c: Context, next: () => Promise<void>) => {
     const method = c.req.method.toUpperCase();
@@ -409,7 +409,7 @@ export function createVocaRoutes(db: Database, options: VocaRoutesOptions = {}):
     if (isUniqueConstraintError(err)) {
       return c.json({ error: "A card with this term already exists in this domain" }, 409);
     }
-    console.error("[voca:api]", err instanceof Error ? err.name : "unknown");
+    console.error("[voka:api]", err instanceof Error ? err.name : "unknown");
     return c.json({ error: "Internal server error" }, 500);
   });
 

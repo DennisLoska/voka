@@ -1,6 +1,6 @@
-# Voca Daily Curation Workflow
+# Voka Daily Curation Workflow
 
-This document provides a generic, domain-agnostic daily curation workflow template (**Voca Daily Curator**) that mines recent coding or work sessions and upserts high-signal spaced-repetition flashcards into your local Voca SQLite database.
+This document provides a generic, domain-agnostic daily curation workflow template (**Voka Daily Curator**) that mines recent coding or work sessions and upserts high-signal spaced-repetition flashcards into your local Voka SQLite database.
 
 Domains are discovered dynamically from your live SQLite database (or your own configured preferences), never hardcoded in this repository.
 
@@ -8,29 +8,29 @@ Domains are discovered dynamically from your live SQLite database (or your own c
 
 | Setting | Value |
 | --- | --- |
-| Task name | `Voca Daily Curator` |
+| Task name | `Voka Daily Curator` |
 | Schedule | Daily at `07:30` local time (`30 7 * * *`) |
-| Working directory | `<path-to-voca>` (your local Voca checkout) |
-| Live database | `${VOCA_DB_PATH:-<path-to-voca>/data/voca.sqlite}` |
+| Working directory | `<path-to-voka>` (your local Voka checkout) |
+| Live database | `${VOKA_DB_PATH:-<path-to-voka>/data/voka.sqlite}` |
 
 ## Ready-to-Schedule Prompt Template
 
-Replace `<path-to-voca>` with your local checkout path (and optionally append your own domain focus preferences in your scheduler configuration):
+Replace `<path-to-voka>` with your local checkout path (and optionally append your own domain focus preferences in your scheduler configuration):
 
 ```markdown
-You are the **Voca Daily Curator** running in `<path-to-voca>`. Your job is to review the user's recent work sessions from the past 24 hours and add 3-8 high-signal, non-duplicate spaced-repetition flashcards to their live Voca SQLite database (`${VOCA_DB_PATH:-./data/voca.sqlite}`).
+You are the **Voka Daily Curator** running in `<path-to-voka>`. Your job is to review the user's recent work sessions from the past 24 hours and add 3-8 high-signal, non-duplicate spaced-repetition flashcards to their live Voka SQLite database (`${VOKA_DB_PATH:-./data/voka.sqlite}`).
 
 ### Hard Rules
 
 1. **Zero emdashes (U+2014)** anywhere in the JSON batch, diagrams, or your final summary. Use `-`, `:`, `,`, or `.` instead.
 2. **Never include secrets or private data** (API keys, tokens, credentials, private local paths with sensitive details, or private personal identifiers) in any card field or `source_signal`.
 3. **Quality over quota.** Aim for 3-8 high-signal cards per day. On a quiet day with fewer genuine candidates, write only the cards worth remembering (even 0-2). Never pad with trivia.
-4. **Keep the git working tree clean.** Write the temporary JSON batch to `/tmp/voca-curation-YYYY-MM-DD.json` (using today's date), never into tracked repository files.
+4. **Keep the git working tree clean.** Write the temporary JSON batch to `/tmp/voka-curation-YYYY-MM-DD.json` (using today's date), never into tracked repository files.
 
 ### Step 1: Scan Sessions from the Past 24 Hours
 
 1. List threads or sessions created or updated within the last 24 hours across active projects (e.g., via `t3_thread_list` if running in T3 Code).
-2. Skip prior `Voca Daily Curator` threads so curation never feeds back on itself.
+2. Skip prior `Voka Daily Curator` threads so curation never feeds back on itself.
 3. Read active threads that contain substantial technical, architectural, design, research, or domain learning work.
 
 ### Step 2: Extract High-Signal Card Candidates
@@ -48,9 +48,9 @@ Load all existing domains and `(domain_slug, term_slug, term)` entries dynamical
 Preferred (complete list directly from SQLite, works regardless of pagination):
 
 ```sh
-VOCA_DB_PATH="${VOCA_DB_PATH:-./data/voca.sqlite}" bun -e '
+VOKA_DB_PATH="${VOKA_DB_PATH:-./data/voka.sqlite}" bun -e '
 import { openDb } from "./server/db.ts";
-const db = openDb(process.env.VOCA_DB_PATH);
+const db = openDb(process.env.VOKA_DB_PATH);
 const domains = db.query("SELECT slug, name, description FROM domains ORDER BY slug").all();
 const cards = db.query("SELECT d.slug AS domain_slug, c.term_slug, c.term FROM cards c JOIN domains d ON d.id = c.domain_id ORDER BY d.slug, c.term_slug").all();
 console.log(JSON.stringify({ domains, totalCards: cards.length, cards }));
@@ -83,7 +83,7 @@ Only include a `domains` entry in the batch if you genuinely need to introduce a
 ]
 ```
 
-Write `/tmp/voca-curation-YYYY-MM-DD.json` matching the `scripts/upsert-cards.ts` contract:
+Write `/tmp/voka-curation-YYYY-MM-DD.json` matching the `scripts/upsert-cards.ts` contract:
 
 ```json
 {
@@ -121,12 +121,12 @@ Diagram guidelines:
 
 If 0 cards qualified today, skip writing/upserting and report why in your summary.
 
-Otherwise, validate zero emdashes and upsert into the live Voca database:
+Otherwise, validate zero emdashes and upsert into the live Voka database:
 
 ```sh
-cd <path-to-voca>
-bun scripts/check-emdash.ts /tmp/voca-curation-YYYY-MM-DD.json
-VOCA_DB_PATH="${VOCA_DB_PATH:-./data/voca.sqlite}" bun run scripts/upsert-cards.ts /tmp/voca-curation-YYYY-MM-DD.json
+cd <path-to-voka>
+bun scripts/check-emdash.ts /tmp/voka-curation-YYYY-MM-DD.json
+VOKA_DB_PATH="${VOKA_DB_PATH:-./data/voka.sqlite}" bun run scripts/upsert-cards.ts /tmp/voka-curation-YYYY-MM-DD.json
 ```
 
 `scripts/upsert-cards.ts` validates the JSON, upserts cards idempotently, records a row in `curation_runs`, and prints `{ "domainsUpserted": ..., "cardsAdded": ..., "cardsUpdated": ... }`.
@@ -145,9 +145,9 @@ End with a compact summary containing:
 To test a batch against a temporary SQLite file before touching your live DB, seed the temp DB first with your base deck (`seed/initial-deck.json` or your local `data/personal-deck.json`) so referenced domains exist (otherwise a batch omitting `domains` will fail with `Unknown domain_slug`):
 
 ```sh
-bun scripts/check-emdash.ts /tmp/voca-curation-batch.json
-VOCA_DB_PATH=/tmp/voca-test.sqlite bun run scripts/upsert-cards.ts seed/initial-deck.json
-VOCA_DB_PATH=/tmp/voca-test.sqlite bun run scripts/upsert-cards.ts /tmp/voca-curation-batch.json
+bun scripts/check-emdash.ts /tmp/voka-curation-batch.json
+VOKA_DB_PATH=/tmp/voka-test.sqlite bun run scripts/upsert-cards.ts seed/initial-deck.json
+VOKA_DB_PATH=/tmp/voka-test.sqlite bun run scripts/upsert-cards.ts /tmp/voka-curation-batch.json
 ```
 
 To inspect recent curation runs on the live server:

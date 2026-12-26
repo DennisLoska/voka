@@ -2,7 +2,7 @@ import { createSignal } from "solid-js";
 
 export type FlipDirection = "term-first" | "paraphrase-first";
 
-const FLIP_DIRECTION_KEY = "voca-flip-direction";
+const FLIP_DIRECTION_KEY = "voka-flip-direction";
 
 function readStoredFlipDirection(): FlipDirection {
   if (typeof window === "undefined") return "term-first";

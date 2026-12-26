@@ -290,7 +290,7 @@ export function safeImageUrl(raw: string): string | null {
   if (trimmed.startsWith("/")) {
     if (trimmed.startsWith("//")) return null;
     try {
-      const dummyOrigin = "https://voca.local";
+      const dummyOrigin = "https://voka.local";
       const parsed = new URL(trimmed, dummyOrigin);
       if (parsed.origin !== dummyOrigin) return null;
       return `${parsed.pathname}${parsed.search}${parsed.hash}`;

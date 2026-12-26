@@ -4,7 +4,7 @@ import { memoryAttachmentStore } from "@pelen/kit/chat/server";
 import { aiSettingsFeature, chatFeature, createPelenServer } from "@pelen/kit/server";
 import { openDb, seedFromFileIfEmpty } from "./db.ts";
 import { createRouter, type AppEnv } from "./router.ts";
-import { createVocaRoutes } from "./routes/voca.ts";
+import { createVocaRoutes } from "./routes/voka.ts";
 
 export interface CreateAppOptions {
   db?: Database;
@@ -13,9 +13,9 @@ export interface CreateAppOptions {
   now?: () => Date;
 }
 
-/** Builds the HTTP app: Voca REST routes and pelen routes under /api. Static files are added by server/main.ts in production. */
+/** Builds the HTTP app: Voka REST routes and pelen routes under /api. Static files are added by server/main.ts in production. */
 export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
-  const db = options.db ?? openDb(env.VOCA_DB_PATH);
+  const db = options.db ?? openDb(env.VOKA_DB_PATH);
   if (!options.db && options.autoSeed !== false) {
     seedFromFileIfEmpty(db, options.seedPath, env);
   }
