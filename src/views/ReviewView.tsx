@@ -617,15 +617,15 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
               const isRecallMode = () => flipDirection() === "paraphrase-first";
               const cardKey = () => `${card().id}-${cardCycle()}`;
               const wrapperAnimClass = () => {
-                if (exitDirection() === "good") return "voca-card-exit-good";
-                if (exitDirection() === "again") return "voca-card-exit-again";
-                return "voca-card-enter";
+                if (exitDirection() === "good") return "voka-card-exit-good";
+                if (exitDirection() === "again") return "voka-card-exit-again";
+                return "voka-card-enter";
               };
 
               return (
                 <For each={[cardKey()]}>
                   {() => (
-                    <div class={cn("voca-scene w-full min-w-0", wrapperAnimClass())}>
+                    <div class={cn("voka-scene w-full min-w-0", wrapperAnimClass())}>
                       <div
                         role="button"
                         tabIndex={0}
@@ -644,7 +644,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                           }
                         }}
                         class={cn(
-                          "voca-card-inner cursor-pointer select-text rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring",
+                          "voka-card-inner cursor-pointer select-text rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring",
                           flipped() && "is-flipped",
                         )}
                       >
@@ -652,7 +652,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                         <section
                           aria-hidden={flipped()}
                           inert={flipped()}
-                          class="voca-card-face voca-card-face-front flex min-h-[320px] flex-col justify-between rounded-2xl border border-border bg-card p-5 shadow-md sm:min-h-[380px] sm:p-8"
+                          class="voka-card-face voka-card-face-front flex min-h-[320px] flex-col justify-between rounded-2xl border border-border bg-card p-5 shadow-md sm:min-h-[380px] sm:p-8"
                         >
                           <div class="flex flex-wrap items-center justify-between gap-2">
                             <span class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground">
@@ -721,7 +721,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                         <section
                           aria-hidden={!flipped()}
                           inert={!flipped()}
-                          class="voca-card-face voca-card-face-back flex min-h-[320px] flex-col gap-4 rounded-2xl border border-primary/35 bg-card p-5 shadow-md sm:min-h-[380px] sm:p-7"
+                          class="voka-card-face voka-card-face-back flex min-h-[320px] flex-col gap-4 rounded-2xl border border-primary/35 bg-card p-5 shadow-md sm:min-h-[380px] sm:p-7"
                         >
                           <div class="flex flex-wrap items-start justify-between gap-2 border-b border-border/70 pb-3">
                             <div class="min-w-0 flex-1">

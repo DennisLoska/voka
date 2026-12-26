@@ -32,7 +32,7 @@ describe("scripts/check-emdash.ts", () => {
   });
 
   it("scans text files, skips binary files and symlinks, and errors on missing paths", () => {
-    const dir = mkdtempSync(join(tmpdir(), "voca-emdash-test-"));
+    const dir = mkdtempSync(join(tmpdir(), "voka-emdash-test-"));
     try {
       const cleanPath = join(dir, "clean.ts");
       const dirtyPath = join(dir, "dirty.md");
@@ -63,7 +63,7 @@ describe("scripts/check-emdash.ts", () => {
   });
 
   it("recursively scans directories passed to checkPaths and falls back outside git", () => {
-    const dir = mkdtempSync(join(tmpdir(), "voca-emdash-dir-"));
+    const dir = mkdtempSync(join(tmpdir(), "voka-emdash-dir-"));
     try {
       const docsDir = join(dir, "docs");
       const nestedDir = join(docsDir, "nested");

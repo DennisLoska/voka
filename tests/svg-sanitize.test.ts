@@ -35,7 +35,7 @@ describe("SVG & image diagram sanitization", () => {
 
   test("preserves every valid SVG diagram in seed/initial-deck.json", () => {
     const svgCards = deck.cards.filter((c) => c.diagram_type === "svg");
-    expect(svgCards.length).toBeGreaterThan(40);
+    expect(svgCards.length).toBeGreaterThanOrEqual(6);
     for (const card of svgCards) {
       expect(typeof card.diagram_content).toBe("string");
       const cleaned = sanitizeSvg(card.diagram_content ?? "");

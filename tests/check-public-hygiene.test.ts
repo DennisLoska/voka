@@ -14,9 +14,9 @@ import {
 const SAMPLE_USER = ["den", "nis"].join("");
 const SAMPLE_SURNAME = ["los", "ka"].join("");
 const SAMPLE_HANDLE = [SAMPLE_USER, SAMPLE_SURNAME].join("");
-const SAMPLE_MAC_HOME = ["/", "Us", "ers", "/alice/projects/voca"].join("");
-const SAMPLE_WIN_HOME = ["C:\\", "Us", "ers", "\\bob\\voca"].join("");
-const SAMPLE_LINUX_HOME = ["/home/", SAMPLE_USER, "/work/voca"].join("");
+const SAMPLE_MAC_HOME = ["/", "Us", "ers", "/alice/projects/voka"].join("");
+const SAMPLE_WIN_HOME = ["C:\\", "Us", "ers", "\\bob\\voka"].join("");
+const SAMPLE_LINUX_HOME = ["/home/", SAMPLE_USER, "/work/voka"].join("");
 const SAMPLE_TAILSCALE_IP = ["100", "79", "86", "17"].join(".");
 const SAMPLE_CGNAT_HIGH = ["100", "127", "0", "1"].join(".");
 const SAMPLE_OPENAI_KEY = ["s", "k-proj-abcdefghijklmnopqrstuvwxyz123456"].join("");
@@ -27,13 +27,13 @@ const SAMPLE_PRIVATE_KEY = ["-----BEGIN ", "RSA ", "PRIVATE KEY-----"].join("");
 describe("scripts/check-public-hygiene.ts", () => {
   it("passes clean generic text including lowercase /users/ routes and non-CGNAT IPs", () => {
     const clean = [
-      "WorkingDirectory={{VOCA_ROOT}}",
+      "WorkingDirectory={{VOKA_ROOT}}",
       "Local URL: http://127.0.0.1:3010",
       "API route: GET /api/users/123",
       "Profile URL: https://github.com/users/octocat",
       "Public IP example: 100.63.0.1 or 100.128.0.1",
-      "Repo placeholder: https://github.com/<owner>/voca",
-      "Env var: VOCA_SEED_PATH=data/personal-deck.json",
+      "Repo placeholder: https://github.com/<owner>/voka",
+      "Env var: VOKA_SEED_PATH=data/personal-deck.json",
     ].join("\n");
 
     const matches = findHygieneViolationsInText("clean.md", clean);
@@ -108,7 +108,7 @@ describe("scripts/check-public-hygiene.ts", () => {
   });
 
   it("scans git-tracked files only, flags tracked .env files, and allows .env.example", () => {
-    const dir = mkdtempSync(join(tmpdir(), "voca-hygiene-git-"));
+    const dir = mkdtempSync(join(tmpdir(), "voka-hygiene-git-"));
     try {
       execFileSync("git", ["init", "-q"], { cwd: dir });
       mkdirSync(join(dir, "data"), { recursive: true });
@@ -144,7 +144,7 @@ describe("scripts/check-public-hygiene.ts", () => {
   });
 
   it("throws on missing explicit paths", () => {
-    const dir = mkdtempSync(join(tmpdir(), "voca-hygiene-missing-"));
+    const dir = mkdtempSync(join(tmpdir(), "voka-hygiene-missing-"));
     try {
       assert.throws(
         () => checkHygienePaths([join(dir, "missing.txt")], dir),

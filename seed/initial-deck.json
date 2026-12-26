@@ -1,6 +1,6 @@
 {
   "source": "public-sample-deck-v1",
-  "summary": "Generic public sample deck illustrating Voca's spaced-repetition card schema, paraphrase triggers, and inline SVG/ASCII diagrams across three foundational domains.",
+  "summary": "Generic public sample deck illustrating Voka's spaced-repetition card schema, paraphrase triggers, and inline SVG/ASCII diagrams across three foundational domains.",
   "domains": [
     {
       "slug": "distributed-systems",

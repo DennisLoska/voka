@@ -1,13 +1,13 @@
 import type { JSX } from "solid-js";
 import { cn } from "@pelen/kit/ui";
 
-export interface VocaLogoProps {
+export interface VokaLogoProps {
   size?: number;
   class?: string;
 }
 
-/** Crisp geometric Voca mark: layered flashcards + spark star, themed via semantic tokens. */
-export function VocaLogo(props: VocaLogoProps): JSX.Element {
+/** Crisp geometric Voka mark: layered flashcards + spark star, themed via semantic tokens. */
+export function VokaLogo(props: VokaLogoProps): JSX.Element {
   const size = () => props.size ?? 26;
   return (
     <svg

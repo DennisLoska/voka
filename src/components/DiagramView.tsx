@@ -49,7 +49,7 @@ export function DiagramView(props: DiagramViewProps): JSX.Element {
         <Switch>
           <Match when={props.type === "svg" && sanitizedSvg().length > 0}>
             <div
-              class="voca-diagram-svg w-full min-w-0 text-foreground"
+              class="voka-diagram-svg w-full min-w-0 text-foreground"
               role="img"
               aria-label={props.alt ? `${props.alt} diagram` : "Concept diagram"}
               innerHTML={sanitizedSvg()}

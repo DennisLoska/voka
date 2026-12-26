@@ -6,7 +6,7 @@ import type { CardState, Rating } from "./fsrs.ts";
 export const DIAGRAM_TYPES = ["none", "ascii", "svg", "image"] as const;
 export type DiagramType = (typeof DIAGRAM_TYPES)[number];
 
-export const DEFAULT_DB_PATH = "data/voca.sqlite";
+export const DEFAULT_DB_PATH = "data/voka.sqlite";
 export const DEFAULT_SEED_PATH = "seed/initial-deck.json";
 
 export class ValidationError extends Error {
@@ -266,11 +266,11 @@ CREATE INDEX IF NOT EXISTS idx_review_logs_reviewed_at ON review_logs(reviewed_a
 `;
 
 /**
- * Opens a Voca SQLite database, enables WAL mode and foreign keys,
+ * Opens a Voka SQLite database, enables WAL mode and foreign keys,
  * and initializes all tables and indexes idempotently.
  */
 export function openDb(path?: string): Database {
-  const dbPath = (path ?? process.env.VOCA_DB_PATH ?? DEFAULT_DB_PATH).trim() || DEFAULT_DB_PATH;
+  const dbPath = (path ?? process.env.VOKA_DB_PATH ?? DEFAULT_DB_PATH).trim() || DEFAULT_DB_PATH;
   if (dbPath !== ":memory:") {
     const parent = dirname(resolve(dbPath));
     mkdirSync(parent, { recursive: true });
@@ -647,14 +647,14 @@ export function upsertDeck(
 }
 
 /**
- * Resolves the effective startup seed path from an explicit argument or `VOCA_SEED_PATH`.
- * Returns `null` when seeding is explicitly disabled (`VOCA_SEED_PATH=none`).
+ * Resolves the effective startup seed path from an explicit argument or `VOKA_SEED_PATH`.
+ * Returns `null` when seeding is explicitly disabled (`VOKA_SEED_PATH=none`).
  */
 export function resolveSeedPath(
   seedPath?: string,
   env: Record<string, string | undefined> = process.env,
 ): string | null {
-  const raw = seedPath?.trim() || env.VOCA_SEED_PATH?.trim() || DEFAULT_SEED_PATH;
+  const raw = seedPath?.trim() || env.VOKA_SEED_PATH?.trim() || DEFAULT_SEED_PATH;
   if (raw.toLowerCase() === "none") {
     return null;
   }
@@ -662,10 +662,10 @@ export function resolveSeedPath(
 }
 
 /**
- * Idempotently seeds the database from `seedPath` (or `env.VOCA_SEED_PATH`,
+ * Idempotently seeds the database from `seedPath` (or `env.VOKA_SEED_PATH`,
  * defaulting to `seed/initial-deck.json`) if and only if seeding is enabled,
  * the `cards` table is currently empty, and the seed file exists.
- * Setting `VOCA_SEED_PATH=none` skips startup seeding.
+ * Setting `VOKA_SEED_PATH=none` skips startup seeding.
  */
 export function seedFromFileIfEmpty(
   db: Database,

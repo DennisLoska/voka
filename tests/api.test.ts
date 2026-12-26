@@ -72,7 +72,7 @@ const SAMPLE_DECK: DeckPayload = {
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "voca-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "voka-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -87,7 +87,7 @@ afterEach(() => {
 describe("SQLite persistence, seeding, and idempotent upsert", () => {
   test("openDb creates nested parent dirs, enables WAL mode and foreign keys", () => {
     const dir = makeTempDir();
-    const dbPath = join(dir, "nested", "dir", "voca.sqlite");
+    const dbPath = join(dir, "nested", "dir", "voka.sqlite");
     const db = openDb(dbPath);
     try {
       const journal = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode;").get();
@@ -135,38 +135,38 @@ describe("SQLite persistence, seeding, and idempotent upsert", () => {
     }
   });
 
-  test("seedFromFileIfEmpty respects VOCA_SEED_PATH and skips seeding when set to none", async () => {
+  test("seedFromFileIfEmpty respects VOKA_SEED_PATH and skips seeding when set to none", async () => {
     const dir = makeTempDir();
     const customSeedPath = join(dir, "custom-deck.json");
     writeFileSync(customSeedPath, JSON.stringify(SAMPLE_DECK), "utf8");
 
     expect(resolveSeedPath(undefined, {})).toBe(DEFAULT_SEED_PATH);
-    expect(resolveSeedPath(undefined, { VOCA_SEED_PATH: "  " })).toBe(DEFAULT_SEED_PATH);
-    expect(resolveSeedPath("", { VOCA_SEED_PATH: "none" })).toBeNull();
-    expect(resolveSeedPath("  ", { VOCA_SEED_PATH: customSeedPath })).toBe(customSeedPath);
-    expect(resolveSeedPath(undefined, { VOCA_SEED_PATH: "none" })).toBeNull();
-    expect(resolveSeedPath(undefined, { VOCA_SEED_PATH: " NONE " })).toBeNull();
-    expect(resolveSeedPath(undefined, { VOCA_SEED_PATH: customSeedPath })).toBe(customSeedPath);
-    expect(resolveSeedPath("none", { VOCA_SEED_PATH: customSeedPath })).toBeNull();
+    expect(resolveSeedPath(undefined, { VOKA_SEED_PATH: "  " })).toBe(DEFAULT_SEED_PATH);
+    expect(resolveSeedPath("", { VOKA_SEED_PATH: "none" })).toBeNull();
+    expect(resolveSeedPath("  ", { VOKA_SEED_PATH: customSeedPath })).toBe(customSeedPath);
+    expect(resolveSeedPath(undefined, { VOKA_SEED_PATH: "none" })).toBeNull();
+    expect(resolveSeedPath(undefined, { VOKA_SEED_PATH: " NONE " })).toBeNull();
+    expect(resolveSeedPath(undefined, { VOKA_SEED_PATH: customSeedPath })).toBe(customSeedPath);
+    expect(resolveSeedPath("none", { VOKA_SEED_PATH: customSeedPath })).toBeNull();
 
-    const prevSeedEnv = process.env.VOCA_SEED_PATH;
+    const prevSeedEnv = process.env.VOKA_SEED_PATH;
     const dbDisabled = openDb(":memory:");
     const dbCustom = openDb(":memory:");
     try {
-      process.env.VOCA_SEED_PATH = "none";
+      process.env.VOKA_SEED_PATH = "none";
       const skipped = seedFromFileIfEmpty(dbDisabled);
       expect(skipped.seeded).toBe(false);
       expect(skipped.reason).toBe("disabled");
       const disabledCount = dbDisabled.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM cards").get();
       expect(disabledCount?.count).toBe(0);
 
-      // createApp(env) must be isolated from process.env.VOCA_SEED_PATH when env omits it
-      const appDefaultSeed = createApp({ VOCA_DB_PATH: ":memory:" });
+      // createApp(env) must be isolated from process.env.VOKA_SEED_PATH when env omits it
+      const appDefaultSeed = createApp({ VOKA_DB_PATH: ":memory:" });
       const resDefaultSeed = await appDefaultSeed.fetch(new Request("http://127.0.0.1:3010/api/cards"));
       const dataDefaultSeed = (await resDefaultSeed.json()) as { total: number };
       expect(dataDefaultSeed.total).toBeGreaterThanOrEqual(12);
 
-      process.env.VOCA_SEED_PATH = customSeedPath;
+      process.env.VOKA_SEED_PATH = customSeedPath;
       const seeded = seedFromFileIfEmpty(dbCustom);
       expect(seeded.seeded).toBe(true);
       expect(seeded.cardsAdded).toBe(3);
@@ -177,21 +177,21 @@ describe("SQLite persistence, seeding, and idempotent upsert", () => {
         .get();
       expect(run?.source).toBe("test-seed");
 
-      // createApp should also pass env.VOCA_SEED_PATH when auto-seeding
-      const appNoSeed = createApp({ VOCA_DB_PATH: ":memory:", VOCA_SEED_PATH: "none" });
+      // createApp should also pass env.VOKA_SEED_PATH when auto-seeding
+      const appNoSeed = createApp({ VOKA_DB_PATH: ":memory:", VOKA_SEED_PATH: "none" });
       const resNoSeed = await appNoSeed.fetch(new Request("http://127.0.0.1:3010/api/cards"));
       const dataNoSeed = (await resNoSeed.json()) as { total: number };
       expect(dataNoSeed.total).toBe(0);
 
-      const appCustomSeed = createApp({ VOCA_DB_PATH: ":memory:", VOCA_SEED_PATH: customSeedPath });
+      const appCustomSeed = createApp({ VOKA_DB_PATH: ":memory:", VOKA_SEED_PATH: customSeedPath });
       const resCustomSeed = await appCustomSeed.fetch(new Request("http://127.0.0.1:3010/api/cards"));
       const dataCustomSeed = (await resCustomSeed.json()) as { total: number };
       expect(dataCustomSeed.total).toBe(3);
     } finally {
       if (prevSeedEnv === undefined) {
-        delete process.env.VOCA_SEED_PATH;
+        delete process.env.VOKA_SEED_PATH;
       } else {
-        process.env.VOCA_SEED_PATH = prevSeedEnv;
+        process.env.VOKA_SEED_PATH = prevSeedEnv;
       }
       dbDisabled.close();
       dbCustom.close();
@@ -350,7 +350,7 @@ describe("SQLite persistence, seeding, and idempotent upsert", () => {
   });
 });
 
-describe("Voca REST API", () => {
+describe("Voka REST API", () => {
   const base = "http://127.0.0.1:3010";
 
   function setupApp(initialNow = new Date("2026-06-15T10:00:00.000Z")) {
@@ -806,7 +806,7 @@ describe("Voca REST API", () => {
 });
 
 describe("scripts/upsert-cards.ts CLI", () => {
-  test("upserts JSON deck into VOCA_DB_PATH, logs curation run, and is idempotent", async () => {
+  test("upserts JSON deck into VOKA_DB_PATH, logs curation run, and is idempotent", async () => {
     const dir = makeTempDir();
     const dbPath = join(dir, "cli-test.sqlite");
     const deckPath = join(dir, "deck.json");
@@ -814,7 +814,7 @@ describe("scripts/upsert-cards.ts CLI", () => {
 
     const runCli = (args: string[]) => {
       const res = spawnSync("bun", ["run", "scripts/upsert-cards.ts", ...args], {
-        env: { ...process.env, VOCA_DB_PATH: dbPath },
+        env: { ...process.env, VOKA_DB_PATH: dbPath },
         encoding: "utf8",
       });
       return {
