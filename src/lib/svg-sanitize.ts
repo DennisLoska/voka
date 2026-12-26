@@ -110,8 +110,10 @@ function sanitizeSvgWithDom(raw: string): string {
   const parser = new DOMParser();
   const doc = parser.parseFromString(raw, "image/svg+xml");
   const root = doc.documentElement;
+  if (!root) {
+    return "";
+  }
   if (
-    !root ||
     root.localName.toLowerCase() !== "svg" ||
     root.namespaceURI !== SVG_NS ||
     doc.querySelector("parsererror")
@@ -135,10 +137,8 @@ function sanitizeSvgWithDom(raw: string): string {
           continue;
         }
         walk(el, false);
-      } else if (child.nodeType === 3) {
-        // Plain text nodes are safe inside SVG elements (e.g. <text>).
-        continue;
-      } else {
+      } else if (child.nodeType !== 3) {
+        // Keep plain text nodes (nodeType === 3, e.g. <text>); remove comments/CDATA/PIs.
         child.remove();
       }
     }

@@ -146,7 +146,7 @@ export function forgettingCurve(elapsedDays: number, stability: number): number 
     return 0;
   }
   const elapsed = Math.max(0, elapsedDays);
-  return Math.pow(1 + FSRS_FACTOR * (elapsed / stability), FSRS_DECAY);
+  return (1 + FSRS_FACTOR * (elapsed / stability)) ** FSRS_DECAY;
 }
 
 /** Computes current retrievability for a card at `now`. */
@@ -220,7 +220,7 @@ export function nextRecallStability(
   const growth =
     Math.exp(weights[8]) *
     (11 - d) *
-    Math.pow(s, -weights[9]) *
+    s ** -weights[9] *
     (Math.exp(weights[10] * (1 - r)) - 1) *
     hardPenalty *
     easyBonus;
@@ -239,8 +239,8 @@ export function nextForgetStability(
   const r = sanitizeRetrievability(retrievability);
   const raw =
     weights[11] *
-    Math.pow(d, -weights[12]) *
-    (Math.pow(s + 1, weights[13]) - 1) *
+    d ** -weights[12] *
+    ((s + 1) ** weights[13] - 1) *
     Math.exp(weights[14] * (1 - r));
   return Math.max(Math.min(raw, s), MIN_STABILITY);
 }
@@ -259,7 +259,7 @@ export function nextIntervalDays(
   }
   const safeS = Number.isFinite(stability) && stability > 0 ? stability : MIN_STABILITY;
   const maxDays = Math.floor(maximumInterval);
-  const raw = (safeS / FSRS_FACTOR) * (Math.pow(requestRetention, 1 / FSRS_DECAY) - 1);
+  const raw = (safeS / FSRS_FACTOR) * (requestRetention ** (1 / FSRS_DECAY) - 1);
   return clamp(Math.round(raw), 1, maxDays);
 }
 

@@ -40,11 +40,11 @@ export function DiagramView(props: DiagramViewProps): JSX.Element {
   return (
     <Show when={hasRenderableContent()}>
       <div
+        data-no-flip="true"
         class={cn(
           "w-full min-w-0 overflow-hidden rounded-lg border border-border/75 bg-muted/35 p-2.5 sm:p-3",
           props.class,
         )}
-        onClick={(event) => event.stopPropagation()}
       >
         <Switch>
           <Match when={props.type === "svg" && sanitizedSvg().length > 0}>

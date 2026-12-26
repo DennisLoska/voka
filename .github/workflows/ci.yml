@@ -2,15 +2,12 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -18,10 +15,83 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_LABELS || '["ubuntu-latest"]') }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-      - run: bun run verify:full
-      - run: bash -n scripts/deploy-local.sh
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Emdash guard
+        run: bun scripts/check-emdash.ts
+
+      - name: Public hygiene guard
+        run: bun scripts/check-public-hygiene.ts
+
+      - name: Detect code or config changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            CHANGED="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            CHANGED="$(git diff --no-renames --name-only "$BEFORE_SHA" HEAD)"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          NON_DOCS="$(printf '%s\n' "$CHANGED" | grep -Ev '^($|docs/|.*\.md$)' || true)"
+          if [ -n "$NON_DOCS" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache Bun packages
+        if: steps.changes.outputs.code == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        if: steps.changes.outputs.code == 'true'
+        run: bun install --frozen-lockfile
+
+      - name: Lint
+        if: steps.changes.outputs.code == 'true'
+        run: bun run lint
+
+      - name: Typecheck
+        if: steps.changes.outputs.code == 'true'
+        run: bun run typecheck
+
+      - name: Test
+        if: steps.changes.outputs.code == 'true'
+        run: bun run test
+
+      - name: Build
+        if: steps.changes.outputs.code == 'true'
+        run: bun run build
+
+      - name: Validate deploy script
+        if: steps.changes.outputs.code == 'true'
+        run: bash -n scripts/deploy-local.sh

@@ -244,7 +244,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
     const selection = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
     if (selection && selection.trim().length > 0) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest("button, a, input, textarea, select")) return;
+    if (target?.closest("button, a, input, textarea, select, [data-no-flip]")) return;
     handleFlip();
   };
 

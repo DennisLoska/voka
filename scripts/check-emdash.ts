@@ -193,7 +193,7 @@ function expandTargetPaths(paths: string[], cwd: string): Array<{ displayPath: s
 
   for (const relOrAbs of paths) {
     const fullPath = resolve(cwd, relOrAbs);
-    let stat;
+    let stat: ReturnType<typeof lstatSync>;
     try {
       stat = lstatSync(fullPath);
     } catch (err) {
