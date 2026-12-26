@@ -107,6 +107,35 @@ describe("scripts/check-public-hygiene.ts", () => {
     );
   });
 
+  it("allows canonical public voka repository URLs while still rejecting other handle references", () => {
+    const allowed = [
+      `git clone https://github.com/${SAMPLE_HANDLE}/voka.git && cd voka`,
+      `Repo: https://github.com/${SAMPLE_HANDLE}/voka`,
+      `CI: https://github.com/${SAMPLE_HANDLE}/voka/actions/workflows/ci.yml`,
+      `Badge: https://img.shields.io/github/actions/workflow/status/${SAMPLE_HANDLE}/voka/ci.yml?style=flat-square&label=CI`,
+    ].join("\n");
+
+    assert.deepEqual(findHygieneViolationsInText("README.md", allowed), []);
+
+    const rejected = [
+      `Other repo: https://github.com/${SAMPLE_HANDLE}/private-repo`,
+      `Prefix trick: https://github.com/${SAMPLE_HANDLE}/voka-private`,
+      `Trailing name: https://github.com/${SAMPLE_HANDLE}/voka/blob/main/${SAMPLE_USER}.md`,
+      `Same line leak: https://github.com/${SAMPLE_HANDLE}/voka by ${SAMPLE_USER}`,
+    ].join("\n");
+
+    const matches = findHygieneViolationsInText("README.md", rejected);
+    assert.deepEqual(
+      matches.map((m) => ({ line: m.line, rule: m.rule })),
+      [
+        { line: 1, rule: "personal-name" },
+        { line: 2, rule: "personal-name" },
+        { line: 3, rule: "personal-name" },
+        { line: 4, rule: "personal-name" },
+      ],
+    );
+  });
+
   it("scans git-tracked files only, flags tracked .env files, and allows .env.example", () => {
     const dir = mkdtempSync(join(tmpdir(), "voka-hygiene-git-"));
     try {

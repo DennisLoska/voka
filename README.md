@@ -9,16 +9,31 @@
 </p>
 
 <p align="center">
-  SolidJS &middot; Hono &middot; Bun SQLite &middot; FSRS-5 &middot; <code>@pelen/kit</code>
+  <a href="https://github.com/DennisLoska/voka/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DennisLoska/voka/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/Bun-runtime-black?style=flat-square&logo=bun&logoColor=white" alt="Bun runtime" />
+  <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript strict" />
+  <img src="https://img.shields.io/badge/SolidJS-1.9-2C4F7C?style=flat-square&logo=solid&logoColor=white" alt="SolidJS 1.9" />
+  <img src="https://img.shields.io/badge/Hono-4.x-E36002?style=flat-square&logo=hono&logoColor=white" alt="Hono 4.x" />
+  <img src="https://img.shields.io/badge/SQLite-bun%3Asqlite-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite (bun:sqlite)" />
+  <img src="https://img.shields.io/badge/FSRS--5-Spaced%20Repetition-6366F1?style=flat-square" alt="FSRS-5 Spaced Repetition" />
+  <a href="https://pelen.dev"><img src="https://img.shields.io/badge/%40pelen%2Fkit-0.6.0-0EA5E9?style=flat-square" alt="@pelen/kit 0.6.0" /></a>
+  <img src="https://img.shields.io/badge/Biome-lint-60A5FA?style=flat-square&logo=biome&logoColor=white" alt="Biome lint" />
+</p>
+
+<p align="center">
+  <a href="#why-voka">Why Voka</a> &middot;
+  <a href="#onboard-with-your-ai-agent">Agent Onboarding</a> &middot;
+  <a href="#showcase">Showcase</a> &middot;
+  <a href="#quick-install--run">Quick Install</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="docs/curation-workflow.md">Daily Curation</a>
 </p>
 
 ---
 
 ## Why Voka
 
-You spend hours every day talking to AI coding agents ("the clankers"), hand-waving through half-remembered terms like *"that monotonic lock number storage checks so stale writers lose"* or *"the append-only file databases flush before touching data pages"*. The model fills in the word (`Fencing Token`, `Write-Ahead Log`), you keep shipping, and by Friday the term has evaporated again.
-
-**Voka closes that loop.** It mines your real session history into crisp flashcards with paraphrase triggers, concrete engineering examples, and inline diagrams, then schedules them with **FSRS-5** on a snappy, mobile-first 3D card-flip UI. You stop paraphrasing concepts you work with every day and actually internalize the vocabulary.
+Stop paraphrasing half-remembered technical concepts to AI agents by mining your real coding sessions into FSRS-5 flashcards with paraphrase triggers, concrete examples, and inline diagrams you actually internalize.
 
 ---
 
@@ -38,6 +53,23 @@ flowchart LR
 1. **Capture:** Point any AI session source (T3 Code, Claude Code, Codex, Antigravity, Cursor, or hand-authored JSON) at Voka.
 2. **Curate:** Extract paraphrased gaps, newly encountered concepts, and crisp visual SVG/ASCII diagrams into SQLite without resetting existing study progress.
 3. **Master:** Review anywhere on mobile or desktop with snappy 3D card flips, recall-direction toggles (`Term -> Def` or `Trigger -> Term`), and FSRS-5 spaced-repetition intervals.
+
+---
+
+## Onboard with Your AI Agent
+
+Copy this prompt and paste it into Claude Code, Codex, T3 Code, Cursor, or Antigravity to install Voka, mine your coding session history into personal flashcards, and launch the app in one shot:
+
+```text
+Set up Voka for me and build my personal spaced-repetition deck from my coding history:
+
+1. Clone https://github.com/DennisLoska/voka (`git clone https://github.com/DennisLoska/voka.git && cd voka`) and install dependencies with `bun install`.
+2. Read `AGENTS.md` and `docs/curation-workflow.md` first so you follow Voka's 12-factor split: keep all personal decks and SQLite state inside the gitignored `data/` directory and never write personal data into tracked files.
+3. Mine my entire AI coding session history (plus local notes or projects if accessible) for paraphrased vocabulary gaps, newly encountered technical or domain terms, and high-leverage mental models.
+4. Build a deduplicated JSON deck batch matching the schema in `docs/curation-workflow.md` with crisp definitions, "When you reach for this word" paraphrase triggers, concrete examples grounded in my actual work, and theme-adaptive `currentColor` inline SVG or compact ASCII diagrams where helpful (zero U+2014 emdashes, zero secrets or PII).
+5. Validate the batch with `bun scripts/check-emdash.ts <batch.json>`, save a local backup to `data/personal-deck.json`, and upsert it idempotently into `data/voka.sqlite` via `VOKA_DB_PATH=data/voka.sqlite bun run scripts/upsert-cards.ts <batch.json>` (preserving any existing FSRS progress).
+6. Start Voka (`bun run dev` or `bun run build && bun run start`), share the local URL with a short summary of what you curated, and ask if I want to set up the recurring daily curation job from `docs/curation-workflow.md`.
+```
 
 ---
 
@@ -85,7 +117,7 @@ Requires [Bun](https://bun.sh/).
 
 ```sh
 # 1. Clone the repository
-git clone <repo-url> voka && cd voka
+git clone https://github.com/DennisLoska/voka.git && cd voka
 
 # 2. Install dependencies
 bun install

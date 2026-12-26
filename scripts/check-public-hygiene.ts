@@ -35,7 +35,37 @@ interface HygieneRule {
 // Build sensitive literals programmatically so this guard can scan itself cleanly without allowlists.
 const PERSONAL_USER = ["den", "nis"].join("");
 const PERSONAL_SURNAME = ["los", "ka"].join("");
+const PUBLIC_VOKA_OWNER = `${PERSONAL_USER}${PERSONAL_SURNAME}`;
 const USERS_DIR = ["Us", "ers"].join("");
+
+// Canonical public repository URLs for this open-source project are allowed for the
+// personal-name rule only; non-voka repos, home paths, and standalone personal names still fail.
+const ALLOWED_PUBLIC_REPO_PREFIX_PATTERNS: readonly RegExp[] = [
+  new RegExp(
+    `https:\\/\\/github\\.com\\/${PUBLIC_VOKA_OWNER}\\/voka(?:\\.git(?![A-Za-z0-9._-])|\\/|(?![A-Za-z0-9._-]))`,
+    "gi",
+  ),
+  new RegExp(
+    `https:\\/\\/img\\.shields\\.io\\/github\\/actions\\/workflow\\/status\\/${PUBLIC_VOKA_OWNER}\\/voka\\/`,
+    "gi",
+  ),
+];
+
+function getAllowedPublicRepoSpans(lineText: string): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  for (const pattern of ALLOWED_PUBLIC_REPO_PREFIX_PATTERNS) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(lineText)) !== null) {
+      if (!match[0]) {
+        pattern.lastIndex += 1;
+        continue;
+      }
+      spans.push([match.index, match.index + match[0].length]);
+    }
+  }
+  return spans;
+}
 
 const HYGIENE_RULES: readonly HygieneRule[] = [
   {
@@ -103,6 +133,8 @@ export function findHygieneViolationsInText(file: string, content: string): Hygi
       continue;
     }
 
+    let allowedRepoSpans: Array<[number, number]> | null = null;
+
     for (const rule of HYGIENE_RULES) {
       rule.pattern.lastIndex = 0;
       let match: RegExpExecArray | null;
@@ -111,6 +143,14 @@ export function findHygieneViolationsInText(file: string, content: string): Hygi
         if (!matchedText) {
           rule.pattern.lastIndex += 1;
           continue;
+        }
+        if (rule.id === "personal-name") {
+          allowedRepoSpans ??= getAllowedPublicRepoSpans(lineText);
+          const matchStart = match.index;
+          const matchEnd = matchStart + matchedText.length;
+          if (allowedRepoSpans.some(([start, end]) => matchStart >= start && matchEnd <= end)) {
+            continue;
+          }
         }
         matches.push({
           file,
