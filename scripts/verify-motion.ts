@@ -327,12 +327,17 @@ async function runSingleMotionScenario(options: {
     await page.screenshot({ path: backShot });
     screenshots.flipBack = toRepoRelativePath(backShot, repoRoot);
 
-    // 2. Card-Aware AI Tutor drawer interaction
+    // 2. Card-Aware AI Tutor sidebar interaction (@pelen/kit/ui ChatSidebar + ChatPanel + ChatComposer)
+    const tutorSidebarSelector = 'aside[aria-label="Ask AI Tutor"]';
+    const tutorInputSelector = `${tutorSidebarSelector} textarea`;
+    const tutorSendSelector = `${tutorSidebarSelector} button[aria-label="Send message"]`;
+    const tutorMessagesSelector = `${tutorSidebarSelector} [role="log"]`;
+
     await page.locator('[data-testid="ask-ai-trigger"]').click();
-    await page.locator('[data-testid="ai-tutor-drawer"]').waitFor({ state: "visible" });
+    await page.locator(tutorSidebarSelector).waitFor({ state: "visible" });
     await page.locator('[data-testid="ai-tutor-card-context"]').waitFor({ state: "visible" });
-    await page.locator('[data-testid="ai-tutor-input"]').waitFor({ state: "visible" });
-    await waitForFiniteAnimations(page, '[data-testid="ai-tutor-drawer"]');
+    await page.locator(tutorInputSelector).waitFor({ state: "visible" });
+    await waitForFiniteAnimations(page, tutorSidebarSelector);
 
     const cardContextText =
       (await page.locator('[data-testid="ai-tutor-card-context"]').textContent())?.trim() ?? "";
@@ -343,7 +348,7 @@ async function runSingleMotionScenario(options: {
       );
     }
 
-    const composerFontPx = await page.locator('[data-testid="ai-tutor-input"]').evaluate((el) => {
+    const composerFontPx = await page.locator(tutorInputSelector).evaluate((el) => {
       const parsed = Number.parseFloat(window.getComputedStyle(el).fontSize);
       return Number.isFinite(parsed) ? parsed : 0;
     });
@@ -356,16 +361,20 @@ async function runSingleMotionScenario(options: {
     const promptText = expectReduced
       ? "Give me a quick scenario"
       : "Explain with an analogy";
-    await page.locator('[data-testid="ai-tutor-input"]').fill(promptText);
-    await page.locator('[data-testid="ai-tutor-send"]').click();
+    await page.locator(tutorInputSelector).fill(promptText);
+    await page.locator(tutorSendSelector).click();
 
-    const messagesLocator = page.locator('[data-testid="ai-tutor-messages"]');
+    const messagesLocator = page.locator(tutorMessagesSelector);
     await messagesLocator.getByText("Offline Tutor Mode for", { exact: false }).waitFor({
       state: "visible",
     });
-    await messagesLocator.getByText("offline / offline", { exact: false }).waitFor({
-      state: "visible",
-    });
+    await page
+      .locator(`${tutorSidebarSelector} button[aria-label="Copy message"]`)
+      .waitFor({ state: "attached" });
+    await page.waitForFunction(
+      (sel: string) => document.querySelector(sel)?.getAttribute("aria-busy") !== "true",
+      tutorMessagesSelector,
+    );
     await waitForStableFrame(page);
 
     const messagesText = (await messagesLocator.textContent()) ?? "";
@@ -393,7 +402,7 @@ async function runSingleMotionScenario(options: {
 
     // Close drawer cleanly
     await page.keyboard.press("Escape");
-    await page.locator('[data-testid="ai-tutor-drawer"]').waitFor({ state: "hidden" });
+    await page.locator(tutorSidebarSelector).waitFor({ state: "hidden" });
     if (recordVideo) {
       await waitMs(180);
     }

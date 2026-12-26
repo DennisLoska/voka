@@ -2,8 +2,16 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { custom, memoryCooldownStore, pelen, type StreamEvent, type TransportRequest } from "@pelen/kit/ai";
 import { CHAT_PROTOCOL_HEADER, CHAT_PROTOCOL_VERSION } from "@pelen/kit/chat";
+import {
+  createTestRouter,
+  expectRoutes,
+  fail,
+  readChatEvents,
+  reply,
+  runChatTurn,
+  scriptedProvider,
+} from "@pelen/kit/testing";
 import {
   createSqliteAiLadderStore,
   createSqliteDisabledModelStore,
@@ -65,13 +73,6 @@ const TUTOR_TEST_DECK: DeckPayload = {
     },
   ],
 };
-
-function parseSseEvents(raw: string): Array<Record<string, unknown>> {
-  return raw
-    .split("\n")
-    .filter((line) => line.startsWith("data: "))
-    .map((line) => JSON.parse(line.slice("data: ".length)) as Record<string, unknown>);
-}
 
 describe("Multi-provider router creation and Offline Mode", () => {
   test("falls back to Offline Mode when no live provider is configured", async () => {
@@ -607,7 +608,7 @@ describe("SQLite AI settings persistence across DB reopen", () => {
         }),
       );
       expect(tutorRes.status).toBe(200);
-      const events = parseSseEvents(await tutorRes.text());
+      const events = await readChatEvents(tutorRes);
       expect(events.at(-1)?.type).toBe("done");
     } finally {
       db.close();
@@ -692,48 +693,29 @@ describe("Card-aware AI Tutor endpoint (/api/tutor/chat)", () => {
       expect(extracted?.domain).toContain("Distributed Systems");
 
       const app = createApp({ VOKA_DB_PATH: ":memory:" }, { db, autoSeed: false });
+      const url = `${base}/api/tutor/chat?cardId=${cardRow.id}`;
 
-      const res1 = await app.fetch(
-        new Request(`${base}/api/tutor/chat?cardId=${cardRow.id}`, {
-          method: "POST",
-          headers: chatHeaders,
-          body: JSON.stringify({ message: { content: "Explain with an analogy" } }),
-        }),
+      const turn1 = await runChatTurn(
+        (req) => Promise.resolve(app.fetch(req)),
+        { message: { content: "Explain with an analogy" } },
+        { url, headers: chatHeaders },
       );
-      expect(res1.status).toBe(200);
-      expect(res1.headers.get(CHAT_PROTOCOL_HEADER)).toBe(String(CHAT_PROTOCOL_VERSION));
-
-      const events1 = parseSseEvents(await res1.text());
-      expect(events1.at(-1)?.type).toBe("done");
-      const sessionId = events1.find((e) => e.type === "session")?.sessionId;
-      expect(typeof sessionId).toBe("string");
-
-      const reply1 = events1
-        .filter((e) => e.type === "delta")
-        .map((e) => String(e.text ?? ""))
-        .join("");
-      expect(reply1).toContain("Idempotency Key");
-      expect(reply1).toContain("Distributed Systems");
+      expect(turn1.status).toBe(200);
+      expect(turn1.response.headers.get(CHAT_PROTOCOL_HEADER)).toBe(String(CHAT_PROTOCOL_VERSION));
+      expect(turn1.done?.finishReason).toBe("stop");
+      expect(typeof turn1.sessionId).toBe("string");
+      expect(turn1.text).toContain("Idempotency Key");
+      expect(turn1.text).toContain("Distributed Systems");
 
       // Follow-up turn using the returned sessionId
-      const res2 = await app.fetch(
-        new Request(`${base}/api/tutor/chat?cardId=${cardRow.id}`, {
-          method: "POST",
-          headers: chatHeaders,
-          body: JSON.stringify({
-            sessionId,
-            message: { content: "Give me a quick scenario" },
-          }),
-        }),
+      const turn2 = await runChatTurn(
+        (req) => Promise.resolve(app.fetch(req)),
+        { sessionId: turn1.sessionId, message: { content: "Give me a quick scenario" } },
+        { url, headers: chatHeaders },
       );
-      expect(res2.status).toBe(200);
-      const events2 = parseSseEvents(await res2.text());
-      expect(events2.at(-1)?.type).toBe("done");
-      const reply2 = events2
-        .filter((e) => e.type === "delta")
-        .map((e) => String(e.text ?? ""))
-        .join("");
-      expect(reply2).toContain("Stripe POST /v1/charges");
+      expect(turn2.status).toBe(200);
+      expect(turn2.done?.finishReason).toBe("stop");
+      expect(turn2.text).toContain("Stripe POST /v1/charges");
     } finally {
       db.close();
     }
@@ -747,48 +729,36 @@ describe("Card-aware AI Tutor endpoint (/api/tutor/chat)", () => {
         .query<{ id: number }, []>("SELECT id FROM cards WHERE term_slug = 'idempotency-key'")
         .get()!;
 
-      const capturedRequests: TransportRequest[] = [];
-      const mockProvider = custom({
-        id: "mock-live",
-        defaultModel: "mock-tutor-1",
-        models: [{ id: "mock-tutor-1", name: "Mock Tutor 1" }],
-        transport: {
-          async complete(req) {
-            capturedRequests.push(req);
-            return { route: req.route, text: "Mock reply", toolCalls: [], finishReason: "stop" };
-          },
-          async *stream(req): AsyncIterable<StreamEvent> {
-            capturedRequests.push(req);
-            yield { type: "start", route: req.route };
-            yield { type: "text-delta", text: "Think of an Idempotency Key like a numbered check." };
-            yield { type: "finish", route: req.route, reason: "stop" };
-          },
-        },
-      });
-      const mockRouter = pelen({
-        providers: [mockProvider],
-        fallback: ["mock-live"],
-        cooldowns: memoryCooldownStore(),
+      const rig = createTestRouter({
+        providers: [
+          scriptedProvider(
+            "anthropic",
+            [reply.text("Think of an Idempotency Key like a numbered check.")],
+            { defaultModel: "claude-sonnet-5-5" },
+          ),
+        ],
       });
 
       const app = createApp(
         { VOKA_DB_PATH: ":memory:" },
-        { db, autoSeed: false, router: mockRouter, mode: "live" },
+        { db, autoSeed: false, router: rig.router, mode: "live" },
       );
 
-      const res = await app.fetch(
-        new Request(`${base}/api/tutor/chat?cardId=${cardRow.id}`, {
-          method: "POST",
+      const turn = await runChatTurn(
+        (req) => Promise.resolve(app.fetch(req)),
+        { message: { content: "Contrast with related concepts" } },
+        {
+          url: `${base}/api/tutor/chat?cardId=${cardRow.id}`,
           headers: chatHeaders,
-          body: JSON.stringify({ message: { content: "Contrast with related concepts" } }),
-        }),
+        },
       );
-      expect(res.status).toBe(200);
-      const events = parseSseEvents(await res.text());
-      expect(events.at(-1)?.type).toBe("done");
+      expect(turn.status).toBe(200);
+      expect(turn.done?.finishReason).toBe("stop");
+      expect(turn.text).toContain("numbered check");
 
-      expect(capturedRequests).toHaveLength(1);
-      const systemMsg = capturedRequests[0]!.request.messages.find((m) => m.role === "system");
+      const calls = rig.provider("anthropic").calls;
+      expect(calls).toHaveLength(1);
+      const systemMsg = calls[0]!.request.messages.find((m) => m.role === "system");
       const systemText = typeof systemMsg?.content === "string" ? systemMsg.content : "";
       expect(systemText).toContain("Term: Idempotency Key");
       expect(systemText).toContain("Domain: Distributed Systems (distributed-systems)");
@@ -799,6 +769,72 @@ describe("Card-aware AI Tutor endpoint (/api/tutor/chat)", () => {
       expect(systemText).toContain("Example: Stripe POST /v1/charges");
       expect(systemText).toContain("Diagram (ascii): [Client]");
       expect(systemText).toContain("Tags: api, reliability, retries");
+
+      expectRoutes(rig.trace.last()!).toHaveSucceededOn("anthropic");
+      rig.verify();
+    } finally {
+      db.close();
+    }
+  });
+
+  test("falls back across scripted providers and honors Test Clock cooldowns in Live Mode", async () => {
+    const db = openDb(":memory:");
+    try {
+      upsertDeck(db, TUTOR_TEST_DECK);
+      const cardRow = db
+        .query<{ id: number }, []>("SELECT id FROM cards WHERE term_slug = 'idempotency-key'")
+        .get()!;
+
+      const rig = createTestRouter({
+        providers: [
+          scriptedProvider(
+            "anthropic",
+            [
+              fail.rateLimited({ retryAfterMs: 30_000 }),
+              reply.text("Recovered on Anthropic after cooldown."),
+            ],
+            { defaultModel: "claude-sonnet-5-5" },
+          ),
+          scriptedProvider(
+            "openai",
+            [reply.text("Fallback explanation from OpenAI.")],
+            { defaultModel: "gpt-6.2-sol" },
+          ),
+        ],
+      });
+
+      const app = createApp(
+        { VOKA_DB_PATH: ":memory:" },
+        { db, autoSeed: false, router: rig.router, mode: "live" },
+      );
+
+      const url = `${base}/api/tutor/chat?cardId=${cardRow.id}`;
+      const turn1 = await runChatTurn(
+        (req) => Promise.resolve(app.fetch(req)),
+        { message: { content: "Explain with an analogy" } },
+        { url, headers: chatHeaders },
+      );
+      expect(turn1.status).toBe(200);
+      expect(turn1.text).toBe("Fallback explanation from OpenAI.");
+      expect(typeof turn1.sessionId).toBe("string");
+
+      expectRoutes(rig.trace.last()!)
+        .toHaveFailedWith("anthropic", "rate_limited")
+        .toHaveSetCooldown("anthropic", { forMs: 30_000 })
+        .toHaveSucceededOn("openai");
+
+      rig.clock.advance(30_000);
+
+      const turn2 = await runChatTurn(
+        (req) => Promise.resolve(app.fetch(req)),
+        { sessionId: turn1.sessionId, message: { content: "Give me a quick scenario" } },
+        { url, headers: chatHeaders },
+      );
+      expect(turn2.status).toBe(200);
+      expect(turn2.text).toBe("Recovered on Anthropic after cooldown.");
+      expectRoutes(rig.trace.last()!).toHaveSucceededOn("anthropic");
+
+      rig.verify();
     } finally {
       db.close();
     }
@@ -906,30 +942,21 @@ describe("Card-aware AI Tutor endpoint (/api/tutor/chat)", () => {
       const app = createApp({ VOKA_DB_PATH: ":memory:" }, { db, autoSeed: false });
 
       // Start session on Card A
-      const resA = await app.fetch(
-        new Request(`${base}/api/tutor/chat?cardId=${cardA.id}`, {
-          method: "POST",
-          headers: chatHeaders,
-          body: JSON.stringify({ message: { content: "Explain" } }),
-        }),
+      const turnA = await runChatTurn(
+        (req) => Promise.resolve(app.fetch(req)),
+        { message: { content: "Explain" } },
+        { url: `${base}/api/tutor/chat?cardId=${cardA.id}`, headers: chatHeaders },
       );
-      expect(resA.status).toBe(200);
-      const eventsA = parseSseEvents(await resA.text());
-      const sessionIdA = eventsA.find((e) => e.type === "session")?.sessionId;
-      expect(typeof sessionIdA).toBe("string");
+      expect(turnA.status).toBe(200);
+      expect(typeof turnA.sessionId).toBe("string");
 
       // Reusing Card A's sessionId on Card B must fail with 404 (principal isolation)
-      const resCross = await app.fetch(
-        new Request(`${base}/api/tutor/chat?cardId=${cardB.id}`, {
-          method: "POST",
-          headers: chatHeaders,
-          body: JSON.stringify({
-            sessionId: sessionIdA,
-            message: { content: "Leak check" },
-          }),
-        }),
+      const turnCross = await runChatTurn(
+        (req) => Promise.resolve(app.fetch(req)),
+        { sessionId: turnA.sessionId, message: { content: "Leak check" } },
+        { url: `${base}/api/tutor/chat?cardId=${cardB.id}`, headers: chatHeaders },
       );
-      expect(resCross.status).toBe(404);
+      expect(turnCross.status).toBe(404);
     } finally {
       db.close();
     }
@@ -941,29 +968,22 @@ describe("Card-aware AI Tutor endpoint (/api/tutor/chat)", () => {
       upsertDeck(db, TUTOR_TEST_DECK);
       const cardRow = db.query<{ id: number }, []>("SELECT id FROM cards LIMIT 1").get()!;
 
-      const slowProvider = custom({
-        id: "slow-mock",
-        defaultModel: "slow-1",
-        models: [{ id: "slow-1", name: "Slow 1" }],
-        transport: {
-          async complete(req) {
-            return { route: req.route, text: "done", toolCalls: [], finishReason: "stop" };
-          },
-          async *stream(req): AsyncIterable<StreamEvent> {
-            yield { type: "start", route: req.route };
-            yield { type: "text-delta", text: "Start " };
-            await new Promise<void>((resolve) => {
-              const timer = setTimeout(resolve, 50);
-              req.signal.addEventListener("abort", () => {
-                clearTimeout(timer);
-                resolve();
-              }, { once: true });
-            });
-            if (req.signal.aborted) return;
-            yield { type: "text-delta", text: "finished." };
-            yield { type: "finish", route: req.route, reason: "stop" };
-          },
-        },
+      const abortCtrl = new AbortController();
+      const rig = createTestRouter({
+        providers: [
+          scriptedProvider(
+            "openai",
+            (call) => {
+              if (call.index === 0) return reply.text("First answer.");
+              if (call.index === 1) {
+                queueMicrotask(() => abortCtrl.abort());
+                return fail.hang();
+              }
+              return reply.text("Follow up after abort.");
+            },
+            { defaultModel: "gpt-6.2-sol" },
+          ),
+        ],
       });
 
       const app = createApp(
@@ -971,49 +991,43 @@ describe("Card-aware AI Tutor endpoint (/api/tutor/chat)", () => {
         {
           db,
           autoSeed: false,
-          router: pelen({ providers: [slowProvider], fallback: ["slow-mock"], cooldowns: memoryCooldownStore() }),
+          router: rig.router,
           mode: "live",
         },
       );
 
+      const url = `${base}/api/tutor/chat?cardId=${cardRow.id}`;
+
       // First turn completes to get a sessionId
-      const turn1 = await app.fetch(
-        new Request(`${base}/api/tutor/chat?cardId=${cardRow.id}`, {
-          method: "POST",
-          headers: chatHeaders,
-          body: JSON.stringify({ message: { content: "First" } }),
-        }),
+      const turn1 = await runChatTurn(
+        (req) => Promise.resolve(app.fetch(req)),
+        { message: { content: "First" } },
+        { url, headers: chatHeaders },
       );
       expect(turn1.status).toBe(200);
-      const turn1Events = parseSseEvents(await turn1.text());
-      const sessionId = turn1Events.find((e) => e.type === "session")?.sessionId;
-      expect(typeof sessionId).toBe("string");
+      expect(turn1.text).toBe("First answer.");
+      expect(typeof turn1.sessionId).toBe("string");
 
-      // Second turn aborted mid-stream
-      const abortCtrl = new AbortController();
-      const turn2 = await app.fetch(
-        new Request(`${base}/api/tutor/chat?cardId=${cardRow.id}`, {
-          method: "POST",
-          headers: chatHeaders,
-          signal: abortCtrl.signal,
-          body: JSON.stringify({ sessionId, message: { content: "Abort me" } }),
-        }),
+      // Second turn deterministically aborts once the scripted provider receives call 1
+      const turn2 = await runChatTurn(
+        (req) => Promise.resolve(app.fetch(req)),
+        { sessionId: turn1.sessionId, message: { content: "Abort me" } },
+        { url, headers: chatHeaders, signal: abortCtrl.signal },
       );
       expect(turn2.status).toBe(200);
-      abortCtrl.abort();
-      await turn2.text().catch(() => "");
 
       // Third turn on the same session must succeed (lock released, not 409)
-      const turn3 = await app.fetch(
-        new Request(`${base}/api/tutor/chat?cardId=${cardRow.id}`, {
-          method: "POST",
-          headers: chatHeaders,
-          body: JSON.stringify({ sessionId, message: { content: "Follow up after abort" } }),
-        }),
+      const turn3 = await runChatTurn(
+        (req) => Promise.resolve(app.fetch(req)),
+        { sessionId: turn1.sessionId, message: { content: "Follow up after abort" } },
+        { url, headers: chatHeaders },
       );
       expect(turn3.status).toBe(200);
-      const turn3Events = parseSseEvents(await turn3.text());
-      expect(turn3Events.at(-1)?.type).toBe("done");
+      expect(turn3.done?.finishReason).toBe("stop");
+      expect(turn3.text).toBe("Follow up after abort.");
+
+      expect(rig.provider("openai").calls).toHaveLength(3);
+      rig.verify();
     } finally {
       db.close();
     }

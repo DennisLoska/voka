@@ -576,8 +576,8 @@ export async function measureLayoutMetrics(page: Page): Promise<LayoutMetrics> {
       { label: "body", selector: "body" },
       { label: "main", selector: "main" },
       { label: "active-tabpanel", selector: '[role="tabpanel"]:not([hidden]) > div' },
-      { label: "ai-tutor-drawer", selector: '[data-testid="ai-tutor-drawer"]' },
-      { label: "ai-tutor-messages", selector: '[data-testid="ai-tutor-messages"]' },
+      { label: "ai-tutor-drawer", selector: 'aside[aria-label="Ask AI Tutor"]' },
+      { label: "ai-tutor-messages", selector: 'aside[aria-label="Ask AI Tutor"] [role="log"]' },
     ];
 
     for (const candidate of candidates) {

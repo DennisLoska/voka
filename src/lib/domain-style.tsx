@@ -1,13 +1,29 @@
 import type { Component } from "solid-js";
 import {
   createIcon,
+  IconAudio,
+  IconBot,
+  IconCode,
   IconCpu,
+  IconDatabase,
+  IconFile,
+  IconGitBranch,
+  IconGpu,
+  IconImage,
+  IconMonitor,
   IconServer,
+  IconShield,
+  IconSliders,
   IconSparkles,
+  IconTerminal,
+  IconVideo,
+  IconVolume,
+  IconWrench,
   type IconProps,
 } from "@pelen/kit/ui";
 import type { CardState } from "./api.ts";
 
+// Custom geometric icons genuinely absent from @pelen/kit/ui's 68-icon ICON_CATALOG.
 export const IconLayers = createIcon("IconLayers", () => (
   <>
     <path d="M12 3 2 8l10 5 10-5-10-5Z" />
@@ -59,18 +75,6 @@ export const IconBlocks = createIcon("IconBlocks", () => (
   </>
 ));
 
-export const IconFilm = createIcon("IconFilm", () => (
-  <>
-    <rect x="3" y="4" width="18" height="16" rx="2" />
-    <path d="M7 4v16" />
-    <path d="M17 4v16" />
-    <path d="M3 9h4" />
-    <path d="M3 15h4" />
-    <path d="M17 9h4" />
-    <path d="M17 15h4" />
-  </>
-));
-
 export const IconScroll = createIcon("IconScroll", () => (
   <>
     <path d="M8 21h10a2 2 0 0 0 2-2v-1H8v1a2 2 0 1 1-4 0V5a2 2 0 1 1 4 0v13" />
@@ -87,12 +91,31 @@ export const IconPencil = createIcon("IconPencil", () => (
 ));
 
 const DOMAIN_ICON_MAP: Record<string, Component<IconProps>> = {
+  // Built-in @pelen/kit/ui icons (ICON_CATALOG)
   server: IconServer,
   cpu: IconCpu,
+  gpu: IconGpu,
+  database: IconDatabase,
+  code: IconCode,
+  terminal: IconTerminal,
+  wrench: IconWrench,
+  shield: IconShield,
+  bot: IconBot,
+  music: IconAudio,
+  audio: IconAudio,
+  volume: IconVolume,
+  film: IconVideo,
+  video: IconVideo,
+  image: IconImage,
+  monitor: IconMonitor,
+  sliders: IconSliders,
+  file: IconFile,
+  "git-branch": IconGitBranch,
+  sparkles: IconSparkles,
+  // Custom domain icons not present in ICON_CATALOG
   layout: IconLayout,
   blocks: IconBlocks,
   "book-open": IconBookOpen,
-  film: IconFilm,
   scroll: IconScroll,
 };
 

@@ -119,6 +119,30 @@ body,
   height: auto;
 }
 
+/* Mobile-first ergonomics for @pelen/kit/ui ChatSidebar + ChatPanel + ChatComposer */
+@media (max-width: 767px) {
+  .voka-tutor-composer {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .voka-tutor-composer textarea {
+    font-size: 1rem;
+    line-height: 1.375rem;
+    min-height: 2.75rem;
+  }
+
+  .voka-tutor-composer button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .voka-tutor-panel [role="log"] ul button {
+    min-height: 2.75rem;
+    padding-top: 0.625rem;
+    padding-bottom: 0.625rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .voka-card-inner {
     transition: none;

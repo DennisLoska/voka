@@ -218,11 +218,13 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
   };
 
   const handleOpenAdd = () => {
+    setTutorCard(null);
     setEditingCard(null);
     setFormOpen(true);
   };
 
   const handleOpenEdit = (card: CardDTO) => {
+    setTutorCard(null);
     setEditingCard(card);
     setFormOpen(true);
   };
@@ -473,6 +475,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
                     <button
                       type="button"
                       onClick={() => {
+                        setTutorCard(null);
                         setConfirmDeleteId(null);
                         setSelectedCard(card);
                       }}
