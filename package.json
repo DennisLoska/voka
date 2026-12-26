@@ -11,7 +11,10 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "start": "bun server/main.ts",
-    "test": "bun test && bun tests/smoke.ts"
+    "test": "bun test && bun tests/smoke.ts",
+    "check:emdash": "bun scripts/check-emdash.ts",
+    "verify:quick": "bun run check:emdash && bun run typecheck && bun run test",
+    "verify:full": "bun run verify:quick && bun run build"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.0",
