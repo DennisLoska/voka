@@ -23,6 +23,7 @@ import {
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconSparkles,
   IconTrash,
   IconX,
   Input,
@@ -35,6 +36,7 @@ import {
   type SelectOption,
 } from "@pelen/kit/ui";
 import { CardFormDialog } from "../components/CardFormDialog.tsx";
+import { CardTutorDrawer } from "../components/CardTutorDrawer.tsx";
 import { DiagramView } from "../components/DiagramView.tsx";
 import {
   deleteCard,
@@ -88,6 +90,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
 
   const [formOpen, setFormOpen] = createSignal(false);
   const [editingCard, setEditingCard] = createSignal<CardDTO | null>(null);
+  const [tutorCard, setTutorCard] = createSignal<CardDTO | null>(null);
 
   let cardsAbort: AbortController | null = null;
   let loadMoreAbort: AbortController | null = null;
@@ -224,9 +227,18 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
     setFormOpen(true);
   };
 
+  const handleOpenTutor = (card: CardDTO) => {
+    setSelectedCard(null);
+    setConfirmDeleteId(null);
+    setTutorCard(card);
+  };
+
   const handleSavedCard = (saved: CardDTO) => {
     if (selectedCard()?.id === saved.id) {
       setSelectedCard(saved);
+    }
+    if (tutorCard()?.id === saved.id) {
+      setTutorCard(saved);
     }
     refreshAll();
   };
@@ -457,61 +469,74 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
               {(card) => {
                 const DomainIcon = getDomainIcon(card.domainIcon);
                 return (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmDeleteId(null);
-                      setSelectedCard(card);
-                    }}
-                    class="group flex min-w-0 flex-col gap-2.5 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:border-primary/45 hover:bg-card/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                  >
-                    <div class="flex items-start justify-between gap-2">
-                      <div class="min-w-0 flex-1">
-                        <div class="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                          <span
-                            class="size-2 shrink-0 rounded-full"
-                            style={{ "background-color": getDomainAccentColor(card.domainColor) }}
-                            aria-hidden="true"
-                          />
-                          <DomainIcon size={12} class="shrink-0" />
-                          <span class="truncate">{shortenDomainName(card.domainName)}</span>
+                  <article class="group flex min-w-0 flex-col rounded-xl border border-border bg-card transition-colors hover:border-primary/45 hover:bg-card/80">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteId(null);
+                        setSelectedCard(card);
+                      }}
+                      class="flex min-w-0 flex-1 flex-col gap-2.5 rounded-t-xl p-4 pb-3 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+                    >
+                      <div class="flex w-full items-start justify-between gap-2">
+                        <div class="min-w-0 flex-1">
+                          <div class="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                            <span
+                              class="size-2 shrink-0 rounded-full"
+                              style={{ "background-color": getDomainAccentColor(card.domainColor) }}
+                              aria-hidden="true"
+                            />
+                            <DomainIcon size={12} class="shrink-0" />
+                            <span class="truncate">{shortenDomainName(card.domainName)}</span>
+                          </div>
+                          <h2 class="truncate text-base font-semibold tracking-tight text-foreground group-hover:text-primary">
+                            {card.term}
+                          </h2>
                         </div>
-                        <h2 class="truncate text-base font-semibold tracking-tight text-foreground group-hover:text-primary">
-                          {card.term}
-                        </h2>
-                      </div>
 
-                      <div class="flex shrink-0 items-center gap-1.5">
-                        <Show when={card.diagramType !== "none"}>
-                          <Badge variant="outline" class="px-1.5 py-0 text-[10px] uppercase">
-                            {card.diagramType}
+                        <div class="flex shrink-0 items-center gap-1.5">
+                          <Show when={card.diagramType !== "none"}>
+                            <Badge variant="outline" class="px-1.5 py-0 text-[10px] uppercase">
+                              {card.diagramType}
+                            </Badge>
+                          </Show>
+                          <Badge variant={stateBadgeVariant(card.state)} class="text-[11px]">
+                            {stateLabel(card.state)}
                           </Badge>
-                        </Show>
-                        <Badge variant={stateBadgeVariant(card.state)} class="text-[11px]">
-                          {stateLabel(card.state)}
-                        </Badge>
+                        </div>
                       </div>
-                    </div>
 
-                    <p class="line-clamp-2 text-sm leading-relaxed text-muted-foreground">
-                      {card.shortDefinition}
-                    </p>
+                      <p class="line-clamp-2 text-sm leading-relaxed text-muted-foreground">
+                        {card.shortDefinition}
+                      </p>
+                    </button>
 
-                    <div class="mt-auto flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-muted-foreground tabular-nums">
-                      <div class="flex flex-wrap items-center gap-1">
-                        <For each={card.tags.slice(0, 3)}>
+                    <div class="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-4 py-2 text-[11px] text-muted-foreground tabular-nums">
+                      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <For each={card.tags.slice(0, 2)}>
                           {(tag) => (
                             <span class="rounded bg-muted px-1.5 py-0.5 text-[10px]">
                               #{tag}
                             </span>
                           )}
                         </For>
+                        <span class="shrink-0">
+                          {formatRelativeDue(card.dueAt, card.state)} · {card.reps} reps
+                        </span>
                       </div>
-                      <span class="shrink-0">
-                        {formatRelativeDue(card.dueAt, card.state)} · {card.reps} reps
-                      </span>
+
+                      <button
+                        type="button"
+                        data-testid="ask-ai-trigger"
+                        aria-label={`Ask AI about ${card.term}`}
+                        onClick={() => handleOpenTutor(card)}
+                        class="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-2.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/20 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[30px]"
+                      >
+                        <IconSparkles size={12} />
+                        <span>Ask AI</span>
+                      </button>
                     </div>
-                  </button>
+                  </article>
                 );
               }}
             </For>
@@ -673,16 +698,28 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
                     <Show
                       when={confirmDeleteId() === card().id}
                       fallback={
-                        <div class="flex items-center justify-between gap-2">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleOpenEdit(card())}
-                            class="gap-1.5"
-                          >
-                            <IconPencil size={14} />
-                            <span>Edit Card</span>
-                          </Button>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <div class="flex items-center gap-2">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => handleOpenTutor(card())}
+                              class="gap-1.5"
+                            >
+                              <IconSparkles size={14} />
+                              <span>Ask AI</span>
+                            </Button>
+
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleOpenEdit(card())}
+                              class="gap-1.5"
+                            >
+                              <IconPencil size={14} />
+                              <span>Edit Card</span>
+                            </Button>
+                          </div>
 
                           <Button
                             variant="destructive"
@@ -735,6 +772,15 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
         initialCard={editingCard()}
         defaultDomainSlug={selectedDomain()}
         onSaved={handleSavedCard}
+      />
+
+      {/* Card-Aware AI Tutor Drawer */}
+      <CardTutorDrawer
+        open={Boolean(tutorCard())}
+        onOpenChange={(open) => {
+          if (!open) setTutorCard(null);
+        }}
+        card={tutorCard()}
       />
     </div>
   );

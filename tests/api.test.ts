@@ -101,7 +101,15 @@ describe("SQLite persistence, seeding, and idempotent upsert", () => {
 
       expect(journal?.journal_mode.toLowerCase()).toBe("wal");
       expect(fk?.foreign_keys).toBe(1);
-      expect(tables).toEqual(["cards", "curation_runs", "domains", "review_logs"]);
+      expect(tables).toEqual([
+        "ai_disabled_models",
+        "ai_ladder",
+        "ai_settings",
+        "cards",
+        "curation_runs",
+        "domains",
+        "review_logs",
+      ]);
     } finally {
       db.close();
     }

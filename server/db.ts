@@ -259,6 +259,26 @@ CREATE TABLE IF NOT EXISTS curation_runs (
   ran_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS ai_settings (
+  key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_ladder (
+  scope TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL DEFAULT 0,
+  routes_json TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_disabled_models (
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  disabled_at TEXT NOT NULL,
+  PRIMARY KEY (provider, model)
+);
+
 CREATE INDEX IF NOT EXISTS idx_cards_domain_state_due ON cards(domain_id, state, due_at);
 CREATE INDEX IF NOT EXISTS idx_cards_state_due ON cards(state, due_at);
 CREATE INDEX IF NOT EXISTS idx_review_logs_card_id ON review_logs(card_id);

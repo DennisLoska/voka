@@ -12,7 +12,6 @@ import {
   PageHeader,
   Select,
   Skeleton,
-  ThemeSwitcher,
   type SelectOption,
 } from "@pelen/kit/ui";
 import { AiSettingsSection } from "../components/AiSettingsSection.tsx";
@@ -69,7 +68,7 @@ export function SettingsView(): JSX.Element {
       <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-3 py-4 sm:px-6 sm:py-6">
         <PageHeader
           title="Settings"
-          description="Customize flashcard direction, appearance theme, deck status, and AI routing."
+          description="Customize flashcard direction, deck status, and AI routing."
         />
 
         {/* Study Preferences */}
@@ -156,19 +155,6 @@ export function SettingsView(): JSX.Element {
                 </div>
               )}
             </Show>
-          </CardContent>
-        </Card>
-
-        {/* Theme Picker */}
-        <Card>
-          <CardHeader>
-            <CardTitle class="text-base">Appearance Theme</CardTitle>
-            <CardDescription>
-              Switch between light, dark, Omarchy, and editorial palettes.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <ThemeSwitcher mode="inline" />
           </CardContent>
         </Card>
 

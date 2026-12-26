@@ -1,21 +1,70 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   anthropic,
   custom,
+  lmstudio,
   memoryCooldownStore,
   openai,
   opencodeGo,
   pelen,
+  type CooldownStore,
   type ProviderConfig,
   type Router,
   type StreamEvent,
   type Transport,
   type TransportRequest,
 } from "@pelen/kit/ai";
+import { openCodeAuthFile } from "@pelen/kit/ai/fs";
+import {
+  DEFAULT_LMSTUDIO_BASE_URL,
+  DEFAULT_LMSTUDIO_MODEL,
+  validateLmStudioBaseUrl,
+  validateLmStudioModel,
+  type EffectiveLmStudioConfig,
+} from "./ai-store.ts";
+import {
+  buildOfflineCardTutorReply,
+  extractCardContextFromSystemPrompt,
+} from "./tutor.ts";
 
-/** `"live"` when at least one provider key is set, else `"offline"` (Offline Mode). */
+/** `"live"` when at least one provider is configured, else `"offline"` (Offline Mode). */
 export type AppMode = "live" | "offline";
 /** Server environment (e.g. `process.env`); only read on the server. */
 export type AppEnv = Record<string, string | undefined>;
+
+export type ProviderConfigSource = "env" | "auth_file" | "saved" | "none";
+
+export interface ProviderSummary {
+  id: "anthropic" | "opencode-go" | "openai" | "lmstudio";
+  label: string;
+  configured: boolean;
+  source: ProviderConfigSource;
+  defaultModel: string;
+  envVar: string;
+  baseUrl?: string;
+}
+
+export interface CreateRouterOptions {
+  lmstudio?: EffectiveLmStudioConfig;
+  /** Shared cooldown store preserved across router rebuilds. */
+  cooldowns?: CooldownStore;
+  /**
+   * Override whether OpenCode's auth.json file may be inspected.
+   * Defaults to `true` when `OPENCODE_AUTH_FILE` is set or `env === process.env`.
+   */
+  allowOpenCodeAuthFile?: boolean;
+}
+
+export interface CreateRouterResult {
+  router: Router;
+  mode: AppMode;
+  providers: ProviderSummary[];
+  lmstudio: EffectiveLmStudioConfig;
+  registeredProviderIds: readonly string[];
+  openCodeAuthConfigured: boolean;
+}
 
 const OFFLINE_REPLY = "No API key set - add one to .env (see .env.example) to talk to a real model.";
 
@@ -40,9 +89,27 @@ function lastUserSummary(req: TransportRequest): string {
   return text ? `${text} [${label}]` : `[${label}]`;
 }
 
-/** Offline Mode: a zero-secret transport that streams a canned reply echoing the prompt. */
+function firstSystemText(req: TransportRequest): string {
+  const sys = req.request.messages.find((m) => m.role === "system");
+  if (!sys) return "";
+  if (typeof sys.content === "string") return sys.content;
+  if (!Array.isArray(sys.content)) return "";
+  return sys.content
+    .filter((part): part is { type: "text"; text: string } => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+}
+
+/** Offline Mode: a zero-secret transport that streams a deterministic reply (card-aware when tutor context is present). */
 function offlineTransport(): Transport {
-  const reply = (req: TransportRequest) => `${OFFLINE_REPLY}\n\nYou said: "${lastUserSummary(req).slice(0, 200)}"`;
+  const reply = (req: TransportRequest) => {
+    const prompt = lastUserSummary(req);
+    const cardContext = extractCardContextFromSystemPrompt(firstSystemText(req));
+    if (cardContext) {
+      return buildOfflineCardTutorReply(cardContext, prompt);
+    }
+    return `${OFFLINE_REPLY}\n\nYou said: "${prompt.slice(0, 200)}"`;
+  };
   return {
     async complete(req) {
       return { route: req.route, text: reply(req), toolCalls: [], finishReason: "stop" };
@@ -58,26 +125,243 @@ function offlineTransport(): Transport {
   };
 }
 
-/** Builds the Router from provider keys in `env`; with none, Offline Mode. Keys are only read here, on the server. */
-export function createRouter(env: AppEnv): { router: Router; mode: AppMode } {
-  const providers: ProviderConfig[] = [];
+function resolveDefaultOpenCodeAuthPath(env: AppEnv): string | null {
+  const home =
+    process.platform === "win32"
+      ? env.USERPROFILE?.trim() || env.HOME?.trim() || homedir()
+      : env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+  if (!home) return null;
+  return join(home, ".local", "share", "opencode", "auth.json");
+}
+
+export function resolveOpenCodeAuthFilePath(
+  env: AppEnv,
+  allowOpenCodeAuthFile?: boolean,
+): string | null {
+  const explicitAuthPath = env.OPENCODE_AUTH_FILE?.trim();
+  if (explicitAuthPath?.toLowerCase() === "none") {
+    return null;
+  }
+  const allow = allowOpenCodeAuthFile ?? (Boolean(explicitAuthPath) || env === process.env);
+  if (!allow) return null;
+  return explicitAuthPath || resolveDefaultOpenCodeAuthPath(env);
+}
+
+/**
+ * Checks whether an OpenCode auth.json file contains a non-empty `opencode-go.key`
+ * without ever returning or logging the secret itself.
+ */
+export function hasOpenCodeAuthFileKey(authPath: string | null): boolean {
+  if (!authPath || !existsSync(authPath)) return false;
+  try {
+    const raw = readFileSync(authPath, "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const entry = (parsed as Record<string, unknown>)["opencode-go"];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const key = (entry as Record<string, unknown>).key;
+    return typeof key === "string" && key.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function resolveEnvLmStudioFallback(env: AppEnv): EffectiveLmStudioConfig {
+  const baseUrlRaw = env.LMSTUDIO_BASE_URL?.trim();
+  let model = DEFAULT_LMSTUDIO_MODEL;
+  if (env.LMSTUDIO_MODEL?.trim()) {
+    try {
+      model = validateLmStudioModel(env.LMSTUDIO_MODEL);
+    } catch {
+      model = DEFAULT_LMSTUDIO_MODEL;
+    }
+  }
+  if (baseUrlRaw) {
+    try {
+      const baseUrl = validateLmStudioBaseUrl(baseUrlRaw, { allowRemote: true });
+      return {
+        enabled: true,
+        baseUrl,
+        defaultModel: model,
+        source: "env",
+      };
+    } catch {
+      // Malformed env URL falls back cleanly to disabled default.
+    }
+  }
+  return {
+    enabled: false,
+    baseUrl: DEFAULT_LMSTUDIO_BASE_URL,
+    defaultModel: model,
+    source: "default",
+  };
+}
+
+/**
+ * Builds the multi-provider Router from server `env` and persisted LM Studio settings.
+ * Supports Anthropic, OpenCode Go (env or auth.json), OpenAI, and LM Studio, with clean Offline Mode fallback.
+ * Keys are read strictly on the server and never serialized to clients.
+ */
+export function createRouter(
+  env: AppEnv,
+  options: CreateRouterOptions = {},
+): CreateRouterResult {
   const anthropicKey = env.ANTHROPIC_API_KEY?.trim();
   const openaiKey = env.OPENAI_API_KEY?.trim();
   const opencodeKey = env.OPENCODE_API_KEY?.trim();
-  if (anthropicKey) providers.push(anthropic({ apiKey: anthropicKey, defaultModel: "claude-sonnet-5-5" }));
-  if (openaiKey) providers.push(openai({ apiKey: openaiKey, defaultModel: "gpt-6.2-sol" }));
-  if (opencodeKey) providers.push(opencodeGo({ apiKey: opencodeKey, defaultModel: "gpt-6-luna" }));
-  if (providers.length === 0) {
+
+  const explicitAuthPath = env.OPENCODE_AUTH_FILE?.trim();
+  const resolvedAuthPath = resolveOpenCodeAuthFilePath(env, options.allowOpenCodeAuthFile);
+  const allowAuthFile = resolvedAuthPath !== null;
+  const openCodeAuthHasKey = !opencodeKey && hasOpenCodeAuthFileKey(resolvedAuthPath);
+
+  const lmstudioConfig = options.lmstudio ?? resolveEnvLmStudioFallback(env);
+  const cooldowns = options.cooldowns ?? memoryCooldownStore();
+
+  const anthropicModel = env.ANTHROPIC_MODEL?.trim() || "claude-sonnet-5-5";
+  const opencodeModel = env.OPENCODE_MODEL?.trim() || "glm-5.4";
+  const openaiModel = env.OPENAI_MODEL?.trim() || "gpt-6.2-sol";
+  const lmstudioModel = lmstudioConfig.defaultModel || DEFAULT_LMSTUDIO_MODEL;
+
+  const anthropicProvider = anthropic({
+    ...(anthropicKey ? { apiKey: anthropicKey } : {}),
+    defaultModel: anthropicModel,
+    models: [
+      { id: anthropicModel, name: anthropicModel },
+      { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+      { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
+      { id: "claude-opus-5-5", name: "Claude Opus 5.5" },
+    ].filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i),
+  });
+
+  const opencodeProvider = opencodeGo({
+    ...(opencodeKey ? { apiKey: opencodeKey } : {}),
+    ...(allowAuthFile
+      ? {
+          credentialSource: openCodeAuthFile(
+            explicitAuthPath ? { path: explicitAuthPath } : undefined,
+          ),
+        }
+      : {}),
+    defaultModel: opencodeModel,
+    models: [
+      { id: opencodeModel, name: opencodeModel },
+      { id: "glm-5.4", name: "GLM 5.4" },
+      { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+      { id: "gpt-6-luna", name: "GPT-6 Luna" },
+      { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
+    ].filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i),
+  });
+
+  const openaiProvider = openai({
+    ...(openaiKey ? { apiKey: openaiKey } : {}),
+    defaultModel: openaiModel,
+    models: [
+      { id: openaiModel, name: openaiModel },
+      { id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
+      { id: "gpt-6-luna", name: "GPT-6 Luna" },
+    ].filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i),
+  });
+
+  const lmstudioConfigured = Boolean(lmstudioConfig.enabled && lmstudioConfig.baseUrl);
+  const lmstudioProvider = lmstudioConfigured
+    ? lmstudio({
+        id: "lmstudio",
+        baseURL: lmstudioConfig.baseUrl,
+        defaultModel: lmstudioModel,
+        models: [{ id: lmstudioModel, name: lmstudioModel }],
+      })
+    : null;
+
+  const providersSummary: ProviderSummary[] = [
+    {
+      id: "anthropic",
+      label: "Anthropic",
+      configured: Boolean(anthropicKey),
+      source: anthropicKey ? "env" : "none",
+      defaultModel: anthropicModel,
+      envVar: "ANTHROPIC_API_KEY",
+    },
+    {
+      id: "opencode-go",
+      label: "OpenCode Go",
+      configured: Boolean(opencodeKey) || openCodeAuthHasKey,
+      source: opencodeKey ? "env" : openCodeAuthHasKey ? "auth_file" : "none",
+      defaultModel: opencodeModel,
+      envVar: "OPENCODE_API_KEY",
+    },
+    {
+      id: "openai",
+      label: "OpenAI",
+      configured: Boolean(openaiKey),
+      source: openaiKey ? "env" : "none",
+      defaultModel: openaiModel,
+      envVar: "OPENAI_API_KEY",
+    },
+    {
+      id: "lmstudio",
+      label: "LM Studio",
+      configured: lmstudioConfigured,
+      source: lmstudioConfigured ? (lmstudioConfig.source === "saved" ? "saved" : "env") : "none",
+      defaultModel: lmstudioModel,
+      envVar: "LMSTUDIO_BASE_URL",
+      baseUrl: lmstudioConfig.baseUrl,
+    },
+  ];
+
+  const configuredIds = providersSummary.filter((p) => p.configured).map((p) => p.id);
+
+  if (configuredIds.length === 0) {
     const offline = custom({
       id: "offline",
       defaultModel: "offline",
       models: [{ id: "offline", name: "Offline" }],
       transport: offlineTransport(),
     });
-    return { router: pelen({ providers: [offline], fallback: ["offline"], cooldowns: memoryCooldownStore() }), mode: "offline" };
+    const offlineProviders: ProviderConfig[] = [
+      offline,
+      anthropicProvider,
+      opencodeProvider,
+      openaiProvider,
+    ];
+    return {
+      router: pelen({
+        env,
+        providers: offlineProviders,
+        fallback: ["offline", "anthropic", "opencode-go", "openai"],
+        cooldowns,
+      }),
+      mode: "offline",
+      providers: providersSummary,
+      lmstudio: lmstudioConfig,
+      registeredProviderIds: ["offline", "anthropic", "opencode-go", "openai"],
+      openCodeAuthConfigured: openCodeAuthHasKey,
+    };
   }
+
+  const liveProviders: ProviderConfig[] = [
+    anthropicProvider,
+    opencodeProvider,
+    openaiProvider,
+    ...(lmstudioProvider ? [lmstudioProvider] : []),
+  ];
+  const registeredIds = liveProviders.map((p) => p.id ?? p.kind);
+  const unconfiguredIds = registeredIds.filter(
+    (id) => !configuredIds.includes(id as ProviderSummary["id"]),
+  );
+  const fallbackOrder = [...configuredIds, ...unconfiguredIds];
+
   return {
-    router: pelen({ providers, fallback: providers.map((p) => p.id ?? p.kind), cooldowns: memoryCooldownStore() }),
+    router: pelen({
+      env,
+      providers: liveProviders,
+      fallback: fallbackOrder,
+      cooldowns,
+    }),
     mode: "live",
+    providers: providersSummary,
+    lmstudio: lmstudioConfig,
+    registeredProviderIds: registeredIds,
+    openCodeAuthConfigured: openCodeAuthHasKey,
   };
 }
