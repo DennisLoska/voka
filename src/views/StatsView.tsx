@@ -12,6 +12,7 @@ import {
   AlertDescription,
   AlertTitle,
   Badge,
+  BarChart,
   Button,
   Card,
   CardContent,
@@ -19,10 +20,14 @@ import {
   CardHeader,
   CardTitle,
   IconAlert,
+  IconChevronLeft,
+  IconChevronRight,
   IconRefresh,
   MetricCard,
+  PageHeader,
   ProgressBar,
   Skeleton,
+  type BarChartItem,
 } from "@pelen/kit/ui";
 import { fetchStats, type HistoryDayDTO, type StatsResponse } from "../lib/api.ts";
 import {
@@ -82,14 +87,34 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     abortCtrl?.abort();
   });
 
-  const maxDailyReviews = createMemo(() => {
-    const history = stats()?.history14Days ?? [];
-    return Math.max(1, ...history.map((d) => d.reviews));
-  });
-
   const total14DayReviews = createMemo(() =>
     (stats()?.history14Days ?? []).reduce((sum, d) => sum + d.reviews, 0),
   );
+
+  const activityChartItems = createMemo<BarChartItem[]>(() =>
+    (stats()?.history14Days ?? []).map((day) => ({
+      id: day.date,
+      label: formatDayShort(day.date),
+      value: day.reviews,
+      color: day.reviews > 0 ? "var(--chart-0)" : "var(--muted)",
+    })),
+  );
+
+  const selectedDayIndex = createMemo(() => {
+    const history = stats()?.history14Days ?? [];
+    const current = selectedDay();
+    if (!current) return -1;
+    return history.findIndex((day) => day.date === current.date);
+  });
+
+  const stepSelectedDay = (delta: -1 | 1) => {
+    const history = stats()?.history14Days ?? [];
+    if (history.length === 0) return;
+    const idx = selectedDayIndex();
+    const base = idx === -1 ? history.length - 1 : idx;
+    const next = Math.min(history.length - 1, Math.max(0, base + delta));
+    setSelectedDay(history[next] ?? null);
+  };
 
   const reviewOnlyCount = createMemo(() => {
     const s = stats()?.stateBreakdown;
@@ -100,28 +125,24 @@ export function StatsView(props: StatsViewProps): JSX.Element {
   return (
     <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
       <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-3 py-4 sm:px-6 sm:py-6">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h1 class="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
-              Stats
-            </h1>
-            <p class="text-sm text-muted-foreground">
-              Retention progress, daily momentum, and curation history.
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            loading={loading()}
-            onClick={() => void loadStats()}
-            class="gap-1.5"
-          >
-            <Show when={!loading()}>
-              <IconRefresh size={14} />
-            </Show>
-            <span>Refresh</span>
-          </Button>
-        </div>
+        <PageHeader
+          title="Stats"
+          description="Retention progress, daily momentum, and curation history."
+          actions={
+            <Button
+              variant="outline"
+              size="sm"
+              loading={loading()}
+              onClick={() => void loadStats()}
+              class="gap-1.5"
+            >
+              <Show when={!loading()}>
+                <IconRefresh size={14} />
+              </Show>
+              <span>Refresh</span>
+            </Button>
+          }
+        />
 
         <Show when={error()}>
           {(msg) => (
@@ -252,12 +273,41 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                     <Show when={selectedDay()}>
                       {(day) => (
                         <div class="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
-                          <Badge variant="outline">{day().date}</Badge>
+                          <div class="inline-flex items-center gap-1">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              touchTarget="compact"
+                              aria-label="Previous day"
+                              disabled={selectedDayIndex() <= 0}
+                              onClick={() => stepSelectedDay(-1)}
+                              class="size-7 p-0"
+                            >
+                              <IconChevronLeft size={14} />
+                            </Button>
+                            <Badge variant="outline">{day().date}</Badge>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              touchTarget="compact"
+                              aria-label="Next day"
+                              disabled={
+                                selectedDayIndex() < 0 ||
+                                selectedDayIndex() >= data().history14Days.length - 1
+                              }
+                              onClick={() => stepSelectedDay(1)}
+                              class="size-7 p-0"
+                            >
+                              <IconChevronRight size={14} />
+                            </Button>
+                          </div>
                           <Badge variant="secondary">
                             {day().reviews} {day().reviews === 1 ? "review" : "reviews"}
                           </Badge>
                           <Show when={day().reviews > 0}>
-                            <span class="hidden text-muted-foreground sm:inline">
+                            <span class="text-muted-foreground">
                               (Again {day().again}, Hard {day().hard}, Good {day().good}, Easy{" "}
                               {day().easy})
                             </span>
@@ -268,52 +318,21 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                   </div>
                 </CardHeader>
                 <CardContent class="pt-2">
-                  <div
-                    class="grid h-44 grid-cols-14 items-end gap-1 pt-4 sm:gap-2"
-                    role="img"
-                    aria-label={`14-day review activity bar chart with ${total14DayReviews()} total reviews`}
-                  >
-                    <For each={data().history14Days}>
-                      {(day, idx) => {
-                        const pct = () =>
-                          day.reviews > 0
-                            ? Math.max(8, Math.round((day.reviews / maxDailyReviews()) * 100))
-                            : 0;
-                        const isActive = () => selectedDay()?.date === day.date;
-                        const showLabel = () => idx() === 0 || idx() === 6 || idx() === 13;
-                        return (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedDay(day)}
-                            onMouseEnter={() => setSelectedDay(day)}
-                            aria-label={`${day.date}: ${day.reviews} reviews`}
-                            class="group flex h-full min-w-0 flex-col items-center justify-end gap-1.5 rounded-md focus-visible:outline-2 focus-visible:outline-ring"
-                          >
-                            <span class="text-[10px] font-medium text-muted-foreground tabular-nums">
-                              {day.reviews > 0 ? day.reviews : ""}
-                            </span>
-                            <div class="flex w-full flex-1 items-end">
-                              <div
-                                class="w-full rounded-t-md transition-all"
-                                style={{
-                                  height: day.reviews > 0 ? `${pct()}%` : "4px",
-                                  "background-color":
-                                    day.reviews > 0
-                                      ? isActive()
-                                        ? "var(--primary)"
-                                        : "var(--chart-0)"
-                                      : "var(--muted)",
-                                  opacity: day.reviews > 0 ? (isActive() ? 1 : 0.8) : 0.65,
-                                }}
-                              />
-                            </div>
-                            <span class="h-3.5 text-[10px] leading-none text-muted-foreground tabular-nums">
-                              {showLabel() ? formatDayShort(day.date) : ""}
-                            </span>
-                          </button>
-                        );
-                      }}
-                    </For>
+                  <div class="no-scrollbar -mx-2 overflow-x-auto px-2 sm:mx-0 sm:overflow-visible sm:px-0">
+                    <div class="min-w-[840px] sm:min-w-0">
+                      <BarChart
+                        orientation="vertical"
+                        data={activityChartItems()}
+                        ariaLabel={`14-day review activity bar chart with ${total14DayReviews()} total reviews`}
+                        formatValue={(value) => String(value)}
+                        height={240}
+                        onBarSelect={(item) => {
+                          const match = data().history14Days.find((day) => day.date === item.id);
+                          if (match) setSelectedDay(match);
+                        }}
+                        class="border-0 bg-transparent p-0 shadow-none"
+                      />
+                    </div>
                   </div>
                 </CardContent>
               </Card>

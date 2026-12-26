@@ -13,8 +13,8 @@ Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabul
 | Path | Responsibility |
 | --- | --- |
 | `src/` | SolidJS SPA (mobile-first 3D card-flip study UI, Glossary browser, card CRUD, Stats, Settings, `@pelen/kit/ui` shell & themes) |
-| `src/components/CardTutorDrawer.tsx` | Mobile-first Card-Aware AI Tutor drawer (`Sheet`) streaming card-anchored SSE replies from `POST /api/tutor/chat` |
-| `src/components/AiSettingsSection.tsx` | Multi-provider AI status, SQLite-backed LM Studio runtime endpoint form, fallback ladder editor, and model manager |
+| `src/components/CardTutorDrawer.tsx` | Mobile-first Card-Aware AI Tutor built with `@pelen/kit/ui` `<ChatSidebar>`, `<ChatPanel>`, and `createPelenChat` streaming card-anchored SSE replies from `POST /api/tutor/chat` |
+| `src/components/AiSettingsSection.tsx` | Multi-provider AI status and SQLite-backed LM Studio runtime endpoint form paired with `@pelen/kit/ui` `<AiSettingsPanel>` |
 | `server/main.ts` | Production Bun entry: binds `HOST:PORT` (default `0.0.0.0:3010`), auto-seeds SQLite from `VOKA_SEED_PATH` if empty, serves `/api/*` + `dist/` |
 | `server/app.ts` | Hono app mounting Voka REST routes (`server/routes/voka.ts`), `/api/tutor/chat`, `/api/ai/runtime`, and Pelen routes under `/api` |
 | `server/db.ts` | Bun SQLite schema (`domains`, `cards`, `review_logs`, `curation_runs`, `ai_settings`, `ai_ladder`, `ai_disabled_models`), `openDb`, `upsertDeck`, `resolveSeedPath`, `seedFromFileIfEmpty` |
@@ -48,10 +48,16 @@ Mobile usability at `390x844` is a binding architectural invariant, not an after
 - **Smooth 3D card-flip & reduced motion:** The Review flashcard uses GPU-friendly 3D CSS transforms (`perspective`, `rotateY(180deg)`, `backface-visibility: hidden`) with zero card-width layout shift across flip, plus a `@media (prefers-reduced-motion: reduce)` opacity-swap fallback that preserves full flip and AI Tutor functionality.
 - **Theme-adaptive light/dark contrast:** All views use `@pelen/kit/themes` semantic tokens (`light` and `matte-black` dark default) with the FOUC-free pre-paint script in `index.html`. The header `<ThemeSwitcher>` is the sole theme control; never add a duplicate Appearance Theme card to `Settings`.
 
+## Pelen Kit Composition Rule (Binding)
+
+Before writing or refactoring UI, chat, AI routing, theme, or test code in Voka:
+
+- **Read the shipped skills first:** Check the relevant `node_modules/@pelen/kit/skills/*/SKILL.md` files (`pelen`, `pelen-ui`, `pelen-chat`, `pelen-ai`, `pelen-themes`, `pelen-testing`) and inspect `@pelen/kit`'s TypeScript declarations before inventing abstractions.
+- **Compose high-level `@pelen/kit/ui` components instead of hand-rolling equivalents:** Always reuse `<ChatSidebar>`, `<ChatPanel>`, `createPelenChat`, `<AiSettingsPanel>`, `<PageHeader>`, `<MetricCard>`, `<BarChart>`, `<ProgressBar>`, `<ThemeSwitcher>`, `<Toaster>`, and the 68 built-in `ICON_CATALOG` icons before writing custom HTML, CSS, state reducers, or SVG icons (`createIcon` is reserved for icons genuinely absent from `ICON_CATALOG`).
+- **Use `@pelen/kit/testing` for router and chat tests:** Exercise multi-provider routing, cooldowns, fallbacks, and chat handlers with `createTestRouter`, `scriptedProvider`, `reply`, `fail`, `expectRoutes`, and `runChatTurn` instead of hand-rolled `custom()` transports.
+
 ## Key Conventions
 
-- For `@pelen/kit` APIs and conventions, check `node_modules/@pelen/kit/skills/*/SKILL.md`.
-- Always reuse `@pelen/kit/ui` primitives, themes, and layout components before writing custom CSS/HTML.
 - Never output the emdash character (U+2014) anywhere (code, UI copy, seed decks, docs, commit messages, PR bodies). Enforced by `bun run check:emdash`.
 - Never commit personal paths, private Tailscale IPs, secrets, or personal names. Enforced by `bun run check:hygiene`.
 - Runtime & package manager: `bun` (`bun:sqlite` for persistence).

@@ -326,22 +326,27 @@ export async function runVisualVerification(options: {
             passed: reviewFailures.length === 0,
           });
 
-          // 2. Card-Aware AI Tutor Drawer
+          // 2. Card-Aware AI Tutor Sidebar (@pelen/kit/ui ChatSidebar + ChatPanel + ChatComposer)
           currentView = "tutor-drawer";
           diagnostics.reset();
-          await page.locator('[data-testid="ask-ai-trigger"]').click();
-          await page.locator('[data-testid="ai-tutor-drawer"]').waitFor({ state: "visible" });
-          await page.locator('[data-testid="ai-tutor-card-context"]').waitFor({ state: "visible" });
-          await page.locator('[data-testid="ai-tutor-input"]').waitFor({ state: "visible" });
-          await waitForFiniteAnimations(page, '[data-testid="ai-tutor-drawer"]');
+          const tutorSidebarSelector = 'aside[aria-label="Ask AI Tutor"]';
+          const tutorInputSelector = `${tutorSidebarSelector} textarea`;
+          const tutorSendSelector = `${tutorSidebarSelector} button[aria-label="Send message"]`;
+          const tutorSuggestionsSelector = `${tutorSidebarSelector} ul[aria-label="Suggestions"] button`;
 
-          const drawerBox = await getBoundingBoxSummary(page, '[data-testid="ai-tutor-drawer"]');
-          const sendBox = await getBoundingBoxSummary(page, '[data-testid="ai-tutor-send"]');
-          const starterPrompts = await getMinControlHeightPx(
-            page,
-            '[data-testid="ai-tutor-messages"] button',
-          );
-          const composerFontPx = await getComputedFontSizePx(page, '[data-testid="ai-tutor-input"]');
+          await page.locator('[data-testid="ask-ai-trigger"]').click();
+          await page.locator(tutorSidebarSelector).waitFor({ state: "visible" });
+          await page.locator('[data-testid="ai-tutor-card-context"]').waitFor({ state: "visible" });
+          await page.locator(tutorInputSelector).waitFor({ state: "visible" });
+          await waitForFiniteAnimations(page, tutorSidebarSelector);
+
+          const drawerBox = await getBoundingBoxSummary(page, tutorSidebarSelector);
+          const sendBox = await getBoundingBoxSummary(page, tutorSendSelector);
+          const starterPrompts = await getMinControlHeightPx(page, tutorSuggestionsSelector);
+          const composerFontPx = await getComputedFontSizePx(page, tutorInputSelector);
+          const resizeHandleVisible = await page
+            .locator(`${tutorSidebarSelector} [role="separator"]`)
+            .isVisible();
           const cardContextText =
             (await page.locator('[data-testid="ai-tutor-card-context"]').textContent())?.trim() ??
             "";
@@ -350,27 +355,43 @@ export async function runVisualVerification(options: {
           const tutorFailures = evaluateBaseFailures(tutorLayout, theme, tutorDiag);
 
           if (!drawerBox || drawerBox.width < 280 || drawerBox.height < 300) {
-            tutorFailures.push(`Invalid AI tutor drawer bounding box: ${JSON.stringify(drawerBox)}`);
+            tutorFailures.push(`Invalid AI tutor sidebar bounding box: ${JSON.stringify(drawerBox)}`);
           }
           if (!cardContextText.includes(reviewCardTerm)) {
             tutorFailures.push(
               `AI tutor card context pill missing displayed term "${reviewCardTerm}"`,
             );
           }
-          if (viewport.isMobile && composerFontPx < 16) {
-            tutorFailures.push(
-              `Mobile AI tutor composer font-size (${composerFontPx}px) must be >= 16px`,
-            );
-          }
-          if (!sendBox || sendBox.height < 44 || sendBox.width < 44) {
-            tutorFailures.push(
-              `AI tutor send button touch target < 44px: ${JSON.stringify(sendBox)}`,
-            );
-          }
-          if (starterPrompts.count < 1 || starterPrompts.minHeight < 44) {
-            tutorFailures.push(
-              `AI tutor starter prompts height < 44px (count=${starterPrompts.count}, minHeight=${starterPrompts.minHeight}px)`,
-            );
+          if (viewport.isMobile) {
+            if (composerFontPx < 16) {
+              tutorFailures.push(
+                `Mobile AI tutor composer font-size (${composerFontPx}px) must be >= 16px`,
+              );
+            }
+            if (!sendBox || sendBox.height < 44 || sendBox.width < 44) {
+              tutorFailures.push(
+                `Mobile AI tutor send button touch target < 44px: ${JSON.stringify(sendBox)}`,
+              );
+            }
+            if (starterPrompts.count < 1 || starterPrompts.minHeight < 44) {
+              tutorFailures.push(
+                `Mobile AI tutor starter prompts height < 44px (count=${starterPrompts.count}, minHeight=${starterPrompts.minHeight}px)`,
+              );
+            }
+          } else {
+            if (!resizeHandleVisible) {
+              tutorFailures.push("Desktop ChatSidebar resize handle ([role='separator']) was not visible");
+            }
+            if (!sendBox || sendBox.height < 32 || sendBox.width < 32) {
+              tutorFailures.push(
+                `Desktop AI tutor send button bounding box too small: ${JSON.stringify(sendBox)}`,
+              );
+            }
+            if (starterPrompts.count < 1 || starterPrompts.minHeight < 28) {
+              tutorFailures.push(
+                `Desktop AI tutor starter prompts invalid (count=${starterPrompts.count}, minHeight=${starterPrompts.minHeight}px)`,
+              );
+            }
           }
 
           const tutorShotPath = join(outDir, `tutor-drawer-${viewport.name}-${theme.name}.png`);
@@ -390,6 +411,7 @@ export async function runVisualVerification(options: {
               composerFontPx,
               sendButtonHeight: sendBox?.height ?? 0,
               minStarterPromptHeight: starterPrompts.minHeight,
+              resizeHandleVisible,
               cardContextMatchesTerm: cardContextText.includes(reviewCardTerm),
             },
             failures: tutorFailures,
@@ -398,7 +420,7 @@ export async function runVisualVerification(options: {
 
           // Close drawer cleanly before navigating to Glossary.
           await page.keyboard.press("Escape");
-          await page.locator('[data-testid="ai-tutor-drawer"]').waitFor({ state: "hidden" });
+          await page.locator(tutorSidebarSelector).waitFor({ state: "hidden" });
 
           // 3. Glossary view
           currentView = "glossary";
@@ -506,7 +528,9 @@ export async function runVisualVerification(options: {
           await page.getByText("Total Cards").waitFor({ state: "visible" });
           await page.getByText("AI Providers & Local Endpoint").waitFor({ state: "visible" });
           await page.getByText("Active AI Model").waitFor({ state: "visible" });
-          await page.getByText("Provider Availability").waitFor({ state: "visible" });
+          await page.getByText("Provider availability in fallback ladder order.").waitFor({
+            state: "visible",
+          });
           await page.getByText("Offline Mode").waitFor({ state: "visible" });
           await waitForStableFrame(page);
 

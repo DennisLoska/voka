@@ -1,19 +1,8 @@
+import { createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
 import {
-  createEffect,
-  createSignal,
-  For,
-  Match,
-  onCleanup,
-  onMount,
-  Show,
-  Switch,
-  type JSX,
-} from "solid-js";
-import type { AiSettingsSnapshot } from "@pelen/kit/chat";
-import {
+  AiSettingsPanel,
   Alert,
   AlertDescription,
-  AlertTitle,
   Badge,
   Button,
   Card,
@@ -22,15 +11,9 @@ import {
   CardHeader,
   CardTitle,
   cn,
-  createAiSettings,
-  FallbackLadderEditor,
-  formatCooldownTime,
   IconAlert,
-  IconRefresh,
   Input,
   Label,
-  ModelManager,
-  ProviderStatusList,
   Skeleton,
   Switch as ToggleSwitch,
   toast,
@@ -41,18 +24,6 @@ import {
   type AiProviderRuntimeSummary,
   type AiRuntimeResponse,
 } from "../lib/api.ts";
-
-function ladderSummary(snapshot: AiSettingsSnapshot): string {
-  const routes = snapshot.ladderRoutes;
-  if (
-    routes !== undefined &&
-    routes.length > 0 &&
-    new Set(routes.map((route) => route.provider)).size < routes.length
-  ) {
-    return routes.map((route) => `${route.provider}/${route.model}`).join(" -> ");
-  }
-  return snapshot.ladder.join(" -> ");
-}
 
 function sourceLabel(provider: AiProviderRuntimeSummary): string {
   switch (provider.source) {
@@ -74,10 +45,6 @@ export interface AiSettingsSectionProps {
 }
 
 export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
-  const ctrl = createAiSettings({
-    apiBase: props.apiBase ?? "/api",
-  });
-
   const [runtime, setRuntime] = createSignal<AiRuntimeResponse | null>(null);
   const [runtimeError, setRuntimeError] = createSignal<string | null>(null);
   const [lmEnabled, setLmEnabled] = createSignal(false);
@@ -85,16 +52,9 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const [lmModel, setLmModel] = createSignal("local-model");
   const [savingLm, setSavingLm] = createSignal(false);
   const [lmError, setLmError] = createSignal<string | null>(null);
+  const [panelVersion, setPanelVersion] = createSignal(0);
 
   let runtimeAbort: AbortController | null = null;
-
-  // Ensure live provider model discovery runs once settings snapshot is available.
-  createEffect(() => {
-    const snap = ctrl.snapshot();
-    if (snap && ctrl.models) {
-      ctrl.models.ensure(snap.providers.map((provider) => provider.id));
-    }
-  });
 
   const loadRuntime = async () => {
     runtimeAbort?.abort();
@@ -118,20 +78,12 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   };
 
   onMount(() => {
-    void ctrl.refresh();
     void loadRuntime();
   });
 
   onCleanup(() => {
     runtimeAbort?.abort();
   });
-
-  const handleRefresh = async (): Promise<void> => {
-    await Promise.all([ctrl.refresh(), loadRuntime()]);
-    if (!ctrl.error()) {
-      await props.onRefresh?.();
-    }
-  };
 
   const handleSaveLmStudio = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
@@ -150,10 +102,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
       setLmEnabled(updated.lmstudio.enabled);
       setLmBaseUrl(updated.lmstudio.baseUrl);
       setLmModel(updated.lmstudio.defaultModel);
-      await ctrl.refresh();
-      if (updated.lmstudio.enabled) {
-        void ctrl.models?.refresh("lmstudio");
-      }
+      setPanelVersion((version) => version + 1);
       toast({
         title: updated.lmstudio.enabled
           ? "LM Studio provider saved"
@@ -176,7 +125,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   return (
     <div class={cn("grid min-w-0 gap-5", props.class)}>
       {/* All 4 Supported Providers + Local LM Studio Endpoint Config */}
-      <Card>
+      <Card class="min-w-0">
         <CardHeader>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <CardTitle class="text-base">AI Providers &amp; Local Endpoint</CardTitle>
@@ -316,218 +265,32 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         </CardContent>
       </Card>
 
-      <Switch>
-        <Match when={ctrl.snapshot()}>
-          {(snap) => {
-            const effectiveStatus = (): AiSettingsSnapshot["effectiveStatus"] =>
-              snap().effectiveStatus ??
-              (snap().effective
-                ? snap().providers.find((provider) => provider.id === snap().effective?.provider)
-                : undefined);
-
-            const isEffectiveUnavailable = (): boolean => {
-              if (snap().effective === null) {
-                return true;
-              }
-              const provider = effectiveStatus();
-              return provider !== undefined && provider.state !== "ready";
-            };
-
-            const routingBadge = (): { label: string; variant: "default" | "secondary" } => {
-              if (snap().source === "override") {
-                return { label: "Model Override", variant: "default" };
-              }
-              if (snap().ladderSettings?.saved) {
-                return { label: "Custom Ladder", variant: "default" };
-              }
-              return { label: "Deployment Defaults", variant: "secondary" };
-            };
-
-            return (
-              <>
-                <Show when={ctrl.error()}>
-                  <Alert variant="destructive">
-                    <IconAlert size={16} />
-                    <AlertTitle>Could not load AI settings.</AlertTitle>
-                    <AlertDescription class="flex flex-wrap items-center justify-between gap-3">
-                      <span>Check your connection and try again.</span>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void handleRefresh()}
-                      >
-                        Try again
-                      </Button>
-                    </AlertDescription>
-                  </Alert>
-                </Show>
-
-                <Card>
-                  <CardHeader>
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <CardTitle class="text-base">Active AI Model</CardTitle>
-                      <Badge variant={routingBadge().variant}>
-                        {routingBadge().label}
-                      </Badge>
-                    </div>
-                    <CardDescription>
-                      Effective provider and model currently serving AI tutor requests.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent class="flex flex-col gap-3">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <div class="break-all font-mono text-sm text-foreground">
-                        {snap().effective !== null
-                          ? `${snap().effective!.provider} / ${snap().effective!.model}`
-                          : "No active model"}
-                      </div>
-
-                      <Show when={snap().override !== null}>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          loading={ctrl.saving()}
-                          onClick={() => void ctrl.reset()}
-                        >
-                          Reset override
-                        </Button>
-                      </Show>
-                    </div>
-
-                    <Show when={snap().ladder.length > 0 || (snap().ladderRoutes?.length ?? 0) > 0}>
-                      <div class="text-xs break-words text-muted-foreground">
-                        <span class="font-medium text-foreground">Fallback ladder: </span>
-                        <span>{ladderSummary(snap())}</span>
-                      </div>
-                    </Show>
-
-                    <Show when={isEffectiveUnavailable()}>
-                      <Alert variant="destructive" class="border-warning/50 text-warning">
-                        <IconAlert size={16} />
-                        <AlertTitle>Active model unavailable</AlertTitle>
-                        <AlertDescription>
-                          <Show
-                            when={snap().effective !== null || effectiveStatus() !== undefined}
-                            fallback="No active model is configured and the effective route is currently unavailable."
-                          >
-                            The active model is currently unavailable
-                            <Show when={effectiveStatus()?.cooldownUntil}>
-                              {(until) => (
-                                <>
-                                  {" until "}
-                                  <time datetime={until()}>{formatCooldownTime(until())}</time>
-                                </>
-                              )}
-                            </Show>
-                            .
-                          </Show>
-                        </AlertDescription>
-                      </Alert>
-                    </Show>
-                  </CardContent>
-                </Card>
-
-                <Show when={snap().ladderSettings}>
-                  {(state) => (
-                    <FallbackLadderEditor
-                      state={state()}
-                      routes={snap().ladderRoutes}
-                      providers={snap().providers}
-                      activeOverride={snap().override}
-                      client={ctrl.ladder}
-                      models={ctrl.models}
-                      disabled={snap().modelSettings?.disabled}
-                      onSaved={(next) => {
-                        ctrl.applySnapshot(next);
-                        toast({
-                          title: next.ladderSettings?.saved
-                            ? "Fallback ladder saved"
-                            : "Fallback ladder reset to defaults",
-                          variant: "success",
-                        });
-                      }}
-                      onReload={ctrl.refresh}
-                    />
-                  )}
-                </Show>
-
-                <Show when={snap().modelSettings && ctrl.models}>
-                  <ModelManager
-                    providers={snap().providers}
-                    catalog={snap().catalog}
-                    modelSettings={snap().modelSettings!}
-                    models={ctrl.models!}
-                  />
-                </Show>
-
-                <Card>
-                  <CardHeader>
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <CardTitle class="text-base">Provider Availability</CardTitle>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        aria-label="Refresh providers"
-                        loading={ctrl.loading()}
-                        onClick={() => void handleRefresh()}
-                      >
-                        <Show when={!ctrl.loading()}>
-                          <IconRefresh size={14} />
-                        </Show>
-                        Refresh
-                      </Button>
-                    </div>
-                    <CardDescription>
-                      Live router readiness and cooldown status in fallback ladder order.
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <ProviderStatusList
-                      providers={snap().providers}
-                      ladder={snap().ladder}
-                    />
-                  </CardContent>
-                </Card>
-              </>
-            );
-          }}
-        </Match>
-
-        <Match when={ctrl.loading()}>
-          <Card>
-            <CardHeader>
-              <Skeleton data-slot="skeleton" class="h-5 w-40" />
-              <Skeleton data-slot="skeleton" class="h-4 w-64" />
-            </CardHeader>
-            <CardContent class="flex flex-col gap-3">
-              <Skeleton data-slot="skeleton" class="h-5 w-48" />
-              <Skeleton data-slot="skeleton" class="h-4 w-72" />
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader>
-              <Skeleton data-slot="skeleton" class="h-5 w-36" />
-            </CardHeader>
-            <CardContent class="flex flex-col gap-2">
-              <Skeleton data-slot="skeleton" class="h-14 w-full" />
-              <Skeleton data-slot="skeleton" class="h-14 w-full" />
-            </CardContent>
-          </Card>
-        </Match>
-
-        <Match when={ctrl.error()}>
-          <Alert variant="destructive">
-            <IconAlert size={16} />
-            <AlertTitle>Could not load AI settings.</AlertTitle>
-            <AlertDescription class="flex flex-wrap items-center justify-between gap-3">
-              <span>Check your connection and try again.</span>
-              <Button variant="outline" size="sm" onClick={() => void handleRefresh()}>
-                Try again
-              </Button>
-            </AlertDescription>
-          </Alert>
-        </Match>
-      </Switch>
+      {/* @pelen/kit/ui AiSettingsPanel: Active Model, Model Override, Fallback Ladder, Model Manager, Providers */}
+      <For each={[panelVersion()]}>
+        {() => (
+          <AiSettingsPanel
+            apiBase={props.apiBase ?? "/api"}
+            class="min-w-0 [&>*]:min-w-0"
+            onSaveOverride={(override) => {
+              toast({
+                title: "Model override saved",
+                description: `${override.provider} / ${override.model}`,
+                variant: "success",
+              });
+            }}
+            onResetOverride={() => {
+              toast({
+                title: "Model override reset to defaults",
+                variant: "success",
+              });
+            }}
+            onRefresh={async () => {
+              await loadRuntime();
+              await props.onRefresh?.();
+            }}
+          />
+        )}
+      </For>
     </div>
   );
 }
