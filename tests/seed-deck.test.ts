@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { findHygieneViolationsInText } from "../scripts/check-public-hygiene.ts";
+import { openDb, upsertDeck } from "../server/db.ts";
 
 interface DomainSeed {
   slug: string;
@@ -32,13 +34,9 @@ interface DeckSeed {
 }
 
 const EXPECTED_DOMAINS = [
-  "system-design",
-  "ai-engineering",
-  "ui-ux-craft",
-  "software-architecture",
-  "philosophy-literature",
-  "cinematography-media",
-  "history-alchemy-rhetoric",
+  "distributed-systems",
+  "web-engineering",
+  "mental-models",
 ] as const;
 
 const VALID_DIAGRAM_TYPES = new Set(["none", "ascii", "svg"]);
@@ -84,8 +82,10 @@ function assertWellFormedSvg(svg: string, cardId: string): void {
 }
 
 describe("seed/initial-deck.json", () => {
-  it("contains zero emdash (U+2014) characters", () => {
+  it("contains zero emdash (U+2014) characters and zero PII/personal paths", () => {
     assert.equal(rawJson.includes("\u2014"), false, "seed/initial-deck.json must not contain U+2014 emdash");
+    const hygieneMatches = findHygieneViolationsInText("seed/initial-deck.json", rawJson);
+    assert.deepEqual(hygieneMatches, [], "seed/initial-deck.json must not contain PII, personal names, or private paths");
   });
 
   it("matches top-level upsertDeck metadata contract", () => {
@@ -97,8 +97,9 @@ describe("seed/initial-deck.json", () => {
     assert.ok(Array.isArray(deck.cards), "cards must be an array");
   });
 
-  it("represents all 7 required domains with complete metadata", () => {
+  it("represents 3 generic public domains with complete metadata", () => {
     const slugs = deck.domains.map((d) => d.slug);
+    assert.equal(slugs.length, EXPECTED_DOMAINS.length, `expected ${EXPECTED_DOMAINS.length} generic domains`);
     assert.equal(new Set(slugs).size, slugs.length, "domain slugs must be unique");
 
     for (const required of EXPECTED_DOMAINS) {
@@ -114,8 +115,11 @@ describe("seed/initial-deck.json", () => {
     }
   });
 
-  it("contains at least 100 cards with rich coverage across all 7 domains", () => {
-    assert.ok(deck.cards.length >= 100, `expected >= 100 cards, got ${deck.cards.length}`);
+  it("contains 12-15 high-craft sample cards balanced across all 3 domains", () => {
+    assert.ok(
+      deck.cards.length >= 12 && deck.cards.length <= 15,
+      `expected 12-15 public sample cards, got ${deck.cards.length}`,
+    );
 
     const counts = new Map<string, number>();
     for (const card of deck.cards) {
@@ -124,7 +128,7 @@ describe("seed/initial-deck.json", () => {
 
     for (const slug of EXPECTED_DOMAINS) {
       const count = counts.get(slug) ?? 0;
-      assert.ok(count >= 15, `expected >= 15 cards in ${slug}, got ${count}`);
+      assert.ok(count >= 4, `expected >= 4 sample cards in ${slug}, got ${count}`);
     }
   });
 
@@ -152,8 +156,9 @@ describe("seed/initial-deck.json", () => {
     }
   });
 
-  it("validates diagrams (40+ total, valid types, well-formed SVGs)", () => {
-    let diagramCount = 0;
+  it("validates diagrams (svg and ascii types, well-formed SVGs, compact ASCII)", () => {
+    let svgCount = 0;
+    let asciiCount = 0;
 
     for (const card of deck.cards) {
       const cardId = `${card.domain_slug}/${card.term_slug}`;
@@ -165,16 +170,33 @@ describe("seed/initial-deck.json", () => {
           `${cardId}: diagram_content should be null or empty when diagram_type is none`,
         );
       } else if (card.diagram_type === "ascii") {
-        diagramCount++;
+        asciiCount++;
         assert.equal(typeof card.diagram_content, "string", `${cardId}: ascii diagram_content must be a string`);
-        assert.ok((card.diagram_content ?? "").trim().length > 0, `${cardId}: ascii diagram_content must be non-empty`);
+        const content = card.diagram_content ?? "";
+        assert.ok(content.trim().length > 0, `${cardId}: ascii diagram_content must be non-empty`);
+        for (const line of content.split("\n")) {
+          assert.ok(line.length <= 68, `${cardId}: ascii line exceeds 68 chars (${line.length})`);
+        }
       } else if (card.diagram_type === "svg") {
-        diagramCount++;
+        svgCount++;
         assert.equal(typeof card.diagram_content, "string", `${cardId}: svg diagram_content must be a string`);
         assertWellFormedSvg(card.diagram_content ?? "", cardId);
       }
     }
 
-    assert.ok(diagramCount >= 40, `expected >= 40 diagrams (svg/ascii), got ${diagramCount}`);
+    assert.ok(svgCount >= 5, `expected >= 5 SVG diagrams, got ${svgCount}`);
+    assert.ok(asciiCount >= 2, `expected >= 2 ASCII diagrams, got ${asciiCount}`);
+  });
+
+  it("loads cleanly into SQLite via upsertDeck", () => {
+    const db = openDb(":memory:");
+    try {
+      const result = upsertDeck(db, deck, { recordRun: true, source: "seed/initial-deck.json" });
+      assert.equal(result.domainsUpserted, deck.domains.length);
+      assert.equal(result.cardsAdded, deck.cards.length);
+      assert.equal(result.cardsUpdated, 0);
+    } finally {
+      db.close();
+    }
   });
 });

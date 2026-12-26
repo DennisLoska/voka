@@ -10,7 +10,7 @@ const dbPath = process.env.VOCA_DB_PATH?.trim() || "data/voca.sqlite";
 if (!devGlobal.__vocaDevDb || devGlobal.__vocaDevDbPath !== dbPath) {
   devGlobal.__vocaDevDb?.close();
   const db = openDb(dbPath);
-  seedFromFileIfEmpty(db);
+  seedFromFileIfEmpty(db, process.env.VOCA_SEED_PATH);
   devGlobal.__vocaDevDb = db;
   devGlobal.__vocaDevDbPath = dbPath;
 }

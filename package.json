@@ -13,7 +13,8 @@
     "start": "bun server/main.ts",
     "test": "bun test && bun tests/smoke.ts",
     "check:emdash": "bun scripts/check-emdash.ts",
-    "verify:quick": "bun run check:emdash && bun run typecheck && bun run test",
+    "check:hygiene": "bun scripts/check-public-hygiene.ts",
+    "verify:quick": "bun run check:emdash && bun run check:hygiene && bun run typecheck && bun run test",
     "verify:full": "bun run verify:quick && bun run build"
   },
   "dependencies": {

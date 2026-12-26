@@ -17,7 +17,7 @@ export interface CreateAppOptions {
 export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
   const db = options.db ?? openDb(env.VOCA_DB_PATH);
   if (!options.db && options.autoSeed !== false) {
-    seedFromFileIfEmpty(db, options.seedPath);
+    seedFromFileIfEmpty(db, options.seedPath, env);
   }
 
   const { router, mode } = createRouter(env);
