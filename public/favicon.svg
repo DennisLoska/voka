@@ -1,41 +1,64 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
     <linearGradient id="voka-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1E1B4B" />
-      <stop offset="100%" stop-color="#0F172A" />
+      <stop offset="0%" stop-color="#0B1024" />
+      <stop offset="55%" stop-color="#131738" />
+      <stop offset="100%" stop-color="#1B1642" />
     </linearGradient>
-    <linearGradient id="voka-card" x1="16" y1="14" x2="48" y2="50" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#818CF8" />
+    <linearGradient id="voka-left" x1="12" y1="18" x2="34" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#0284C7" stop-opacity="0.52" />
+    </linearGradient>
+    <linearGradient id="voka-right" x1="30" y1="16" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1" />
       <stop offset="100%" stop-color="#38BDF8" />
     </linearGradient>
+    <linearGradient id="voka-spark" x1="32" y1="9" x2="32" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#BAE6FD" />
+    </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="16" fill="url(#voka-bg)" />
+  <rect width="64" height="64" rx="15" fill="url(#voka-bg)" />
   <rect
-    x="14"
-    y="15"
-    width="30"
-    height="36"
-    rx="6"
-    transform="rotate(-8 29 33)"
-    fill="#38BDF8"
-    fill-opacity="0.22"
-    stroke="#7DD3FC"
-    stroke-opacity="0.55"
-    stroke-width="2"
-  />
-  <rect
-    x="20"
-    y="14"
-    width="30"
-    height="36"
-    rx="6"
-    fill="url(#voka-card)"
-    stroke="#E0F2FE"
-    stroke-opacity="0.7"
+    x="0.75"
+    y="0.75"
+    width="62.5"
+    height="62.5"
+    rx="14.25"
+    stroke="#94A3B8"
+    stroke-opacity="0.18"
     stroke-width="1.5"
   />
+  <!-- Back-left frosted cyan flashcard -->
+  <rect
+    x="14"
+    y="19"
+    width="19"
+    height="33"
+    rx="4.5"
+    transform="rotate(-24 23.5 35.5)"
+    fill="url(#voka-left)"
+    stroke="#7DD3FC"
+    stroke-opacity="0.72"
+    stroke-width="1.35"
+  />
+  <!-- Front-right indigo-to-cyan flashcard -->
+  <rect
+    x="31"
+    y="19"
+    width="19"
+    height="33"
+    rx="4.5"
+    transform="rotate(24 40.5 35.5)"
+    fill="url(#voka-right)"
+    fill-opacity="0.92"
+    stroke="#C7D2FE"
+    stroke-opacity="0.78"
+    stroke-width="1.35"
+  />
+  <!-- Crisp 4-point recall spark star -->
   <path
-    d="M35 22L37.4 28.6L44 31L37.4 33.4L35 40L32.6 33.4L26 31L32.6 28.6L35 22Z"
-    fill="#0F172A"
+    d="M32 9.5L33.9 14.6L39 16.5L33.9 18.4L32 23.5L30.1 18.4L25 16.5L30.1 14.6L32 9.5Z"
+    fill="url(#voka-spark)"
   />
 </svg>

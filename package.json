@@ -11,10 +11,11 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "start": "bun server/main.ts",
+    "lint": "biome lint .",
     "test": "bun test && bun tests/smoke.ts",
     "check:emdash": "bun scripts/check-emdash.ts",
     "check:hygiene": "bun scripts/check-public-hygiene.ts",
-    "verify:quick": "bun run check:emdash && bun run check:hygiene && bun run typecheck && bun run test",
+    "verify:quick": "bun run check:emdash && bun run check:hygiene && bun run lint && bun run typecheck && bun run test",
     "verify:full": "bun run verify:quick && bun run build"
   },
   "dependencies": {
@@ -28,6 +29,7 @@
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
     "@hono/vite-dev-server": "^0.20.0",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^22.20.7",

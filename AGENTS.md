@@ -26,9 +26,8 @@ Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabul
 | `deploy/voka.service` | Parameterized user systemd unit template rendered by `scripts/deploy-local.sh` |
 | `docs/curation-workflow.md` | Generic, domain-agnostic daily curation workflow template (**Voka Daily Curator**) and batch schema |
 | `tests/` | Unit/API/FSRS/seed/emdash/hygiene tests (`bun test`) and in-process offline smoke test (`bun tests/smoke.ts`) |
-| `.github/workflows/ci.yml` | Path-scoped GitHub Actions CI running `bun run verify:full` and deploy script syntax check |
-| `.github/workflows/emdash.yml` | Fast unconditional GitHub Actions emdash guard (`bun scripts/check-emdash.ts`) across all commits, including docs-only PRs |
-| `.github/workflows/hygiene.yml` | Fast unconditional GitHub Actions public-hygiene guard (`bun scripts/check-public-hygiene.ts`) across all commits, including docs-only PRs |
+| `biome.json` | Biome linter/formatter configuration for TypeScript, SolidJS, and Tailwind CSS |
+| `.github/workflows/ci.yml` | Consolidated, path-scoped GitHub Actions CI running `check:emdash` and `check:hygiene` on every PR/push, plus cached `lint`, `typecheck`, `test`, `build`, and deploy syntax checks on code/config changes |
 
 ## Key Conventions
 
@@ -48,12 +47,12 @@ Run the minimum rows matching every surface you touched. Always run `V0` before 
 
 | Row | Changed Surface | Required Verification Commands |
 | --- | --- | --- |
-| `V0` | Every code/config PR (baseline) | `bun run verify:full` (`check:emdash` + `check:hygiene` + `typecheck` + `test` + `build`) |
+| `V0` | Every code/config PR (baseline) | `bun run verify:full` (`check:emdash` + `check:hygiene` + `lint` + `typecheck` + `test` + `build`) |
 | `V1` | Backend, FSRS, SQLite schema, or scripts (`server/`, `scripts/`) | `bun run verify:quick` (includes `tests/fsrs.test.ts`, `tests/api.test.ts`, `tests/check-emdash.test.ts`, `tests/check-public-hygiene.test.ts`, `tests/smoke.ts`) + new/updated tests for changed behavior |
 | `V2` | Seed deck or curation batch (`seed/`, JSON batches) | `bun run check:emdash && bun run check:hygiene && bun test tests/seed-deck.test.ts` (for temp batches: `bun scripts/check-emdash.ts <batch.json>`, seed a temp `VOKA_DB_PATH` with the base deck, then dry-run upsert `<batch.json>`) |
 | `V3` | Frontend UI, routes, styles, or `index.html` (`src/`, `public/`, `index.html`) | `bun run verify:full` + verify rendered mobile (~390px) and desktop layouts in light/dark themes when UI changed |
 | `V4` | Deployment or CI (`deploy/`, `scripts/deploy-local.sh`, `.github/workflows/`) | `bun run verify:full && bash -n scripts/deploy-local.sh` (do not run `deploy-local.sh` from a worktree) |
-| `V5` | Docs only (`README.md`, `AGENTS.md`, `docs/`) | `bun run check:emdash && bun run check:hygiene` (`emdash.yml` and `hygiene.yml` run on all PRs while `ci.yml` skips full builds via `paths-ignore`) |
+| `V5` | Docs only (`README.md`, `AGENTS.md`, `docs/`) | `bun run check:emdash && bun run check:hygiene` (`ci.yml` runs both guards on all PRs and skips `bun install`, lint, tests, and builds for docs-only diffs) |
 
 ## Deployment
 
