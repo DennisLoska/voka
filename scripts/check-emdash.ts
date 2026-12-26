@@ -9,6 +9,7 @@ const BINARY_SAMPLE_BYTES = 8192;
 
 const IGNORED_DIRS = new Set([
   ".git",
+  ".verify",
   "data",
   "dist",
   "node_modules",

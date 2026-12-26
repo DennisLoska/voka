@@ -310,7 +310,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
               placeholder="Search terms, triggers, definitions, tags..."
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
-              class="pr-11 pl-9 md:pr-9"
+              class="pr-11 pl-9 text-base sm:text-sm md:pr-9"
             />
             <Show when={query().length > 0}>
               <button

@@ -4,59 +4,98 @@ Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabul
 
 ## 12-Factor Data & Config Split
 
-- **Tracked repository:** Application code (`src/`, `server/`), tests (`tests/`), generic ops templates (`deploy/`, `scripts/`), generic workflow docs (`docs/`), and a clean 15-card public sample deck (`seed/initial-deck.json` across 3 generic domains).
-- **Local runtime state (gitignored `data/`):** Live SQLite database (`data/voka.sqlite`) and any personal seed decks (`data/personal-deck.json`) never enter git. Inject them via `VOKA_DB_PATH`, `VOKA_SEED_PATH`, or `scripts/upsert-cards.ts`.
-- **Zero PII / secrets in tracked files:** Enforced automatically by `bun run check:hygiene` (`scripts/check-public-hygiene.ts`). Never hardcode personal home paths, private Tailscale/CGNAT IPs, personal names, or private domain/book lists into tracked files.
+- **Tracked repository:** Application code (`src/`, `server/`), tests (`tests/`), verification harnesses and generic ops templates (`deploy/`, `scripts/`), generic workflow docs (`docs/`), and a clean 15-card public sample deck (`seed/initial-deck.json` across 3 generic domains).
+- **Local runtime state (gitignored `data/` and `.verify/`):** Live SQLite database (`data/voka.sqlite`), any personal seed decks (`data/personal-deck.json`), and local Playwright verification artifacts (`.verify/`) never enter git. Inject runtime data via `VOKA_DB_PATH`, `VOKA_SEED_PATH`, or `scripts/upsert-cards.ts`.
+- **Zero PII / secrets in tracked files:** Enforced automatically by `bun run check:hygiene` (`scripts/check-public-hygiene.ts`). Never hardcode personal home paths, private Tailscale/CGNAT IPs, personal names, secrets, or private domain/book lists into tracked files.
 
 ## Architecture Overview
 
 | Path | Responsibility |
 | --- | --- |
-| `src/` | SolidJS SPA (mobile-first 3D card-flip study UI, deck browser, card CRUD, stats, `@pelen/kit/ui` shell & themes) |
+| `src/` | SolidJS SPA (mobile-first 3D card-flip study UI, Glossary browser, card CRUD, Stats, Settings, `@pelen/kit/ui` shell & themes) |
+| `src/components/CardTutorDrawer.tsx` | Mobile-first Card-Aware AI Tutor drawer (`Sheet`) streaming card-anchored SSE replies from `POST /api/tutor/chat` |
+| `src/components/AiSettingsSection.tsx` | Multi-provider AI status, SQLite-backed LM Studio runtime endpoint form, fallback ladder editor, and model manager |
 | `server/main.ts` | Production Bun entry: binds `HOST:PORT` (default `0.0.0.0:3010`), auto-seeds SQLite from `VOKA_SEED_PATH` if empty, serves `/api/*` + `dist/` |
-| `server/app.ts` | Hono app mounting Voka REST routes (`server/routes/voka.ts`) and Pelen routes under `/api` |
-| `server/db.ts` | Bun SQLite schema (`domains`, `cards`, `review_logs`, `curation_runs`), `openDb`, `upsertDeck`, `resolveSeedPath`, `seedFromFileIfEmpty` |
+| `server/app.ts` | Hono app mounting Voka REST routes (`server/routes/voka.ts`), `/api/tutor/chat`, `/api/ai/runtime`, and Pelen routes under `/api` |
+| `server/db.ts` | Bun SQLite schema (`domains`, `cards`, `review_logs`, `curation_runs`, `ai_settings`, `ai_ladder`, `ai_disabled_models`), `openDb`, `upsertDeck`, `resolveSeedPath`, `seedFromFileIfEmpty` |
 | `server/fsrs.ts` | Pure FSRS-5 spaced-repetition scheduler (`scheduleCard`, `previewIntervals`, mastery threshold) |
+| `server/router.ts` | Multi-provider `@pelen/kit/ai` router (Anthropic, OpenCode Go, OpenAI, LM Studio) with deterministic Offline Mode fallback |
+| `server/ai-store.ts` | SQLite-backed AI fallback ladder, disabled models, model override, and validated LM Studio runtime config stores |
+| `server/tutor.ts` | Server-side card-anchored tutor system prompt builder and deterministic Offline Mode tutor reply formatter |
 | `server/routes/voka.ts` | REST endpoints: `/api/domains`, `/api/cards`, `/api/review/due`, `/api/review/answer`, `/api/stats`, `/api/curate/upsert` |
 | `seed/initial-deck.json` | Clean generic 15-card public sample deck across 3 domains (`distributed-systems`, `web-engineering`, `mental-models`) |
 | `scripts/upsert-cards.ts` | Idempotent CLI batch upserter that preserves FSRS progress and logs `curation_runs` |
+| `scripts/lib/verify-server.ts` | Shared isolated loopback verification server (temp SQLite DB seeded from `seed/initial-deck.json`, Offline Mode, guaranteed teardown) and Chromium resolver |
+| `scripts/verify-visual.ts` | Playwright visual screenshot verification across desktop (`1280x800`) and mobile (`390x844`) in light and dark themes (outputs to `.verify/visual/`) |
+| `scripts/verify-motion.ts` | Playwright motion and WebM screen-recording verification for 3D card-flip, Card-Aware AI Tutor drawer, and `prefers-reduced-motion: reduce` (outputs to `.verify/motion/`) |
 | `scripts/check-emdash.ts` | Fast U+2014 emdash guard across all tracked/untracked non-ignored text files (or explicit paths) |
 | `scripts/check-public-hygiene.ts` | Automated guard scanning git-tracked files for personal paths, private Tailscale IPs, secrets, and personal identifiers |
 | `scripts/deploy-local.sh` | Builds `dist/`, dynamically renders `deploy/voka.service` to `~/.config/systemd/user/`, restarts service, and verifies `/api/health` |
 | `deploy/voka.service` | Parameterized user systemd unit template rendered by `scripts/deploy-local.sh` |
 | `docs/curation-workflow.md` | Generic, domain-agnostic daily curation workflow template (**Voka Daily Curator**) and batch schema |
-| `tests/` | Unit/API/FSRS/seed/emdash/hygiene tests (`bun test`) and in-process offline smoke test (`bun tests/smoke.ts`) |
+| `tests/` | Unit/API/FSRS/AI-tutor/seed/emdash/hygiene/verify-script tests (`bun test`) and in-process offline smoke test (`bun tests/smoke.ts`) |
+| `.verify/` | Gitignored local Playwright verification output (visual PNGs, motion keyframes, WebM recordings, and JSON reports) |
 | `biome.json` | Biome linter/formatter configuration for TypeScript, SolidJS, and Tailwind CSS |
-| `.github/workflows/ci.yml` | Consolidated, path-scoped GitHub Actions CI running `check:emdash` and `check:hygiene` on every PR/push, plus cached `lint`, `typecheck`, `test`, `build`, and deploy syntax checks on code/config changes |
+| `.github/workflows/ci.yml` | Consolidated, path-scoped GitHub Actions CI running `check:emdash` and `check:hygiene` on every PR/push, plus cached `lint`, `typecheck`, `test`, `build`, Playwright `verify:e2e`, and deploy syntax checks on code/config changes |
+
+## Mobile-First (`390x844`) Architectural Invariant
+
+Mobile usability at `390x844` is a binding architectural invariant, not an afterthought. Every view (`Review`, `Glossary`, `CardTutorDrawer`, `Stats`, `Settings`) must render cleanly at both `390x844` (mobile) and `1280x800` (desktop):
+
+- **Zero horizontal scroll bleed:** `document.documentElement.scrollWidth <= window.innerWidth` on every route, drawer, and interaction state (front card, flipped card, open AI Tutor drawer, Glossary, Stats, Settings).
+- **Touch targets >= 44px:** All primary mobile actions (`Show Answer`, FSRS rating buttons, `Ask AI` trigger, domain filter pills, mobile bottom navigation tabs, AI Tutor starter prompts and send button) must meet at least `44px` hit height.
+- **No iOS Safari auto-zoom:** Every mobile text input and textarea (`CardTutorDrawer` composer, `Glossary` search input, `Settings` LM Studio fields) must use `>= 16px` computed font size (`text-base` on mobile, optionally `sm:text-sm` on desktop).
+- **Smooth 3D card-flip & reduced motion:** The Review flashcard uses GPU-friendly 3D CSS transforms (`perspective`, `rotateY(180deg)`, `backface-visibility: hidden`) with zero card-width layout shift across flip, plus a `@media (prefers-reduced-motion: reduce)` opacity-swap fallback that preserves full flip and AI Tutor functionality.
+- **Theme-adaptive light/dark contrast:** All views use `@pelen/kit/themes` semantic tokens (`light` and `matte-black` dark default) with the FOUC-free pre-paint script in `index.html`. The header `<ThemeSwitcher>` is the sole theme control; never add a duplicate Appearance Theme card to `Settings`.
 
 ## Key Conventions
 
 - For `@pelen/kit` APIs and conventions, check `node_modules/@pelen/kit/skills/*/SKILL.md`.
 - Always reuse `@pelen/kit/ui` primitives, themes, and layout components before writing custom CSS/HTML.
-- Never output the emdash character (U+2014) anywhere (code, UI copy, seed decks, docs, commit messages). Enforced by `bun run check:emdash`.
+- Never output the emdash character (U+2014) anywhere (code, UI copy, seed decks, docs, commit messages, PR bodies). Enforced by `bun run check:emdash`.
 - Never commit personal paths, private Tailscale IPs, secrets, or personal names. Enforced by `bun run check:hygiene`.
 - Runtime & package manager: `bun` (`bun:sqlite` for persistence).
-- Database path: `process.env.VOKA_DB_PATH || "data/voka.sqlite"` (gitignored; tests use `:memory:` or temp files).
+- Database path: `process.env.VOKA_DB_PATH || "data/voka.sqlite"` (gitignored; tests and verification harnesses use `:memory:` or ephemeral temp files).
 - Startup seed path: `process.env.VOKA_SEED_PATH || "seed/initial-deck.json"` (set `VOKA_SEED_PATH=none` to skip auto-seeding).
 - Upserts (`upsertDeck` / `scripts/upsert-cards.ts` / `POST /api/curate/upsert`) deduplicate by `(domain_slug, term_slug)` and preserve all FSRS progress fields on existing cards.
 - Default production bind: `HOST=0.0.0.0`, `PORT=3010` (configurable via `VOKA_HOST` / `VOKA_PORT`).
 
-## Verification Matrix
+## Verification Matrix (Binding)
 
-Run the minimum rows matching every surface you touched. Always run `V0` before opening or merging any code or config PR (docs-only PRs may run `V5` alone).
+A feature request describes the desired outcome, not the verification steps. Every agent independently classifies a change by both changed paths and downstream user-visible effects before planning, then executes the union of applicable rows. Upstream logic, dependency, or config changes that affect rendered UI, motion, or curation activate those rows too.
 
-| Row | Changed Surface | Required Verification Commands |
+When changing rendered UI (`V3`) or motion (`V4`), capture and inspect rendered screenshots/keyframes rather than assuming layout, contrast, or animation behavior from code alone.
+
+| Row | Trigger / Changed Surface | Mandatory Verification |
 | --- | --- | --- |
-| `V0` | Every code/config PR (baseline) | `bun run verify:full` (`check:emdash` + `check:hygiene` + `lint` + `typecheck` + `test` + `build`) |
-| `V1` | Backend, FSRS, SQLite schema, or scripts (`server/`, `scripts/`) | `bun run verify:quick` (includes `tests/fsrs.test.ts`, `tests/api.test.ts`, `tests/check-emdash.test.ts`, `tests/check-public-hygiene.test.ts`, `tests/smoke.ts`) + new/updated tests for changed behavior |
-| `V2` | Seed deck or curation batch (`seed/`, JSON batches) | `bun run check:emdash && bun run check:hygiene && bun test tests/seed-deck.test.ts` (for temp batches: `bun scripts/check-emdash.ts <batch.json>`, seed a temp `VOKA_DB_PATH` with the base deck, then dry-run upsert `<batch.json>`) |
-| `V3` | Frontend UI, routes, styles, or `index.html` (`src/`, `public/`, `index.html`) | `bun run verify:full` + verify rendered mobile (~390px) and desktop layouts in light/dark themes when UI changed |
-| `V4` | Deployment or CI (`deploy/`, `scripts/deploy-local.sh`, `.github/workflows/`) | `bun run verify:full && bash -n scripts/deploy-local.sh` (do not run `deploy-local.sh` from a worktree) |
-| `V5` | Docs only (`README.md`, `AGENTS.md`, `docs/`) | `bun run check:emdash && bun run check:hygiene` (`ci.yml` runs both guards on all PRs and skips `bun install`, lint, tests, and builds for docs-only diffs) |
+| `V0` | Every code/config PR (baseline; cannot be waived) | `bun run verify:full` (`check:emdash` + `check:hygiene` + `lint` + `typecheck` + `test` + `build`), mandatory PR `## Verification Evidence`, teardown of ephemeral servers/browsers, and green CI before merge |
+| `V1` | Backend, FSRS-5, SQLite schema, AI router/tutor, or scripts (`server/`, `scripts/`) | `bun run verify:quick` + targeted TDD unit/API tests (`bun test`) on isolated `:memory:` or temp SQLite DBs (never live `data/voka.sqlite`) covering changed behavior |
+| `V2` | Seed deck or curation batches (`seed/`, JSON batches) | `bun run check:emdash && bun run check:hygiene && bun test tests/seed-deck.test.ts` (for temp batches: `bun scripts/check-emdash.ts <batch.json>`, seed a temp `VOKA_DB_PATH` with the base deck, then dry-run upsert `<batch.json>`) |
+| `V3` | Frontend UI, routes, themes, layout, copy, or `index.html` (`src/`, `public/`, `index.html`) | `bun run verify:full` + Playwright visual screenshot verification (`bun run verify:visual`) at desktop `1280x800` and mobile `390x844` in both light and dark themes; open and visually inspect rendered PNGs in gitignored `.verify/visual/` |
+| `V4` | Motion, animation, 3D card-flip, or interactive AI drawer (`ReviewView`, `CardTutorDrawer`, CSS transforms/transitions in `src/styles.css`) | `V3` + Playwright motion and screen-recording verification (`bun run verify:motion`) capturing WebM recordings and keyframes of the 3D card-flip and Card-Aware AI Tutor drawer on desktop `1280x800` and mobile `390x844`, plus `prefers-reduced-motion: reduce` verification; inspect keyframes and `.verify/motion/report.json` |
+| `V5` | Deployment or CI (`deploy/`, `scripts/deploy-local.sh`, `.github/workflows/`) | `bun run verify:full && bash -n scripts/deploy-local.sh` (plus `actionlint` when installed). Never run `scripts/deploy-local.sh` from a linked worktree; live deploy requires explicit user authorization after merge to `main` |
+| `V6` | Docs only (`README.md`, `AGENTS.md`, `docs/`) | `bun run check:emdash && bun run check:hygiene` (`ci.yml` runs both guards on every PR and skips install, lint, tests, build, and Playwright for docs-only diffs) |
+
+### Verification Rules
+
+- **Canonical commands:** `bun run verify:quick`, `bun run verify:full`, `bun run verify:visual`, `bun run verify:motion`, `bun run verify:e2e`, `bun run check:emdash`, `bun run check:hygiene`.
+- **Honesty rules:** Report every row `V0`..`V6` as `PASS`, `FAIL`, `BLOCKED`, or `N/A`.
+  - `PASS` requires actual, candidate-HEAD-bound command output and (for `V3`/`V4`) visually inspected screenshots/keyframes from the current change. Skipped tests, stale-HEAD runs, uninspected artifacts, or confidence are not evidence.
+  - `BLOCKED` is required when mandatory infrastructure is unavailable (for example, missing Chromium binary or unreachable remote CI); never downgrade a blocked gate to `PASS`.
+  - `N/A` is permitted only for rows whose trigger and downstream effects were not touched, with a brief reason. `V0` is never `N/A` on any code or config PR.
+- **Isolation & mandatory teardown:** Playwright verification harnesses (`scripts/lib/verify-server.ts`) run strictly in deterministic Offline Mode (`OPENCODE_AUTH_FILE=none`, empty API keys) against an ephemeral temp SQLite DB seeded solely from `seed/initial-deck.json` on an ephemeral loopback port. Never touch `data/voka.sqlite` or personal decks. Always stop agent-owned servers/browsers and remove temp DBs before handoff; never commit `.verify/`.
+- **Pre-review vs post-merge deploy boundaries:**
+  - **Pre-review:** Complete all applicable `V0`..`V6` local gates, inspect `V3`/`V4` screenshots and keyframes, confirm teardown, and include `## Verification Evidence` in the PR description. Any missing, failed, blocked, stale-HEAD, or unjustified `N/A` row is a blocking review finding.
+  - **Post-merge deploy:** Live deployment (`./scripts/deploy-local.sh`) is permitted only from the primary local checkout after review, green CI, and merge to `main`, and only when explicitly authorized. A feature request never authorizes live deployment.
+- **Mandatory PR `## Verification Evidence` section:** Every PR body must include a `## Verification Evidence` section containing:
+  - Base and candidate HEAD SHAs
+  - Status table for `V0`..`V6` (`PASS` / `FAIL` / `BLOCKED` / `N/A`) with exact commands or `N/A` rationale
+  - Concrete results (test counts, screenshot/video counts, and notes on what was visually inspected in `.verify/`)
+  - Teardown confirmation (ephemeral server/browser stopped, working tree clean, `.verify/` gitignored)
 
 ## Deployment
 
-Always deploy from your primary local checkout after merging to `main` (never from a linked git worktree):
+Always deploy from your primary local checkout after review and merge to `main` (never from a linked git worktree, and only when explicitly authorized):
 
 ```sh
 cd <path-to-voka>

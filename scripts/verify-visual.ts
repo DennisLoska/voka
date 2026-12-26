@@ -1,0 +1,669 @@
+import { writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Browser, Page } from "playwright";
+import {
+  attachPageDiagnostics,
+  getRepoRoot,
+  launchVerifyBrowser,
+  measureLayoutMetrics,
+  parseVerifyCliArgs,
+  prepareOutputDir,
+  registerShutdownTeardown,
+  startVerifyServer,
+  toRepoRelativePath,
+  waitForFiniteAnimations,
+  waitForStableFrame,
+  type LayoutMetrics,
+} from "./lib/verify-server.ts";
+
+export interface VisualViewportSpec {
+  name: "desktop" | "mobile";
+  width: number;
+  height: number;
+  isMobile: boolean;
+  hasTouch: boolean;
+}
+
+export interface VisualThemeSpec {
+  name: "light" | "dark";
+  themeId: "light" | "matte-black";
+  colorScheme: "light" | "dark";
+  expectDarkClass: boolean;
+}
+
+export interface VisualCheckRecord {
+  id: string;
+  viewport: VisualViewportSpec["name"];
+  theme: VisualThemeSpec["name"];
+  view: "review" | "tutor-drawer" | "glossary" | "stats" | "settings" | "setup";
+  screenshot: string;
+  layout: LayoutMetrics;
+  consoleErrors: string[];
+  pageErrors: string[];
+  failedApiRequests: string[];
+  assertions: Record<string, boolean | number | string>;
+  failures: string[];
+  passed: boolean;
+}
+
+export interface VisualReport {
+  suite: "visual";
+  generatedAt: string;
+  mode: string;
+  seedPath: string;
+  summary: {
+    totalChecks: number;
+    passedChecks: number;
+    failedChecks: number;
+    screenshotCount: number;
+  };
+  passed: boolean;
+  checks: VisualCheckRecord[];
+}
+
+export const VISUAL_VIEWPORTS: readonly VisualViewportSpec[] = [
+  { name: "desktop", width: 1280, height: 800, isMobile: false, hasTouch: false },
+  { name: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true },
+];
+
+export const VISUAL_THEMES: readonly VisualThemeSpec[] = [
+  { name: "light", themeId: "light", colorScheme: "light", expectDarkClass: false },
+  { name: "dark", themeId: "matte-black", colorScheme: "dark", expectDarkClass: true },
+];
+
+function printUsage(): void {
+  console.log(
+    [
+      "Usage: bun scripts/verify-visual.ts [--out <dir>] [--build] [--timeout <ms>]",
+      "",
+      "Captures desktop (1280x800) and mobile (390x844) screenshots in light and dark themes",
+      "across Review, AI Tutor Drawer, Glossary, Stats, and Settings, asserting layout and runtime invariants.",
+    ].join("\n"),
+  );
+}
+
+async function getBoundingBoxSummary(
+  page: Page,
+  selector: string,
+): Promise<{ width: number; height: number; x: number; y: number } | null> {
+  const box = await page.locator(selector).first().boundingBox();
+  if (!box) return null;
+  return {
+    x: Math.round(box.x),
+    y: Math.round(box.y),
+    width: Math.round(box.width),
+    height: Math.round(box.height),
+  };
+}
+
+async function getMinControlHeightPx(page: Page, selector: string): Promise<{ count: number; minHeight: number }> {
+  const locator = page.locator(selector);
+  const count = await locator.count();
+  let minHeight = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < count; i += 1) {
+    const box = await locator.nth(i).boundingBox();
+    if (box) {
+      minHeight = Math.min(minHeight, Math.round(box.height));
+    }
+  }
+  return {
+    count,
+    minHeight: Number.isFinite(minHeight) ? minHeight : 0,
+  };
+}
+
+async function getComputedFontSizePx(page: Page, selector: string): Promise<number> {
+  return page.locator(selector).first().evaluate((el) => {
+    const raw = window.getComputedStyle(el).fontSize;
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) ? parsed : 0;
+  });
+}
+
+function emptyLayout(viewport: VisualViewportSpec): LayoutMetrics {
+  return {
+    innerWidth: viewport.width,
+    scrollWidth: viewport.width,
+    overflowX: 0,
+    overflowContainers: [],
+    themeAttr: null,
+    isDarkClass: false,
+  };
+}
+
+function evaluateBaseFailures(
+  layout: LayoutMetrics,
+  theme: VisualThemeSpec,
+  diag: { consoleErrors: string[]; pageErrors: string[]; failedApiRequests: string[] },
+): string[] {
+  const failures: string[] = [];
+  if (layout.scrollWidth > layout.innerWidth) {
+    failures.push(
+      `Horizontal overflow detected: scrollWidth (${layout.scrollWidth}) > innerWidth (${layout.innerWidth})`,
+    );
+  }
+  if (layout.overflowContainers.length > 0) {
+    failures.push(
+      `Clipped container horizontal overflow: ${layout.overflowContainers.join(", ")}`,
+    );
+  }
+  if (layout.themeAttr !== theme.themeId) {
+    failures.push(
+      `Expected data-theme="${theme.themeId}", got "${layout.themeAttr ?? "null"}"`,
+    );
+  }
+  if (layout.isDarkClass !== theme.expectDarkClass) {
+    failures.push(
+      `Expected dark class=${theme.expectDarkClass}, got ${layout.isDarkClass}`,
+    );
+  }
+  if (diag.consoleErrors.length > 0) {
+    failures.push(`Console errors (${diag.consoleErrors.length}): ${diag.consoleErrors.join(" | ")}`);
+  }
+  if (diag.pageErrors.length > 0) {
+    failures.push(`Uncaught page errors (${diag.pageErrors.length}): ${diag.pageErrors.join(" | ")}`);
+  }
+  if (diag.failedApiRequests.length > 0) {
+    failures.push(
+      `Failed /api/* requests (${diag.failedApiRequests.length}): ${diag.failedApiRequests.join(" | ")}`,
+    );
+  }
+  return failures;
+}
+
+async function navigateToRoute(
+  page: Page,
+  viewport: VisualViewportSpec,
+  label: "Review" | "Glossary" | "Stats" | "Settings",
+): Promise<void> {
+  if (viewport.isMobile) {
+    await page
+      .locator('nav[aria-label="Mobile navigation"] button', { hasText: label })
+      .first()
+      .click();
+  } else {
+    await page
+      .locator('[aria-label="Primary navigation"] [role="tab"]', { hasText: label })
+      .first()
+      .click();
+  }
+}
+
+export async function runVisualVerification(options: {
+  repoRoot?: string;
+  outDir?: string;
+  forceBuild?: boolean;
+  timeoutMs?: number;
+} = {}): Promise<VisualReport> {
+  const repoRoot = resolve(options.repoRoot ?? getRepoRoot());
+  const outDir = prepareOutputDir(repoRoot, options.outDir, ".verify/visual");
+  const timeoutMs = options.timeoutMs ?? 15_000;
+
+  const server = await startVerifyServer({
+    repoRoot,
+    forceBuild: options.forceBuild,
+  });
+
+  let browser: Browser | null = null;
+  const checks: VisualCheckRecord[] = [];
+
+  const teardownAll = async () => {
+    try {
+      await browser?.close();
+    } finally {
+      await server.stop();
+    }
+  };
+  const unregisterSignals = registerShutdownTeardown(teardownAll);
+
+  try {
+    browser = await launchVerifyBrowser();
+
+    for (const viewport of VISUAL_VIEWPORTS) {
+      for (const theme of VISUAL_THEMES) {
+        const context = await browser.newContext({
+          viewport: { width: viewport.width, height: viewport.height },
+          isMobile: viewport.isMobile,
+          hasTouch: viewport.hasTouch,
+          colorScheme: theme.colorScheme,
+        });
+
+        let page: Page | null = null;
+        let currentView: VisualCheckRecord["view"] = "setup";
+        let diagnostics: ReturnType<typeof attachPageDiagnostics> | null = null;
+
+        try {
+          await context.addInitScript((themeId: string) => {
+            window.localStorage.setItem("pelen-theme", themeId);
+          }, theme.themeId);
+
+          page = await context.newPage();
+          page.setDefaultTimeout(timeoutMs);
+          diagnostics = attachPageDiagnostics(page);
+
+          // 1. Review view
+          currentView = "review";
+          diagnostics.reset();
+          await page.goto(`${server.baseUrl}/`, { waitUntil: "networkidle" });
+          await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
+          await page.locator('[data-testid="ask-ai-trigger"]').waitFor({ state: "visible" });
+          await waitForStableFrame(page);
+
+          const reviewCardTerm =
+            (await page.locator('[data-testid="review-flashcard"] h1').first().textContent())?.trim() ??
+            "";
+          const reviewCardBox = await getBoundingBoxSummary(page, '[data-testid="review-flashcard"]');
+          const showAnswerBox = await getBoundingBoxSummary(
+            page,
+            'button:has-text("Show Answer")',
+          );
+          const askAiBox = await getBoundingBoxSummary(page, '[data-testid="ask-ai-trigger"]');
+          const domainPills = await getMinControlHeightPx(
+            page,
+            '[aria-label="Filter review queue by domain"] button',
+          );
+          const mobileNav = viewport.isMobile
+            ? await getMinControlHeightPx(page, 'nav[aria-label="Mobile navigation"] button')
+            : { count: 0, minHeight: 0 };
+
+          const reviewLayout = await measureLayoutMetrics(page);
+          const reviewDiag = diagnostics.snapshot();
+          const reviewFailures = evaluateBaseFailures(reviewLayout, theme, reviewDiag);
+
+          if (!reviewCardTerm) {
+            reviewFailures.push("Active review card term heading was empty");
+          }
+          if (!reviewCardBox || reviewCardBox.width < 200 || reviewCardBox.height < 200) {
+            reviewFailures.push(
+              `Invalid review flashcard bounding box: ${JSON.stringify(reviewCardBox)}`,
+            );
+          }
+          if (!showAnswerBox || showAnswerBox.height < 44) {
+            reviewFailures.push(
+              `Show Answer button height < 44px: ${JSON.stringify(showAnswerBox)}`,
+            );
+          }
+          if (viewport.isMobile) {
+            if (!askAiBox || askAiBox.height < 44) {
+              reviewFailures.push(
+                `Mobile Ask AI trigger height < 44px: ${JSON.stringify(askAiBox)}`,
+              );
+            }
+            if (domainPills.count < 2 || domainPills.minHeight < 44) {
+              reviewFailures.push(
+                `Mobile domain filter pills height < 44px (count=${domainPills.count}, minHeight=${domainPills.minHeight}px)`,
+              );
+            }
+            if (mobileNav.count !== 4 || mobileNav.minHeight < 44) {
+              reviewFailures.push(
+                `Mobile bottom nav tabs height < 44px (count=${mobileNav.count}, minHeight=${mobileNav.minHeight}px)`,
+              );
+            }
+          }
+
+          const reviewShotPath = join(outDir, `review-${viewport.name}-${theme.name}.png`);
+          await page.screenshot({ path: reviewShotPath });
+
+          checks.push({
+            id: `review-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "review",
+            screenshot: toRepoRelativePath(reviewShotPath, repoRoot),
+            layout: reviewLayout,
+            ...reviewDiag,
+            assertions: {
+              activeTerm: reviewCardTerm,
+              cardWidth: reviewCardBox?.width ?? 0,
+              cardHeight: reviewCardBox?.height ?? 0,
+              showAnswerHeight: showAnswerBox?.height ?? 0,
+              askAiHeight: askAiBox?.height ?? 0,
+              minDomainPillHeight: domainPills.minHeight,
+              ...(viewport.isMobile ? { minMobileNavHeight: mobileNav.minHeight } : {}),
+            },
+            failures: reviewFailures,
+            passed: reviewFailures.length === 0,
+          });
+
+          // 2. Card-Aware AI Tutor Drawer
+          currentView = "tutor-drawer";
+          diagnostics.reset();
+          await page.locator('[data-testid="ask-ai-trigger"]').click();
+          await page.locator('[data-testid="ai-tutor-drawer"]').waitFor({ state: "visible" });
+          await page.locator('[data-testid="ai-tutor-card-context"]').waitFor({ state: "visible" });
+          await page.locator('[data-testid="ai-tutor-input"]').waitFor({ state: "visible" });
+          await waitForFiniteAnimations(page, '[data-testid="ai-tutor-drawer"]');
+
+          const drawerBox = await getBoundingBoxSummary(page, '[data-testid="ai-tutor-drawer"]');
+          const sendBox = await getBoundingBoxSummary(page, '[data-testid="ai-tutor-send"]');
+          const starterPrompts = await getMinControlHeightPx(
+            page,
+            '[data-testid="ai-tutor-messages"] button',
+          );
+          const composerFontPx = await getComputedFontSizePx(page, '[data-testid="ai-tutor-input"]');
+          const cardContextText =
+            (await page.locator('[data-testid="ai-tutor-card-context"]').textContent())?.trim() ??
+            "";
+          const tutorLayout = await measureLayoutMetrics(page);
+          const tutorDiag = diagnostics.snapshot();
+          const tutorFailures = evaluateBaseFailures(tutorLayout, theme, tutorDiag);
+
+          if (!drawerBox || drawerBox.width < 280 || drawerBox.height < 300) {
+            tutorFailures.push(`Invalid AI tutor drawer bounding box: ${JSON.stringify(drawerBox)}`);
+          }
+          if (!cardContextText.includes(reviewCardTerm)) {
+            tutorFailures.push(
+              `AI tutor card context pill missing displayed term "${reviewCardTerm}"`,
+            );
+          }
+          if (viewport.isMobile && composerFontPx < 16) {
+            tutorFailures.push(
+              `Mobile AI tutor composer font-size (${composerFontPx}px) must be >= 16px`,
+            );
+          }
+          if (!sendBox || sendBox.height < 44 || sendBox.width < 44) {
+            tutorFailures.push(
+              `AI tutor send button touch target < 44px: ${JSON.stringify(sendBox)}`,
+            );
+          }
+          if (starterPrompts.count < 1 || starterPrompts.minHeight < 44) {
+            tutorFailures.push(
+              `AI tutor starter prompts height < 44px (count=${starterPrompts.count}, minHeight=${starterPrompts.minHeight}px)`,
+            );
+          }
+
+          const tutorShotPath = join(outDir, `tutor-drawer-${viewport.name}-${theme.name}.png`);
+          await page.screenshot({ path: tutorShotPath });
+
+          checks.push({
+            id: `tutor-drawer-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "tutor-drawer",
+            screenshot: toRepoRelativePath(tutorShotPath, repoRoot),
+            layout: tutorLayout,
+            ...tutorDiag,
+            assertions: {
+              drawerWidth: drawerBox?.width ?? 0,
+              drawerHeight: drawerBox?.height ?? 0,
+              composerFontPx,
+              sendButtonHeight: sendBox?.height ?? 0,
+              minStarterPromptHeight: starterPrompts.minHeight,
+              cardContextMatchesTerm: cardContextText.includes(reviewCardTerm),
+            },
+            failures: tutorFailures,
+            passed: tutorFailures.length === 0,
+          });
+
+          // Close drawer cleanly before navigating to Glossary.
+          await page.keyboard.press("Escape");
+          await page.locator('[data-testid="ai-tutor-drawer"]').waitFor({ state: "hidden" });
+
+          // 3. Glossary view
+          currentView = "glossary";
+          diagnostics.reset();
+          await navigateToRoute(page, viewport, "Glossary");
+          await page.locator('h1:has-text("Glossary")').waitFor({ state: "visible" });
+          await page.locator("article").first().waitFor({ state: "visible" });
+          await waitForStableFrame(page);
+
+          const glossaryCardCount = await page.locator("article").count();
+          const glossaryFirstCardBox = await getBoundingBoxSummary(page, "article");
+          const glossarySearchFontPx = await getComputedFontSizePx(
+            page,
+            'input[type="search"]',
+          );
+          const glossaryLayout = await measureLayoutMetrics(page);
+          const glossaryDiag = diagnostics.snapshot();
+          const glossaryFailures = evaluateBaseFailures(glossaryLayout, theme, glossaryDiag);
+
+          if (glossaryCardCount < 1) {
+            glossaryFailures.push("Expected at least 1 card in Glossary");
+          }
+          if (
+            !glossaryFirstCardBox ||
+            glossaryFirstCardBox.width < 200 ||
+            glossaryFirstCardBox.height < 60
+          ) {
+            glossaryFailures.push(
+              `Invalid Glossary card bounding box: ${JSON.stringify(glossaryFirstCardBox)}`,
+            );
+          }
+          if (viewport.isMobile && glossarySearchFontPx < 16) {
+            glossaryFailures.push(
+              `Mobile Glossary search input font-size (${glossarySearchFontPx}px) must be >= 16px`,
+            );
+          }
+
+          const glossaryShotPath = join(outDir, `glossary-${viewport.name}-${theme.name}.png`);
+          await page.screenshot({ path: glossaryShotPath });
+
+          checks.push({
+            id: `glossary-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "glossary",
+            screenshot: toRepoRelativePath(glossaryShotPath, repoRoot),
+            layout: glossaryLayout,
+            ...glossaryDiag,
+            assertions: {
+              cardCount: glossaryCardCount,
+              firstCardWidth: glossaryFirstCardBox?.width ?? 0,
+              searchInputFontPx: glossarySearchFontPx,
+            },
+            failures: glossaryFailures,
+            passed: glossaryFailures.length === 0,
+          });
+
+          // 4. Stats view
+          currentView = "stats";
+          diagnostics.reset();
+          await navigateToRoute(page, viewport, "Stats");
+          await page.locator('h1:has-text("Stats")').waitFor({ state: "visible" });
+          await page.getByText("Deck Maturity").waitFor({ state: "visible" });
+          await page.getByText("Mastery by Domain").waitFor({ state: "visible" });
+          await waitForStableFrame(page);
+
+          const chartBox = await getBoundingBoxSummary(
+            page,
+            '[role="img"][aria-label*="14-day review activity"]',
+          );
+          const statsLayout = await measureLayoutMetrics(page);
+          const statsDiag = diagnostics.snapshot();
+          const statsFailures = evaluateBaseFailures(statsLayout, theme, statsDiag);
+
+          if (!chartBox || chartBox.width < 200 || chartBox.height < 100) {
+            statsFailures.push(
+              `Invalid 14-day activity chart bounding box: ${JSON.stringify(chartBox)}`,
+            );
+          }
+
+          const statsShotPath = join(outDir, `stats-${viewport.name}-${theme.name}.png`);
+          await page.screenshot({ path: statsShotPath });
+
+          checks.push({
+            id: `stats-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "stats",
+            screenshot: toRepoRelativePath(statsShotPath, repoRoot),
+            layout: statsLayout,
+            ...statsDiag,
+            assertions: {
+              chartWidth: chartBox?.width ?? 0,
+              chartHeight: chartBox?.height ?? 0,
+            },
+            failures: statsFailures,
+            passed: statsFailures.length === 0,
+          });
+
+          // 5. Settings view
+          currentView = "settings";
+          diagnostics.reset();
+          await navigateToRoute(page, viewport, "Settings");
+          await page.locator('h1:has-text("Settings")').waitFor({ state: "visible" });
+          await page.getByText("Total Cards").waitFor({ state: "visible" });
+          await page.getByText("AI Providers & Local Endpoint").waitFor({ state: "visible" });
+          await page.getByText("Active AI Model").waitFor({ state: "visible" });
+          await page.getByText("Provider Availability").waitFor({ state: "visible" });
+          await page.getByText("Offline Mode").waitFor({ state: "visible" });
+          await waitForStableFrame(page);
+
+          const settingsText = (await page.locator("main").textContent()) ?? "";
+          const hasAppearanceThemeCard = /Appearance\s*Theme|Appearance/i.test(settingsText);
+          const hasAllProviders =
+            settingsText.includes("Anthropic") &&
+            settingsText.includes("OpenCode Go") &&
+            settingsText.includes("OpenAI") &&
+            settingsText.includes("LM Studio");
+          const lmUrlFontPx = await getComputedFontSizePx(page, "#lmstudio-base-url");
+          const lmModelFontPx = await getComputedFontSizePx(page, "#lmstudio-default-model");
+          const aiSectionBox = await getBoundingBoxSummary(
+            page,
+            "form:has(#lmstudio-base-url)",
+          );
+          const settingsLayout = await measureLayoutMetrics(page);
+          const settingsDiag = diagnostics.snapshot();
+          const settingsFailures = evaluateBaseFailures(settingsLayout, theme, settingsDiag);
+
+          if (hasAppearanceThemeCard) {
+            settingsFailures.push(
+              "Settings view unexpectedly rendered an Appearance Theme card",
+            );
+          }
+          if (!hasAllProviders) {
+            settingsFailures.push(
+              "Settings AI Providers section is missing one or more supported providers",
+            );
+          }
+          if (!aiSectionBox || aiSectionBox.width < 200 || aiSectionBox.height < 120) {
+            settingsFailures.push(
+              `Invalid LM Studio config form bounding box: ${JSON.stringify(aiSectionBox)}`,
+            );
+          }
+          if (viewport.isMobile && (lmUrlFontPx < 16 || lmModelFontPx < 16)) {
+            settingsFailures.push(
+              `Mobile LM Studio inputs font-size must be >= 16px (got url=${lmUrlFontPx}px, model=${lmModelFontPx}px)`,
+            );
+          }
+
+          const settingsShotPath = join(outDir, `settings-${viewport.name}-${theme.name}.png`);
+          await page.screenshot({ path: settingsShotPath });
+
+          checks.push({
+            id: `settings-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "settings",
+            screenshot: toRepoRelativePath(settingsShotPath, repoRoot),
+            layout: settingsLayout,
+            ...settingsDiag,
+            assertions: {
+              appearanceThemeCardAbsent: !hasAppearanceThemeCard,
+              allProvidersRendered: hasAllProviders,
+              lmUrlFontPx,
+              lmModelFontPx,
+              aiFormHeight: aiSectionBox?.height ?? 0,
+            },
+            failures: settingsFailures,
+            passed: settingsFailures.length === 0,
+          });
+        } catch (err) {
+          let screenshotRel = "";
+          if (page) {
+            const failShotPath = join(
+              outDir,
+              `error-${currentView}-${viewport.name}-${theme.name}.png`,
+            );
+            try {
+              await page.screenshot({ path: failShotPath });
+              screenshotRel = toRepoRelativePath(failShotPath, repoRoot);
+            } catch {
+              // Best-effort failure screenshot.
+            }
+          }
+          const diag = diagnostics?.snapshot() ?? {
+            consoleErrors: [],
+            pageErrors: [],
+            failedApiRequests: [],
+          };
+          checks.push({
+            id: `${currentView}-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: currentView,
+            screenshot: screenshotRel,
+            layout: emptyLayout(viewport),
+            ...diag,
+            assertions: {},
+            failures: [err instanceof Error ? err.message : String(err)],
+            passed: false,
+          });
+        } finally {
+          await context.close();
+        }
+      }
+    }
+  } finally {
+    unregisterSignals();
+    await teardownAll();
+  }
+
+  const passedChecks = checks.filter((c) => c.passed).length;
+  const failedChecks = checks.length - passedChecks;
+  const screenshotCount = checks.filter((c) => c.screenshot.length > 0).length;
+  const report: VisualReport = {
+    suite: "visual",
+    generatedAt: new Date().toISOString(),
+    mode: server.mode,
+    seedPath: toRepoRelativePath(server.seedPath, repoRoot),
+    summary: {
+      totalChecks: checks.length,
+      passedChecks,
+      failedChecks,
+      screenshotCount,
+    },
+    passed: failedChecks === 0 && checks.length > 0,
+    checks,
+  };
+
+  writeFileSync(join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  return report;
+}
+
+const isMain =
+  process.argv[1] !== undefined &&
+  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  try {
+    const cli = parseVerifyCliArgs(process.argv.slice(2));
+    if (cli.help) {
+      printUsage();
+      process.exit(0);
+    }
+
+    const report = await runVisualVerification({
+      outDir: cli.outDir,
+      forceBuild: cli.forceBuild,
+      timeoutMs: cli.timeoutMs,
+    });
+
+    for (const check of report.checks) {
+      const status = check.passed ? "PASS" : "FAIL";
+      console.log(`[${status}] ${check.id} -> ${check.screenshot || "(no screenshot)"}`);
+      for (const failure of check.failures) {
+        console.error(`  - ${failure}`);
+      }
+    }
+
+    console.log(
+      `verify:visual ${report.passed ? "PASSED" : "FAILED"} (${report.summary.passedChecks}/${report.summary.totalChecks} checks, ${report.summary.screenshotCount} screenshots)`,
+    );
+    process.exit(report.passed ? 0 : 1);
+  } catch (err) {
+    console.error(`verify:visual error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+}

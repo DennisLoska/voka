@@ -92,6 +92,57 @@ jobs:
         if: steps.changes.outputs.code == 'true'
         run: bun run build
 
+      - name: Resolve Playwright version
+        id: pw
+        if: steps.changes.outputs.code == 'true'
+        run: |
+          set -euo pipefail
+          PW_VERSION="$(bun -e 'import pkg from "./node_modules/playwright-core/package.json"; console.log(pkg.version);')"
+          echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        if: steps.changes.outputs.code == 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ steps.pw.outputs.version }}
+
+      - name: Install Playwright Chromium
+        if: steps.changes.outputs.code == 'true'
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ]; then
+            if [ -n "${PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH:-}" ] && [ -x "${PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}" ]; then
+              echo "Using configured Chromium: ${PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}"
+              exit 0
+            fi
+            for candidate in /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/google-chrome /usr/bin/google-chrome-stable; do
+              if [ -x "$candidate" ]; then
+                echo "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=$candidate" >> "$GITHUB_ENV"
+                echo "Using system Chromium: $candidate"
+                exit 0
+              fi
+            done
+          fi
+          bunx playwright install chromium
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            bunx playwright install-deps chromium
+          fi
+
+      - name: Visual & motion E2E verification
+        id: e2e
+        if: steps.changes.outputs.code == 'true'
+        run: bun run verify:e2e
+
+      - name: Upload Playwright verification artifacts on failure
+        if: failure() && steps.e2e.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .verify/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Validate deploy script
         if: steps.changes.outputs.code == 'true'
         run: bash -n scripts/deploy-local.sh
