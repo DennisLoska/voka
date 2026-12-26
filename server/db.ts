@@ -1,0 +1,688 @@
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import type { CardState, Rating } from "./fsrs.ts";
+
+export const DIAGRAM_TYPES = ["none", "ascii", "svg", "image"] as const;
+export type DiagramType = (typeof DIAGRAM_TYPES)[number];
+
+export const DEFAULT_DB_PATH = "data/voca.sqlite";
+export const DEFAULT_SEED_PATH = "seed/initial-deck.json";
+
+export class ValidationError extends Error {
+  readonly status = 400;
+  constructor(message: string) {
+    super(message);
+    this.name = "ValidationError";
+  }
+}
+
+export interface DomainRow {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+  color: string;
+  icon: string;
+  created_at: string;
+}
+
+export interface CardRow {
+  id: number;
+  domain_id: number;
+  term: string;
+  term_slug: string;
+  short_definition: string;
+  paraphrase_trigger: string;
+  example: string;
+  diagram_type: DiagramType;
+  diagram_content: string;
+  source_signal: string;
+  tags_json: string;
+  state: CardState;
+  due_at: string;
+  stability: number;
+  difficulty: number;
+  elapsed_days: number;
+  scheduled_days: number;
+  reps: number;
+  lapses: number;
+  last_review_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CardWithDomainRow extends CardRow {
+  domain_slug: string;
+  domain_name: string;
+  domain_color: string;
+  domain_icon: string;
+}
+
+export interface ReviewLogRow {
+  id: number;
+  card_id: number;
+  rating: Rating;
+  state_before: CardState;
+  state_after: CardState;
+  stability_before: number;
+  stability_after: number;
+  difficulty_before: number;
+  difficulty_after: number;
+  scheduled_days: number;
+  reviewed_at: string;
+}
+
+export interface CurationRunRow {
+  id: number;
+  source: string;
+  summary: string;
+  cards_added: number;
+  cards_updated: number;
+  ran_at: string;
+}
+
+export interface DeckDomainInput {
+  slug?: string;
+  name: string;
+  description?: string;
+  color?: string;
+  icon?: string;
+}
+
+export interface DeckCardInput {
+  domain_slug?: string;
+  domainSlug?: string;
+  domain?: string;
+  term: string;
+  term_slug?: string;
+  termSlug?: string;
+  short_definition?: string;
+  shortDefinition?: string;
+  paraphrase_trigger?: string;
+  paraphraseTrigger?: string;
+  example?: string;
+  diagram_type?: string;
+  diagramType?: string;
+  diagram_content?: string;
+  diagramContent?: string;
+  source_signal?: string;
+  sourceSignal?: string;
+  tags?: unknown;
+  tags_json?: string;
+}
+
+export interface DeckPayload {
+  source?: string;
+  summary?: string;
+  domains?: DeckDomainInput[];
+  cards: DeckCardInput[];
+}
+
+export interface UpsertDeckOptions {
+  recordRun?: boolean;
+  source?: string;
+  summary?: string;
+  now?: Date;
+}
+
+export interface UpsertDeckResult {
+  domainsUpserted: number;
+  cardsAdded: number;
+  cardsUpdated: number;
+  curationRunId?: number;
+}
+
+export interface SeedResult {
+  seeded: boolean;
+  reason?: "already_populated" | "file_not_found";
+  domainsUpserted: number;
+  cardsAdded: number;
+  cardsUpdated: number;
+  curationRunId?: number;
+}
+
+export function isValidDiagramType(value: unknown): value is DiagramType {
+  return value === "none" || value === "ascii" || value === "svg" || value === "image";
+}
+
+/** Produces a URL-safe lowercase slug for domain or term deduplication keys. */
+export function slugify(input: string): string {
+  return input
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+export function parseTagsJson(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item): item is string => typeof item === "string");
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export function normalizeTags(tags: unknown, tagsJson?: unknown): string[] {
+  if (tags !== undefined) {
+    if (!Array.isArray(tags) || !tags.every((item) => typeof item === "string")) {
+      throw new ValidationError("tags must be an array of strings");
+    }
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of tags) {
+      const cleaned = raw.trim();
+      if (cleaned && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        out.push(cleaned);
+      }
+    }
+    return out;
+  }
+  if (tagsJson !== undefined) {
+    if (typeof tagsJson !== "string") {
+      throw new ValidationError("tags_json must be a JSON string");
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(tagsJson);
+    } catch {
+      throw new ValidationError("tags_json must be valid JSON");
+    }
+    return normalizeTags(parsed);
+  }
+  return [];
+}
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS domains (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '#6366f1',
+  icon TEXT NOT NULL DEFAULT 'book',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cards (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  domain_id INTEGER NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+  term TEXT NOT NULL,
+  term_slug TEXT NOT NULL,
+  short_definition TEXT NOT NULL,
+  paraphrase_trigger TEXT NOT NULL DEFAULT '',
+  example TEXT NOT NULL DEFAULT '',
+  diagram_type TEXT NOT NULL DEFAULT 'none' CHECK (diagram_type IN ('none', 'ascii', 'svg', 'image')),
+  diagram_content TEXT NOT NULL DEFAULT '',
+  source_signal TEXT NOT NULL DEFAULT '',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new', 'learning', 'review', 'relearning')),
+  due_at TEXT NOT NULL,
+  stability REAL NOT NULL DEFAULT 0,
+  difficulty REAL NOT NULL DEFAULT 0,
+  elapsed_days REAL NOT NULL DEFAULT 0,
+  scheduled_days REAL NOT NULL DEFAULT 0,
+  reps INTEGER NOT NULL DEFAULT 0,
+  lapses INTEGER NOT NULL DEFAULT 0,
+  last_review_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(domain_id, term_slug)
+);
+
+CREATE TABLE IF NOT EXISTS review_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 4),
+  state_before TEXT NOT NULL CHECK (state_before IN ('new', 'learning', 'review', 'relearning')),
+  state_after TEXT NOT NULL CHECK (state_after IN ('new', 'learning', 'review', 'relearning')),
+  stability_before REAL NOT NULL,
+  stability_after REAL NOT NULL,
+  difficulty_before REAL NOT NULL,
+  difficulty_after REAL NOT NULL,
+  scheduled_days REAL NOT NULL,
+  reviewed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS curation_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  cards_added INTEGER NOT NULL DEFAULT 0,
+  cards_updated INTEGER NOT NULL DEFAULT 0,
+  ran_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cards_domain_state_due ON cards(domain_id, state, due_at);
+CREATE INDEX IF NOT EXISTS idx_cards_state_due ON cards(state, due_at);
+CREATE INDEX IF NOT EXISTS idx_review_logs_card_id ON review_logs(card_id);
+CREATE INDEX IF NOT EXISTS idx_review_logs_reviewed_at ON review_logs(reviewed_at);
+`;
+
+/**
+ * Opens a Voca SQLite database, enables WAL mode and foreign keys,
+ * and initializes all tables and indexes idempotently.
+ */
+export function openDb(path?: string): Database {
+  const dbPath = (path ?? process.env.VOCA_DB_PATH ?? DEFAULT_DB_PATH).trim() || DEFAULT_DB_PATH;
+  if (dbPath !== ":memory:") {
+    const parent = dirname(resolve(dbPath));
+    mkdirSync(parent, { recursive: true });
+  }
+
+  const db = new Database(dbPath, { create: true });
+  db.exec("PRAGMA journal_mode = WAL;");
+  db.exec("PRAGMA foreign_keys = ON;");
+  db.exec("PRAGMA busy_timeout = 5000;");
+  db.exec(SCHEMA_SQL);
+  return db;
+}
+
+interface NormalizedDomain {
+  slug: string;
+  name: string;
+  description?: string;
+  color?: string;
+  icon?: string;
+}
+
+interface NormalizedCard {
+  domainSlug: string;
+  term: string;
+  termSlug: string;
+  shortDefinition: string;
+  paraphraseTrigger: string;
+  example: string;
+  diagramType: DiagramType;
+  diagramContent: string;
+  sourceSignal: string;
+  tagsJson: string;
+}
+
+function asOptionalString(value: unknown, field: string): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") {
+    throw new ValidationError(`${field} must be a string`);
+  }
+  return value.trim();
+}
+
+function asOptionalRawString(value: unknown, field: string): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") {
+    throw new ValidationError(`${field} must be a string`);
+  }
+  return value;
+}
+
+function validateAndNormalizePayload(raw: unknown): {
+  source?: string;
+  summary?: string;
+  domains: NormalizedDomain[];
+  cards: NormalizedCard[];
+} {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ValidationError("Deck payload must be a JSON object");
+  }
+  const payload = raw as Record<string, unknown>;
+
+  const source = payload.source === undefined ? undefined : asOptionalString(payload.source, "source");
+  const summary = payload.summary === undefined ? undefined : asOptionalString(payload.summary, "summary");
+
+  if (payload.domains !== undefined && !Array.isArray(payload.domains)) {
+    throw new ValidationError("domains must be an array");
+  }
+  if (!Array.isArray(payload.cards)) {
+    throw new ValidationError("cards must be an array");
+  }
+
+  const rawDomains = (payload.domains ?? []) as unknown[];
+  const domainMap = new Map<string, NormalizedDomain>();
+  for (let idx = 0; idx < rawDomains.length; idx += 1) {
+    const item = rawDomains[idx];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new ValidationError(`domains[${idx}] must be an object`);
+    }
+    const obj = item as Record<string, unknown>;
+    const name = asOptionalString(obj.name, `domains[${idx}].name`);
+    if (!name) {
+      throw new ValidationError(`domains[${idx}].name is required`);
+    }
+    const slugInput = asOptionalString(obj.slug, `domains[${idx}].slug`) || name;
+    const slug = slugify(slugInput);
+    if (!slug) {
+      throw new ValidationError(`domains[${idx}].slug could not be derived from "${slugInput}"`);
+    }
+
+    const prev = domainMap.get(slug);
+    const hasDescription = obj.description !== undefined && obj.description !== null;
+    const description = hasDescription
+      ? asOptionalString(obj.description, `domains[${idx}].description`)
+      : prev?.description;
+    const colorRaw =
+      obj.color !== undefined && obj.color !== null
+        ? asOptionalString(obj.color, `domains[${idx}].color`)
+        : undefined;
+    const iconRaw =
+      obj.icon !== undefined && obj.icon !== null
+        ? asOptionalString(obj.icon, `domains[${idx}].icon`)
+        : undefined;
+
+    domainMap.set(slug, {
+      slug,
+      name,
+      ...(description !== undefined ? { description } : {}),
+      ...(colorRaw ? { color: colorRaw } : prev?.color ? { color: prev.color } : {}),
+      ...(iconRaw ? { icon: iconRaw } : prev?.icon ? { icon: prev.icon } : {}),
+    });
+  }
+  const domains = [...domainMap.values()];
+
+  const cardMap = new Map<string, NormalizedCard>();
+  const rawCards = payload.cards as unknown[];
+  for (let idx = 0; idx < rawCards.length; idx += 1) {
+    const item = rawCards[idx];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new ValidationError(`cards[${idx}] must be an object`);
+    }
+    const obj = item as Record<string, unknown>;
+    const rawDomain = asOptionalString(
+      obj.domain_slug ?? obj.domainSlug ?? obj.domain,
+      `cards[${idx}].domain_slug`,
+    );
+    const domainSlug = slugify(rawDomain);
+    if (!domainSlug) {
+      throw new ValidationError(`cards[${idx}].domain_slug is required`);
+    }
+
+    const term = asOptionalString(obj.term, `cards[${idx}].term`);
+    if (!term) {
+      throw new ValidationError(`cards[${idx}].term is required`);
+    }
+    const rawTermSlug = asOptionalString(obj.term_slug ?? obj.termSlug, `cards[${idx}].term_slug`) || term;
+    const termSlug = slugify(rawTermSlug);
+    if (!termSlug) {
+      throw new ValidationError(`cards[${idx}].term_slug could not be derived from "${rawTermSlug}"`);
+    }
+
+    const shortDefinition = asOptionalString(
+      obj.short_definition ?? obj.shortDefinition,
+      `cards[${idx}].short_definition`,
+    );
+    if (!shortDefinition) {
+      throw new ValidationError(`cards[${idx}].short_definition is required`);
+    }
+
+    const diagramTypeRaw =
+      asOptionalString(obj.diagram_type ?? obj.diagramType, `cards[${idx}].diagram_type`) || "none";
+    if (!isValidDiagramType(diagramTypeRaw)) {
+      throw new ValidationError(
+        `cards[${idx}].diagram_type must be one of ${DIAGRAM_TYPES.join(", ")}`,
+      );
+    }
+
+    const tags = normalizeTags(obj.tags, obj.tags_json);
+
+    // Deduplicate duplicate (domain_slug, term_slug) within a single payload (last-wins).
+    cardMap.set(`${domainSlug}\0${termSlug}`, {
+      domainSlug,
+      term,
+      termSlug,
+      shortDefinition,
+      paraphraseTrigger: asOptionalString(
+        obj.paraphrase_trigger ?? obj.paraphraseTrigger,
+        `cards[${idx}].paraphrase_trigger`,
+      ),
+      example: asOptionalString(obj.example, `cards[${idx}].example`),
+      diagramType: diagramTypeRaw,
+      diagramContent:
+        diagramTypeRaw === "ascii"
+          ? asOptionalRawString(obj.diagram_content ?? obj.diagramContent, `cards[${idx}].diagram_content`)
+          : asOptionalString(obj.diagram_content ?? obj.diagramContent, `cards[${idx}].diagram_content`),
+      sourceSignal: asOptionalString(
+        obj.source_signal ?? obj.sourceSignal,
+        `cards[${idx}].source_signal`,
+      ),
+      tagsJson: JSON.stringify(tags),
+    });
+  }
+  const cards = [...cardMap.values()];
+
+  return { source, summary, domains, cards };
+}
+
+/**
+ * Idempotently upserts domains and cards by `(domain_slug, term_slug)`.
+ * Existing cards keep their FSRS scheduling progress (`state`, `due_at`, `stability`,
+ * `difficulty`, `elapsed_days`, `scheduled_days`, `reps`, `lapses`, `last_review_at`).
+ */
+export function upsertDeck(
+  db: Database,
+  payload: DeckPayload | unknown,
+  options: UpsertDeckOptions = {},
+): UpsertDeckResult {
+  const normalized = validateAndNormalizePayload(payload);
+  const nowIso = (options.now ?? new Date()).toISOString();
+
+  const runTransaction = db.transaction((): UpsertDeckResult => {
+    const domainIdBySlug = new Map<string, number>();
+
+    // Load existing domains first so cards can reference previously created domains.
+    const existingDomains = db
+      .query<{ id: number; slug: string }, []>("SELECT id, slug FROM domains")
+      .all();
+    for (const row of existingDomains) {
+      domainIdBySlug.set(row.slug, row.id);
+    }
+
+    const upsertDomainStmt = db.prepare<
+      { id: number },
+      [string, string, string, string, string, string, string | null, string | null, string | null]
+    >(`
+      INSERT INTO domains (slug, name, description, color, icon, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(slug) DO UPDATE SET
+        name = excluded.name,
+        description = COALESCE(?, domains.description),
+        color = COALESCE(?, domains.color),
+        icon = COALESCE(?, domains.icon)
+      RETURNING id
+    `);
+
+    const uniqueDomainSlugs = new Set<string>();
+    for (const domain of normalized.domains) {
+      const inserted = upsertDomainStmt.get(
+        domain.slug,
+        domain.name,
+        domain.description ?? "",
+        domain.color ?? "#6366f1",
+        domain.icon ?? "book",
+        nowIso,
+        domain.description ?? null,
+        domain.color ?? null,
+        domain.icon ?? null,
+      );
+      if (inserted) {
+        domainIdBySlug.set(domain.slug, inserted.id);
+        uniqueDomainSlugs.add(domain.slug);
+      }
+    }
+
+    const selectExistingCardStmt = db.prepare<
+      {
+        id: number;
+        term: string;
+        short_definition: string;
+        paraphrase_trigger: string;
+        example: string;
+        diagram_type: DiagramType;
+        diagram_content: string;
+        source_signal: string;
+        tags_json: string;
+      },
+      [number, string]
+    >(`
+      SELECT id, term, short_definition, paraphrase_trigger, example,
+             diagram_type, diagram_content, source_signal, tags_json
+      FROM cards
+      WHERE domain_id = ? AND term_slug = ?
+    `);
+
+    const insertCardStmt = db.prepare<
+      unknown,
+      [number, string, string, string, string, string, DiagramType, string, string, string, string, string, string]
+    >(`
+      INSERT INTO cards (
+        domain_id, term, term_slug, short_definition, paraphrase_trigger,
+        example, diagram_type, diagram_content, source_signal, tags_json,
+        state, due_at, stability, difficulty, elapsed_days, scheduled_days,
+        reps, lapses, last_review_at, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, 0, 0, 0, 0, 0, 0, NULL, ?, ?)
+    `);
+
+    const updateCardContentStmt = db.prepare<
+      unknown,
+      [string, string, string, string, DiagramType, string, string, string, string, number]
+    >(`
+      UPDATE cards
+      SET term = ?,
+          short_definition = ?,
+          paraphrase_trigger = ?,
+          example = ?,
+          diagram_type = ?,
+          diagram_content = ?,
+          source_signal = ?,
+          tags_json = ?,
+          updated_at = ?
+      WHERE id = ?
+    `);
+
+    let cardsAdded = 0;
+    let cardsUpdated = 0;
+
+    for (const card of normalized.cards) {
+      const domainId = domainIdBySlug.get(card.domainSlug);
+      if (domainId === undefined) {
+        throw new ValidationError(
+          `Unknown domain_slug "${card.domainSlug}" referenced by card "${card.term}"`,
+        );
+      }
+
+      const existing = selectExistingCardStmt.get(domainId, card.termSlug);
+      if (!existing) {
+        insertCardStmt.run(
+          domainId,
+          card.term,
+          card.termSlug,
+          card.shortDefinition,
+          card.paraphraseTrigger,
+          card.example,
+          card.diagramType,
+          card.diagramContent,
+          card.sourceSignal,
+          card.tagsJson,
+          nowIso,
+          nowIso,
+          nowIso,
+        );
+        cardsAdded += 1;
+      } else {
+        const changed =
+          existing.term !== card.term ||
+          existing.short_definition !== card.shortDefinition ||
+          existing.paraphrase_trigger !== card.paraphraseTrigger ||
+          existing.example !== card.example ||
+          existing.diagram_type !== card.diagramType ||
+          existing.diagram_content !== card.diagramContent ||
+          existing.source_signal !== card.sourceSignal ||
+          existing.tags_json !== card.tagsJson;
+
+        if (changed) {
+          updateCardContentStmt.run(
+            card.term,
+            card.shortDefinition,
+            card.paraphraseTrigger,
+            card.example,
+            card.diagramType,
+            card.diagramContent,
+            card.sourceSignal,
+            card.tagsJson,
+            nowIso,
+            existing.id,
+          );
+          cardsUpdated += 1;
+        }
+      }
+    }
+
+    let curationRunId: number | undefined;
+    if (options.recordRun) {
+      const runSource = options.source ?? normalized.source ?? "upsert";
+      const runSummary = options.summary ?? normalized.summary ?? "";
+      const runRes = db
+        .prepare<unknown, [string, string, number, number, string]>(`
+          INSERT INTO curation_runs (source, summary, cards_added, cards_updated, ran_at)
+          VALUES (?, ?, ?, ?, ?)
+        `)
+        .run(runSource, runSummary, cardsAdded, cardsUpdated, nowIso);
+      curationRunId = Number(runRes.lastInsertRowid);
+    }
+
+    return {
+      domainsUpserted: uniqueDomainSlugs.size,
+      cardsAdded,
+      cardsUpdated,
+      ...(curationRunId !== undefined ? { curationRunId } : {}),
+    };
+  });
+
+  return runTransaction();
+}
+
+/**
+ * Idempotently seeds the database from `seedPath` (defaults to `seed/initial-deck.json`)
+ * if and only if the `cards` table is currently empty and the seed file exists.
+ */
+export function seedFromFileIfEmpty(db: Database, seedPath?: string): SeedResult {
+  const row = db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM cards").get();
+  if ((row?.count ?? 0) > 0) {
+    return {
+      seeded: false,
+      reason: "already_populated",
+      domainsUpserted: 0,
+      cardsAdded: 0,
+      cardsUpdated: 0,
+    };
+  }
+
+  const resolvedPath = resolve(seedPath ?? DEFAULT_SEED_PATH);
+  if (!existsSync(resolvedPath)) {
+    return {
+      seeded: false,
+      reason: "file_not_found",
+      domainsUpserted: 0,
+      cardsAdded: 0,
+      cardsUpdated: 0,
+    };
+  }
+
+  const raw = readFileSync(resolvedPath, "utf8");
+  const payload: unknown = JSON.parse(raw);
+  const result = upsertDeck(db, payload, {
+    recordRun: true,
+    source: seedPath ?? DEFAULT_SEED_PATH,
+    summary: "Initial deck auto-seed",
+  });
+
+  return {
+    seeded: true,
+    ...result,
+  };
+}
