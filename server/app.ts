@@ -1,32 +1,323 @@
 import type { Database } from "bun:sqlite";
-import { Hono } from "hono";
-import { memoryAttachmentStore } from "@pelen/kit/chat/server";
-import { aiSettingsFeature, chatFeature, createPelenServer } from "@pelen/kit/server";
-import { openDb, seedFromFileIfEmpty } from "./db.ts";
-import { createRouter, type AppEnv } from "./router.ts";
+import { memoryCooldownStore, type Router } from "@pelen/kit/ai";
+import { CHAT_PROTOCOL_HEADER, CHAT_PROTOCOL_VERSION } from "@pelen/kit/chat";
+import {
+  createAiSettingsService,
+  createChatEngine,
+  createChatHandler,
+  memoryAttachmentStore,
+  memorySessionStore,
+} from "@pelen/kit/chat/server";
+import {
+  aiSettingsFeature,
+  chatFeature,
+  createPelenServer,
+} from "@pelen/kit/server";
+import { Hono, type Context } from "hono";
+import {
+  createSqliteAiLadderStore,
+  createSqliteDisabledModelStore,
+  createSqliteModelOverrideStore,
+  isRemoteLmStudioAllowed,
+  resolveEffectiveLmStudioConfig,
+  validateLmStudioConfigInput,
+  writeSavedLmStudioConfig,
+  type EffectiveLmStudioConfig,
+} from "./ai-store.ts";
+import {
+  ValidationError,
+  openDb,
+  seedFromFileIfEmpty,
+  type CardWithDomainRow,
+} from "./db.ts";
+import {
+  createRouter,
+  hasOpenCodeAuthFileKey,
+  resolveOpenCodeAuthFilePath,
+  type AppEnv,
+  type AppMode,
+  type ProviderSummary,
+} from "./router.ts";
 import { createVocaRoutes } from "./routes/voka.ts";
+import {
+  buildCardTutorSystemPrompt,
+  getCardWithDomainById,
+} from "./tutor.ts";
 
 export interface CreateAppOptions {
   db?: Database;
   autoSeed?: boolean;
   seedPath?: string;
   now?: () => Date;
+  /** Optional custom Router override (primarily for tests). */
+  router?: Router;
+  /** Optional mode override when supplying a custom `router`. */
+  mode?: AppMode;
 }
 
-/** Builds the HTTP app: Voka REST routes and pelen routes under /api. Static files are added by server/main.ts in production. */
+interface TutorContext {
+  principal: string;
+  card: CardWithDomainRow;
+}
+
+interface ActiveRouterSnapshot {
+  router: Router;
+  mode: AppMode;
+  providers: ProviderSummary[];
+  lmstudio: EffectiveLmStudioConfig;
+  registeredProviderIds: ReadonlySet<string>;
+  openCodeAuthConfigured: boolean;
+}
+
+const RUNTIME_MAX_BODY_BYTES = 16_384;
+
+function normalizeOriginHost(url: URL): string {
+  const host = url.hostname.toLowerCase();
+  const port = url.port;
+  if (!port) return host;
+  if ((url.protocol === "http:" && port === "80") || (url.protocol === "https:" && port === "443")) {
+    return host;
+  }
+  return `${host}:${port}`;
+}
+
+/**
+ * Matches `@pelen/kit`'s Origin Guard semantics:
+ * - Compares host (not scheme) so TLS-terminating reverse proxies work cleanly.
+ * - Allows only `Sec-Fetch-Site: same-origin` or `none` (rejects `same-site` and `cross-site`).
+ */
+function checkSameOrigin(c: Context): Response | null {
+  const secFetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+    return c.json({ error: "Cross-origin request forbidden" }, 403);
+  }
+
+  const origin = c.req.header("origin")?.trim();
+  if (origin) {
+    let originUrl: URL;
+    try {
+      originUrl = new URL(origin);
+    } catch {
+      return c.json({ error: "Cross-origin request forbidden" }, 403);
+    }
+    if (originUrl.protocol !== "http:" && originUrl.protocol !== "https:") {
+      return c.json({ error: "Cross-origin request forbidden" }, 403);
+    }
+    const reqUrl = new URL(c.req.url);
+    const reqHostHeader = c.req.header("host")?.trim().toLowerCase();
+    const expectedHost = reqHostHeader || normalizeOriginHost(reqUrl);
+    const actualHost = normalizeOriginHost(originUrl);
+    if (actualHost !== expectedHost && actualHost !== reqUrl.host.toLowerCase()) {
+      return c.json({ error: "Cross-origin request forbidden" }, 403);
+    }
+  }
+  return null;
+}
+
+function checkJsonContentType(c: Context): Response | null {
+  const raw = c.req.header("content-type") ?? "";
+  const mediaType = raw.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (mediaType !== "application/json") {
+    return c.json({ error: "Content-Type must be application/json" }, 415);
+  }
+  return null;
+}
+
+async function readBoundedJson(
+  req: Request,
+  maxBytes: number,
+): Promise<{ ok: true; value: unknown } | { ok: false; status: 400 | 413; error: string }> {
+  const declared = req.headers.get("content-length")?.trim();
+  if (declared && /^\d+$/.test(declared) && Number(declared) > maxBytes) {
+    return { ok: false, status: 413, error: "Request body too large" };
+  }
+
+  if (!req.body) {
+    return { ok: false, status: 400, error: "Request body must be valid JSON" };
+  }
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return { ok: false, status: 413, error: "Request body too large" };
+        }
+        chunks.push(value);
+      }
+    }
+  } catch {
+    return { ok: false, status: 400, error: "Could not read request body" };
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    const text = new TextDecoder().decode(combined);
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false, status: 400, error: "Request body must be valid JSON" };
+  }
+}
+
+function parseCardId(raw: string | undefined): number | null {
+  if (!raw || !/^\d+$/.test(raw.trim())) return null;
+  const value = Number(raw.trim());
+  if (!Number.isSafeInteger(value) || value <= 0) return null;
+  return value;
+}
+
+/**
+ * Wraps a swappable `Router` behind a stable object reference so `createPelenServer`
+ * and `createChatEngine` keep persistent session locks and cooldowns when LM Studio
+ * runtime settings change.
+ */
+function createDelegatingRouter(getCurrent: () => Router): Router {
+  const initial = getCurrent();
+  return {
+    complete: (req) => getCurrent().complete(req),
+    stream: (req) => getCurrent().stream(req),
+    completeObject: (req) => getCurrent().completeObject(req),
+    status: (opts) => getCurrent().status(opts),
+    listModels: (opts) => getCurrent().listModels(opts),
+    ...(initial.ladderSettings
+      ? {
+          ladderSettings: {
+            validateLadder: (ladder) => {
+              const settings = getCurrent().ladderSettings;
+              if (!settings) {
+                throw new Error("Router does not support ladder settings");
+              }
+              return settings.validateLadder(ladder);
+            },
+            listProviderModels: (provider, opts) => {
+              const settings = getCurrent().ladderSettings;
+              if (!settings) {
+                throw new Error("Router does not support ladder settings");
+              }
+              return settings.listProviderModels(provider, opts);
+            },
+          },
+        }
+      : {}),
+    ...(initial.modelSettings
+      ? {
+          modelSettings: {
+            allows: (route) => getCurrent().modelSettings?.allows(route) ?? false,
+            listProviderModels: (provider, opts) => {
+              const settings = getCurrent().modelSettings;
+              if (!settings) {
+                throw new Error("Router does not support model settings");
+              }
+              return settings.listProviderModels(provider, opts);
+            },
+          },
+        }
+      : {}),
+  };
+}
+
+/** Builds the HTTP app: Voka REST routes, card-aware tutor, AI runtime config, and Pelen routes under /api. */
 export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
   const db = options.db ?? openDb(env.VOKA_DB_PATH);
   if (!options.db && options.autoSeed !== false) {
     seedFromFileIfEmpty(db, options.seedPath, env);
   }
 
-  const { router, mode } = createRouter(env);
+  const getNow = options.now ?? (() => new Date());
+  const allowRemoteLmStudio = isRemoteLmStudioAllowed(env);
+  const openCodeAuthPath = resolveOpenCodeAuthFilePath(env);
+
+  // Persistent SQLite stores for AI routing preferences + shared cooldowns across runtime updates.
+  const cooldowns = memoryCooldownStore();
+  const ladderStore = createSqliteAiLadderStore(db, { now: getNow });
+  const disabledModelStore = createSqliteDisabledModelStore(db, { now: getNow });
+  const overrideStore = createSqliteModelOverrideStore(db, { now: getNow });
+
+  const buildActiveSnapshot = (): ActiveRouterSnapshot => {
+    const lmstudio = resolveEffectiveLmStudioConfig(db, env);
+    if (options.router) {
+      const summary = createRouter(env, { lmstudio, cooldowns });
+      return {
+        router: options.router,
+        mode: options.mode ?? "live",
+        providers: summary.providers,
+        lmstudio,
+        // Custom injected routers own their own provider IDs; do not filter overrides against default IDs.
+        registeredProviderIds: new Set<string>(),
+        openCodeAuthConfigured: summary.openCodeAuthConfigured,
+      };
+    }
+
+    const created = createRouter(env, { lmstudio, cooldowns });
+    return {
+      router: created.router,
+      mode: created.mode,
+      providers: created.providers,
+      lmstudio: created.lmstudio,
+      registeredProviderIds: new Set(created.registeredProviderIds),
+      openCodeAuthConfigured: created.openCodeAuthConfigured,
+    };
+  };
+
+  let active = buildActiveSnapshot();
+
+  const refreshIfOpenCodeAuthChanged = () => {
+    if (options.router || env.OPENCODE_API_KEY?.trim() || !openCodeAuthPath) {
+      return;
+    }
+    const nowHasAuth = hasOpenCodeAuthFileKey(openCodeAuthPath);
+    if (nowHasAuth !== active.openCodeAuthConfigured) {
+      active = buildActiveSnapshot();
+    }
+  };
+
+  /**
+   * Reads the persisted Model Override, ignoring any stale override whose provider
+   * is no longer registered (e.g., after disabling LM Studio or leaving Offline Mode).
+   */
+  const getValidOverride = () => {
+    const saved = overrideStore.getOverride();
+    if (!saved) return null;
+    if (
+      active.registeredProviderIds.size > 0 &&
+      !active.registeredProviderIds.has(saved.provider)
+    ) {
+      return null;
+    }
+    return saved;
+  };
+
+  // Single stable Router proxy + single ChatEngine instances so session locks are never bypassed.
+  const delegatingRouter = createDelegatingRouter(() => {
+    refreshIfOpenCodeAuthChanged();
+    return active.router;
+  });
+
   const pelen = createPelenServer({
-    router,
+    router: delegatingRouter,
     // Open by default: every caller is allowed. Before exposing publicly, add authorize.
     // Logs the error class only, never the message (it may echo provider responses).
-    onError: (err, info) => console.error(`[pelen:${info.feature}]`, err instanceof Error ? err.name : "unknown"),
-    health: { details: () => ({ mode }) },
+    onError: (err, info) =>
+      console.error(`[pelen:${info.feature}]`, err instanceof Error ? err.name : "unknown"),
+    health: {
+      details: () => {
+        refreshIfOpenCodeAuthChanged();
+        return { mode: active.mode };
+      },
+    },
     chat: chatFeature({
       system: "You are a concise, helpful assistant.",
       attachments: {
@@ -34,11 +325,151 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
         store: memoryAttachmentStore(),
       },
     }),
-    settings: aiSettingsFeature({ ladder: true }),
+    settings: aiSettingsFeature({
+      ladder: { store: ladderStore },
+      models: { store: disabledModelStore },
+      getOverride: () => getValidOverride(),
+      setOverride: (_ctx, override) => overrideStore.setOverride(override),
+      now: getNow,
+    }),
+  });
+
+  const tutorRoutingService = createAiSettingsService({
+    router: delegatingRouter,
+    ...(delegatingRouter.ladderSettings ? { ladderStore } : {}),
+    ...(delegatingRouter.modelSettings ? { disabledModelStore } : {}),
+    getOverride: () => getValidOverride(),
+    setOverride: (_ctx, override) => overrideStore.setOverride(override),
+    now: getNow,
+  });
+
+  const tutorEngine = createChatEngine<TutorContext>({
+    router: delegatingRouter,
+    store: memorySessionStore<TutorContext>({
+      principal: (ctx) => ctx.principal,
+    }),
+    system: (ctx) => buildCardTutorSystemPrompt(ctx.card),
+    resolveRouting: async () => {
+      refreshIfOpenCodeAuthChanged();
+      if (tutorRoutingService.ladder) {
+        return tutorRoutingService.ladder.resolveRouting(undefined);
+      }
+      const override = getValidOverride();
+      return override ? { override } : {};
+    },
+    usageAttribution: (ctx, { sessionId }) => ({
+      scope: "chat",
+      sessionId,
+      tags: { surface: "card-tutor", cardId: String(ctx.card.id) },
+    }),
+    onError: (err) =>
+      console.error("[voka:tutor]", err instanceof Error ? err.name : "unknown"),
   });
 
   const app = new Hono();
-  app.route("/api", createVocaRoutes(db, { now: options.now }));
+
+  // AI provider runtime configuration & status (zero secrets; persists LM Studio config in SQLite).
+  app.get("/api/ai/runtime", (c) => {
+    refreshIfOpenCodeAuthChanged();
+    c.header("cache-control", "no-store");
+    return c.json({
+      mode: active.mode,
+      lmstudio: active.lmstudio,
+      providers: active.providers,
+    });
+  });
+
+  app.put("/api/ai/runtime", async (c) => {
+    const originErr = checkSameOrigin(c);
+    if (originErr) return originErr;
+    const ctErr = checkJsonContentType(c);
+    if (ctErr) return ctErr;
+
+    const parsed = await readBoundedJson(c.req.raw, RUNTIME_MAX_BODY_BYTES);
+    if (!parsed.ok) {
+      return c.json({ error: parsed.error }, parsed.status);
+    }
+
+    const body = parsed.value;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return c.json({ error: "Request body must be a JSON object" }, 400);
+    }
+
+    const record = body as Record<string, unknown>;
+    const lmstudioPayload = record.lmstudio !== undefined ? record.lmstudio : record;
+
+    try {
+      const validated = validateLmStudioConfigInput(lmstudioPayload, {
+        allowRemote: allowRemoteLmStudio,
+      });
+      writeSavedLmStudioConfig(db, validated, getNow(), {
+        allowRemote: allowRemoteLmStudio,
+      });
+      active = buildActiveSnapshot();
+
+      // Clear a persisted override if its provider was just removed (e.g. disabling LM Studio).
+      const currentOverride = overrideStore.getOverride();
+      if (
+        currentOverride &&
+        active.registeredProviderIds.size > 0 &&
+        !active.registeredProviderIds.has(currentOverride.provider)
+      ) {
+        overrideStore.setOverride(null);
+      }
+
+      c.header("cache-control", "no-store");
+      return c.json({
+        mode: active.mode,
+        lmstudio: active.lmstudio,
+        providers: active.providers,
+      });
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return c.json({ error: err.message }, 400);
+      }
+      console.error("[voka:ai-runtime]", err instanceof Error ? err.name : "unknown");
+      return c.json({ error: "Failed to save AI runtime settings" }, 500);
+    }
+  });
+
+  // Card-aware AI Tutor SSE chat endpoint.
+  app.post("/api/tutor/chat", async (c) => {
+    const originErr = checkSameOrigin(c);
+    if (originErr) return originErr;
+    const ctErr = checkJsonContentType(c);
+    if (ctErr) return ctErr;
+
+    const protocol = c.req.header(CHAT_PROTOCOL_HEADER);
+    if (protocol !== String(CHAT_PROTOCOL_VERSION)) {
+      return c.json(
+        { error: `Missing or unsupported ${CHAT_PROTOCOL_HEADER} header` },
+        400,
+      );
+    }
+
+    const rawCardId = c.req.query("cardId") ?? c.req.header("x-voka-card-id");
+    const cardId = parseCardId(rawCardId);
+    if (cardId === null) {
+      return c.json({ error: "cardId query parameter must be a positive integer" }, 400);
+    }
+
+    const card = getCardWithDomainById(db, cardId);
+    if (!card) {
+      return c.json({ error: "Card not found" }, 404);
+    }
+
+    const handler = createChatHandler<TutorContext>({
+      engine: tutorEngine,
+      authorize: () => ({ principal: `card:${card.id}`, card }),
+      heartbeatMs: 15_000,
+      onError: (err) =>
+        console.error("[voka:tutor]", err instanceof Error ? err.name : "unknown"),
+    });
+
+    return handler(c.req.raw);
+  });
+
+  app.route("/api", createVocaRoutes(db, { now: getNow }));
   app.all("/api/*", (c) => pelen(c.req.raw));
   return app;
 }

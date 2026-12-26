@@ -286,3 +286,48 @@ export async function deleteCard(id: number): Promise<{ deleted: true; id: numbe
 export async function fetchStats(signal?: AbortSignal): Promise<StatsResponse> {
   return requestJson<StatsResponse>("/api/stats", { signal });
 }
+
+export type ProviderConfigSource = "env" | "auth_file" | "saved" | "none";
+
+export interface AiProviderRuntimeSummary {
+  id: "anthropic" | "opencode-go" | "openai" | "lmstudio";
+  label: string;
+  configured: boolean;
+  source: ProviderConfigSource;
+  defaultModel: string;
+  envVar: string;
+  baseUrl?: string;
+}
+
+export interface LmStudioRuntimeDTO {
+  enabled: boolean;
+  baseUrl: string;
+  defaultModel: string;
+  source: "saved" | "env" | "default";
+}
+
+export interface AiRuntimeResponse {
+  mode: "live" | "offline";
+  lmstudio: LmStudioRuntimeDTO;
+  providers: AiProviderRuntimeSummary[];
+}
+
+export interface UpdateLmStudioInput {
+  enabled: boolean;
+  baseUrl: string;
+  defaultModel: string;
+}
+
+export async function fetchAiRuntime(signal?: AbortSignal): Promise<AiRuntimeResponse> {
+  return requestJson<AiRuntimeResponse>("/api/ai/runtime", { signal });
+}
+
+export async function updateLmStudioRuntime(
+  input: UpdateLmStudioInput,
+): Promise<AiRuntimeResponse> {
+  return requestJson<AiRuntimeResponse>("/api/ai/runtime", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ lmstudio: input }),
+  });
+}

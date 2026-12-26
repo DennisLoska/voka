@@ -126,6 +126,59 @@ const saveLadder = await app.fetch(
 );
 assert.equal(saveLadder.status, 200);
 
+// AI runtime metadata exposes all 4 providers with zero secrets
+const runtimeRes = await app.fetch(new Request(`${base}/api/ai/runtime`));
+assert.equal(runtimeRes.status, 200);
+const runtime = (await runtimeRes.json()) as {
+  mode: string;
+  providers: Array<{ id: string }>;
+};
+assert.equal(runtime.mode, "offline");
+assert.deepEqual(
+  runtime.providers.map((p) => p.id),
+  ["anthropic", "opencode-go", "openai", "lmstudio"],
+);
+
+// Card-aware tutor chat in Offline Mode
+const seedRes = await app.fetch(
+  new Request(`${base}/api/curate/upsert`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      source: "smoke",
+      domains: [{ slug: "systems", name: "Systems" }],
+      cards: [
+        {
+          domain_slug: "systems",
+          term: "Backpressure",
+          short_definition: "Flow-control signal telling producers to slow down.",
+        },
+      ],
+    }),
+  }),
+);
+assert.equal(seedRes.status, 200);
+const cardsRes = await app.fetch(new Request(`${base}/api/cards`));
+const cardsData = (await cardsRes.json()) as { cards: Array<{ id: number; term: string }> };
+const smokeCardId = cardsData.cards[0]?.id;
+assert.ok(smokeCardId, "smoke card should exist");
+
+const tutorRes = await app.fetch(
+  new Request(`${base}/api/tutor/chat?cardId=${smokeCardId}`, {
+    method: "POST",
+    headers: chatHeaders,
+    body: JSON.stringify({ message: { content: "Explain with an analogy" } }),
+  }),
+);
+assert.equal(tutorRes.status, 200);
+const tutorEvents = (await tutorRes.text())
+  .split("\n")
+  .filter((line) => line.startsWith("data: "))
+  .map((line) => JSON.parse(line.slice("data: ".length)) as { type: string; text?: string });
+assert.equal(tutorEvents.at(-1)?.type, "done");
+const tutorReply = tutorEvents.map((e) => (e.type === "delta" ? (e.text ?? "") : "")).join("");
+assert.match(tutorReply, /Backpressure/);
+
 // Origin guard + protocol header checks
 const crossOrigin = await app.fetch(
   new Request(`${base}/api/chat`, { method: "POST", headers: { ...chatHeaders, origin: "https://evil.example" }, body: chatBody }),

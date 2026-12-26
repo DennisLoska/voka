@@ -25,6 +25,7 @@ import {
   Skeleton,
   toast,
 } from "@pelen/kit/ui";
+import { CardTutorDrawer } from "../components/CardTutorDrawer.tsx";
 import { DiagramView } from "../components/DiagramView.tsx";
 import {
   fetchCards,
@@ -136,6 +137,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
 
   const [cramMode, setCramMode] = createSignal(false);
   const [cramLoading, setCramLoading] = createSignal(false);
+  const [tutorOpen, setTutorOpen] = createSignal(false);
 
   let stageEl: HTMLDivElement | undefined;
   let loadAbort: AbortController | null = null;
@@ -226,7 +228,14 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
 
   createEffect(() => {
     const domain = props.selectedDomain;
+    setTutorOpen(false);
     void loadQueue(domain, true);
+  });
+
+  createEffect(() => {
+    if (!activeCard()) {
+      setTutorOpen(false);
+    }
   });
 
   onCleanup(() => {
@@ -417,7 +426,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isOverlayOrTypingTarget(event.target)) return;
+      if (tutorOpen() || isOverlayOrTypingTarget(event.target)) return;
       if (loading() || error() || !activeCard()) return;
 
       if (event.code === "Space") {
@@ -533,9 +542,9 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
             </For>
           </div>
 
-          {/* Progress bar + flip direction toggle */}
-          <div class="flex items-center justify-between gap-3">
-            <div class="flex min-w-0 flex-1 items-center gap-2.5">
+          {/* Progress bar + flip direction toggle + Ask AI trigger */}
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex min-w-0 flex-1 items-center gap-2">
               <div class="min-w-0 flex-1">
                 <ProgressBar
                   value={progressValue()}
@@ -555,17 +564,34 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
               </Show>
             </div>
 
-            <button
-              type="button"
-              onClick={toggleFlipDirection}
-              title="Toggle card prompt direction"
-              class="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
-            >
-              <IconFlip size={13} />
-              <span class="whitespace-nowrap">
-                {flipDirection() === "term-first" ? "Term -> Def" : "Trigger -> Term"}
-              </span>
-            </button>
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={toggleFlipDirection}
+                title="Toggle card prompt direction"
+                class="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
+              >
+                <IconFlip size={13} />
+                <span class="hidden whitespace-nowrap sm:inline">
+                  {flipDirection() === "term-first" ? "Term -> Def" : "Trigger -> Term"}
+                </span>
+                <span class="whitespace-nowrap sm:hidden">
+                  {flipDirection() === "term-first" ? "Term" : "Trigger"}
+                </span>
+              </button>
+
+              <Show when={!loading() && !error() && activeCard()}>
+                <button
+                  type="button"
+                  data-testid="ask-ai-trigger"
+                  onClick={() => setTutorOpen(true)}
+                  class="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/20 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
+                >
+                  <IconSparkles size={13} />
+                  <span class="whitespace-nowrap">Ask AI</span>
+                </button>
+              </Show>
+            </div>
           </div>
         </div>
       </div>
@@ -629,6 +655,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                       <div
                         role="button"
                         tabIndex={0}
+                        data-testid="review-flashcard"
                         aria-pressed={flipped()}
                         aria-label={
                           flipped()
@@ -970,6 +997,12 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
           </div>
         )}
       </Show>
+      {/* Card-Aware AI Tutor Drawer */}
+      <CardTutorDrawer
+        open={tutorOpen()}
+        onOpenChange={setTutorOpen}
+        card={activeCard()}
+      />
     </div>
   );
 }
