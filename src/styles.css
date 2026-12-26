@@ -2,3 +2,160 @@
 @import "@pelen/kit/themes/tailwind.css";
 @import "@pelen/kit/ui/tailwind.css";
 @source "./";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pb-safe {
+  padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
+}
+
+/* 3D Flashcard Flip Stage */
+.voca-scene {
+  perspective: 1200px;
+}
+
+.voca-card-inner {
+  display: grid;
+  position: relative;
+  width: 100%;
+  transform-style: preserve-3d;
+  transition: transform 360ms cubic-bezier(0.22, 1.15, 0.36, 1);
+  will-change: transform;
+}
+
+.voca-card-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.voca-card-face {
+  grid-area: 1 / 1;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  min-width: 0;
+}
+
+.voca-card-face-front {
+  transform: rotateY(0deg);
+}
+
+.voca-card-face-back {
+  transform: rotateY(180deg);
+}
+
+.voca-card-inner.is-flipped .voca-card-face-front {
+  pointer-events: none;
+}
+
+.voca-card-inner:not(.is-flipped) .voca-card-face-back {
+  pointer-events: none;
+}
+
+/* Tactile card advance animations */
+@keyframes voca-card-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes voca-card-exit-good {
+  0% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(28px) scale(0.96);
+  }
+}
+
+@keyframes voca-card-exit-again {
+  0% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-24px) scale(0.96);
+  }
+}
+
+.voca-card-enter {
+  animation: voca-card-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.voca-card-exit-good {
+  animation: voca-card-exit-good 160ms ease-in forwards;
+}
+
+.voca-card-exit-again {
+  animation: voca-card-exit-again 160ms ease-in forwards;
+}
+
+/* Inline SVG diagram scaling */
+.voca-diagram-svg svg {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voca-card-inner {
+    transition: none;
+    transform-style: flat;
+  }
+
+  .voca-card-inner.is-flipped {
+    transform: none;
+  }
+
+  .voca-card-face {
+    transition: opacity 150ms ease;
+    backface-visibility: visible;
+    -webkit-backface-visibility: visible;
+  }
+
+  .voca-card-face-front {
+    transform: none;
+    opacity: 1;
+  }
+
+  .voca-card-face-back {
+    transform: none;
+    opacity: 0;
+  }
+
+  .voca-card-inner.is-flipped .voca-card-face-front {
+    opacity: 0;
+  }
+
+  .voca-card-inner.is-flipped .voca-card-face-back {
+    opacity: 1;
+  }
+
+  .voca-card-enter,
+  .voca-card-exit-good,
+  .voca-card-exit-again {
+    animation: none;
+  }
+}

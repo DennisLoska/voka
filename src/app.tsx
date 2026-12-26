@@ -1,63 +1,84 @@
-import { createEffect, createSignal, Match, Switch, type JSX } from "solid-js";
 import {
-  AppShell,
+  createEffect,
+  createSignal,
+  For,
+  onMount,
+  Show,
+  type Component,
+  type JSX,
+} from "solid-js";
+import {
+  Badge,
   Button,
-  ChatLauncher,
-  ChatPanel,
-  ChatSidebar,
-  createPelenChat,
+  cn,
   EmptyState,
-  IconMessage,
   IconMonitor,
   IconSliders,
-  IconSparkles,
   PelenApiProvider,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   ThemeSwitcher,
-  toast,
   Toaster,
-  type NavSection,
+  type IconProps,
 } from "@pelen/kit/ui";
-import { AppLink, currentPath, navigate, useHistorySync } from "./lib/router.ts";
-import { CHAT_SUGGESTIONS, ChatView } from "./views/ChatView.tsx";
-import { HomeView } from "./views/HomeView.tsx";
+import { VocaLogo } from "./components/VocaBrand.tsx";
+import { fetchStats } from "./lib/api.ts";
+import { IconBarChart, IconBookOpen, IconLayers } from "./lib/domain-style.tsx";
+import { currentPath, navigate, useHistorySync } from "./lib/router.ts";
+import { GlossaryView } from "./views/GlossaryView.tsx";
+import { ReviewView } from "./views/ReviewView.tsx";
 import { SettingsView } from "./views/SettingsView.tsx";
+import { StatsView } from "./views/StatsView.tsx";
+
+interface NavDestination {
+  path: string;
+  label: string;
+  icon: Component<IconProps>;
+}
+
+const NAV_ITEMS: readonly NavDestination[] = [
+  { path: "/", label: "Review", icon: IconLayers },
+  { path: "/glossary", label: "Glossary", icon: IconBookOpen },
+  { path: "/stats", label: "Stats", icon: IconBarChart },
+  { path: "/settings", label: "Settings", icon: IconSliders },
+];
+
+const KNOWN_PATHS = new Set(NAV_ITEMS.map((item) => item.path));
 
 function titleForPath(path: string): string {
   switch (path) {
     case "/":
-      return "Hello World · voca";
-    case "/chat":
-      return "Chat · voca";
+      return "Review - Voca";
+    case "/glossary":
+      return "Glossary - Voca";
+    case "/stats":
+      return "Stats - Voca";
     case "/settings":
-      return "Settings · voca";
+      return "Settings - Voca";
     default:
-      return "Not Found · voca";
+      return "Not Found - Voca";
   }
 }
 
 function AppContent(): JSX.Element {
   useHistorySync();
 
-  const [chatOpen, setChatOpen] = createSignal(false);
+  const [dueNow, setDueNow] = createSignal<number>(0);
+  const [reviewDomain, setReviewDomain] = createSignal<string>("");
 
-  // Streams from POST /api/chat and uploads attachments to /api/chat/attachments.
-  const chat = createPelenChat({
-    uploads: true,
-    onError: (err) => {
-      toast({
-        title: "Chat error",
-        description: err.message,
-        variant: "destructive",
-      });
-    },
-  });
-
-  const hideChatDrawer = () => currentPath() === "/chat";
-
-  createEffect(() => {
-    if (hideChatDrawer() && chatOpen()) {
-      setChatOpen(false);
+  const refreshDueCount = async () => {
+    try {
+      const stats = await fetchStats();
+      setDueNow(stats.dueNow);
+    } catch {
+      // Non-blocking header badge fetch.
     }
+  };
+
+  onMount(() => {
+    void refreshDueCount();
   });
 
   createEffect(() => {
@@ -66,94 +87,180 @@ function AppContent(): JSX.Element {
     }
   });
 
-  const nav: NavSection[] = [
-    {
-      title: "App",
-      items: [
-        { href: "/", label: "Hello World", icon: IconSparkles, match: "exact" },
-        { href: "/chat", label: "Chat", icon: IconMessage },
-        { href: "/settings", label: "Settings", icon: IconSliders },
-      ],
-    },
-  ];
+  const isKnownRoute = () => KNOWN_PATHS.has(currentPath());
+  const activeTabValue = () => (isKnownRoute() ? currentPath() : "");
+
+  const handleStudyDomain = (domainSlug: string) => {
+    setReviewDomain(domainSlug);
+    navigate("/");
+  };
 
   return (
-    <>
-      <AppShell
-        brand={
-          <span class="inline-flex items-center gap-2 font-semibold tracking-tight">
-            <span class="grid size-6 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground">
-              <IconSparkles size={14} />
-            </span>
-            <span>voca</span>
-          </span>
-        }
-        currentPath={currentPath()}
-        link={AppLink}
-        nav={nav}
-        footer={<ThemeSwitcher align="start" />}
-      >
-        <Switch
+    <Tabs
+      value={activeTabValue()}
+      onChange={(nextPath) => {
+        if (nextPath) navigate(nextPath);
+      }}
+      class="flex h-dvh w-full flex-col gap-0 overflow-hidden bg-background text-foreground"
+    >
+      {/* Sticky Top Header (Desktop + Compact Mobile) */}
+      <header class="shrink-0 border-b border-border bg-card/90 backdrop-blur-md">
+        <div class="mx-auto flex h-14 w-full max-w-5xl items-center justify-between gap-3 px-3 sm:px-6">
+          <button
+            type="button"
+            onClick={() => navigate("/")}
+            class="inline-flex min-h-[44px] items-center gap-2.5 rounded-lg pr-2 text-left transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            <VocaLogo size={28} />
+            <span class="text-base font-semibold tracking-tight text-foreground">Voca</span>
+            <Show when={dueNow() > 0}>
+              <Badge
+                variant="secondary"
+                class="px-1.5 py-0 text-[11px] font-medium tabular-nums md:hidden"
+                aria-label={`${dueNow()} cards due`}
+              >
+                {dueNow()} due
+              </Badge>
+            </Show>
+          </button>
+
+          {/* Desktop Navigation Tabs */}
+          <div class="hidden md:flex md:items-center">
+            <TabsList aria-label="Primary navigation">
+              <For each={NAV_ITEMS}>
+                {(item) => {
+                  const Icon = item.icon;
+                  return (
+                    <TabsTrigger
+                      value={item.path}
+                      touchTarget="compact"
+                      class="gap-1.5 px-3"
+                    >
+                      <Icon size={15} />
+                      <span>{item.label}</span>
+                      <Show when={item.path === "/" && dueNow() > 0}>
+                        <Badge
+                          variant="default"
+                          class="ml-0.5 h-5 min-w-5 justify-center px-1.5 py-0 text-[11px] tabular-nums"
+                        >
+                          {dueNow()}
+                        </Badge>
+                      </Show>
+                    </TabsTrigger>
+                  );
+                }}
+              </For>
+            </TabsList>
+          </div>
+
+          {/* Right controls: ThemeSwitcher */}
+          <div class="flex items-center gap-1.5">
+            <ThemeSwitcher align="end" />
+          </div>
+        </div>
+      </header>
+
+      {/* Active View Container (views manage their own internal scroll region) */}
+      <main class="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <Show
+          when={isKnownRoute()}
           fallback={
-            <div class="mx-auto flex min-h-[60vh] w-full max-w-2xl items-center justify-center px-4 py-12">
-              <EmptyState
-                icon={<IconMonitor size={24} />}
-                title="Page not found"
-                description="The requested route does not exist."
-                action={<Button onClick={() => navigate("/")}>Go to Hello World</Button>}
-              />
+            <div class="min-h-0 flex-1 overflow-y-auto px-4 py-12">
+              <div class="mx-auto flex max-w-md items-center justify-center">
+                <EmptyState
+                  icon={<IconMonitor size={24} />}
+                  title="Page not found"
+                  description="The requested route does not exist."
+                  action={<Button onClick={() => navigate("/")}>Back to Review</Button>}
+                />
+              </div>
             </div>
           }
         >
-          <Match when={currentPath() === "/"}>
-            <HomeView onOpenChat={() => setChatOpen(true)} />
-          </Match>
-          <Match when={currentPath() === "/chat"}>
-            <ChatView chat={chat} />
-          </Match>
-          <Match when={currentPath() === "/settings"}>
+          <TabsContent
+            value="/"
+            class="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden focus-visible:outline-none"
+          >
+            <ReviewView
+              selectedDomain={reviewDomain()}
+              onSelectDomain={setReviewDomain}
+              onDueCountChange={(count) => setDueNow(count)}
+              onOpenGlossary={() => navigate("/glossary")}
+            />
+          </TabsContent>
+          <TabsContent
+            value="/glossary"
+            class="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden focus-visible:outline-none"
+          >
+            <GlossaryView onCardsChanged={() => void refreshDueCount()} />
+          </TabsContent>
+          <TabsContent
+            value="/stats"
+            class="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden focus-visible:outline-none"
+          >
+            <StatsView
+              onDueCountChange={(count) => setDueNow(count)}
+              onStudyDomain={handleStudyDomain}
+            />
+          </TabsContent>
+          <TabsContent
+            value="/settings"
+            class="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden focus-visible:outline-none"
+          >
             <SettingsView />
-          </Match>
-        </Switch>
-      </AppShell>
+          </TabsContent>
+        </Show>
+      </main>
 
-      <ChatLauncher
-        hidden={hideChatDrawer()}
-        open={chatOpen()}
-        onOpen={() => setChatOpen(true)}
-        label="Open chat"
-      />
-      <ChatSidebar
-        open={chatOpen() && !hideChatDrawer()}
-        onClose={() => setChatOpen(false)}
-        title="Assistant"
-        expandHref="/chat"
-        link={AppLink}
-        onNewChat={() => chat.reset()}
+      {/* Mobile Sticky Bottom Tab Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        class="pb-safe shrink-0 border-t border-border bg-card/95 backdrop-blur-md md:hidden"
       >
-        <ChatPanel
-          chat={chat}
-          variant="drawer"
-          showUsage
-          suggestions={CHAT_SUGGESTIONS}
-          emptyState={
-            <div class="grid max-w-xs justify-items-center gap-2">
-              <IconSparkles size={24} class="text-primary" />
-              <p class="text-sm font-semibold text-foreground">
-                Ask the assistant
-              </p>
-              <p class="text-xs text-muted-foreground">
-                Start a conversation, attach a file, or expand to full chat.
-              </p>
-            </div>
-          }
-          composer={{
-            placeholder: "Ask anything or attach a file...",
-          }}
-        />
-      </ChatSidebar>
-      <Toaster placement="bottom-right" />
-    </>
+        <div class="grid grid-cols-4 px-1 pt-1">
+          <For each={NAV_ITEMS}>
+            {(item) => {
+              const Icon = item.icon;
+              const isActive = () => currentPath() === item.path;
+              return (
+                <button
+                  type="button"
+                  onClick={() => navigate(item.path)}
+                  aria-current={isActive() ? "page" : undefined}
+                  class={cn(
+                    "relative flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-lg px-1 pt-2 pb-1.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+                    isActive()
+                      ? "text-primary"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span class="relative inline-flex items-center justify-center">
+                    <Icon size={19} strokeWidth={isActive() ? 2.1 : 1.75} />
+                    <Show when={item.path === "/" && dueNow() > 0}>
+                      <span
+                        class="absolute -top-1 -right-4 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-none text-primary-foreground tabular-nums"
+                        aria-hidden="true"
+                      >
+                        {dueNow() > 99 ? "99+" : dueNow()}
+                      </span>
+                    </Show>
+                  </span>
+                  <span class="truncate">{item.label}</span>
+                  <Show when={isActive()}>
+                    <span
+                      class="absolute top-0 left-1/2 h-0.5 w-8 -translate-x-1/2 rounded-full bg-primary"
+                      aria-hidden="true"
+                    />
+                  </Show>
+                </button>
+              );
+            }}
+          </For>
+        </div>
+      </nav>
+
+      <Toaster placement="top-right" />
+    </Tabs>
   );
 }
 
