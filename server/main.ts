@@ -16,17 +16,21 @@ if (!runtime.Bun) {
   throw new Error("Voca server requires the Bun runtime (run with `bun server/main.ts`).");
 }
 
-const hostname = process.env.HOST?.trim() || "0.0.0.0";
-const port = Number(process.env.PORT?.trim() || "3010");
+const hostname = process.env.VOCA_HOST?.trim() || process.env.HOST?.trim() || "0.0.0.0";
+const port = Number(process.env.VOCA_PORT?.trim() || process.env.PORT?.trim() || "3010");
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
-  throw new Error("PORT must be an integer from 0 to 65535");
+  throw new Error("PORT/VOCA_PORT must be an integer from 0 to 65535");
 }
 
 const db = openDb(process.env.VOCA_DB_PATH);
-const seedResult = seedFromFileIfEmpty(db);
+const seedResult = seedFromFileIfEmpty(db, process.env.VOCA_SEED_PATH);
 if (seedResult.seeded) {
   console.log(
     `voca: seeded ${seedResult.cardsAdded} cards across ${seedResult.domainsUpserted} domains`,
+  );
+} else if (seedResult.reason === "file_not_found") {
+  console.warn(
+    `voca: startup seed file not found (VOCA_SEED_PATH=${process.env.VOCA_SEED_PATH ?? "seed/initial-deck.json"}); starting with empty database`,
   );
 }
 

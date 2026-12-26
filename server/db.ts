@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import type { CardState, Rating } from "./fsrs.ts";
 
 export const DIAGRAM_TYPES = ["none", "ascii", "svg", "image"] as const;
@@ -135,7 +135,7 @@ export interface UpsertDeckResult {
 
 export interface SeedResult {
   seeded: boolean;
-  reason?: "already_populated" | "file_not_found";
+  reason?: "already_populated" | "disabled" | "file_not_found";
   domainsUpserted: number;
   cardsAdded: number;
   cardsUpdated: number;
@@ -647,10 +647,42 @@ export function upsertDeck(
 }
 
 /**
- * Idempotently seeds the database from `seedPath` (defaults to `seed/initial-deck.json`)
- * if and only if the `cards` table is currently empty and the seed file exists.
+ * Resolves the effective startup seed path from an explicit argument or `VOCA_SEED_PATH`.
+ * Returns `null` when seeding is explicitly disabled (`VOCA_SEED_PATH=none`).
  */
-export function seedFromFileIfEmpty(db: Database, seedPath?: string): SeedResult {
+export function resolveSeedPath(
+  seedPath?: string,
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const raw = seedPath?.trim() || env.VOCA_SEED_PATH?.trim() || DEFAULT_SEED_PATH;
+  if (raw.toLowerCase() === "none") {
+    return null;
+  }
+  return raw;
+}
+
+/**
+ * Idempotently seeds the database from `seedPath` (or `env.VOCA_SEED_PATH`,
+ * defaulting to `seed/initial-deck.json`) if and only if seeding is enabled,
+ * the `cards` table is currently empty, and the seed file exists.
+ * Setting `VOCA_SEED_PATH=none` skips startup seeding.
+ */
+export function seedFromFileIfEmpty(
+  db: Database,
+  seedPath?: string,
+  env: Record<string, string | undefined> = process.env,
+): SeedResult {
+  const effectiveSeedPath = resolveSeedPath(seedPath, env);
+  if (effectiveSeedPath === null) {
+    return {
+      seeded: false,
+      reason: "disabled",
+      domainsUpserted: 0,
+      cardsAdded: 0,
+      cardsUpdated: 0,
+    };
+  }
+
   const row = db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM cards").get();
   if ((row?.count ?? 0) > 0) {
     return {
@@ -662,7 +694,7 @@ export function seedFromFileIfEmpty(db: Database, seedPath?: string): SeedResult
     };
   }
 
-  const resolvedPath = resolve(seedPath ?? DEFAULT_SEED_PATH);
+  const resolvedPath = resolve(effectiveSeedPath);
   if (!existsSync(resolvedPath)) {
     return {
       seeded: false,
@@ -675,9 +707,17 @@ export function seedFromFileIfEmpty(db: Database, seedPath?: string): SeedResult
 
   const raw = readFileSync(resolvedPath, "utf8");
   const payload: unknown = JSON.parse(raw);
+  const record =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : null;
+  const source =
+    record && typeof record.source === "string" && record.source.trim()
+      ? record.source.trim()
+      : basename(resolvedPath);
   const result = upsertDeck(db, payload, {
     recordRun: true,
-    source: seedPath ?? DEFAULT_SEED_PATH,
+    source,
     summary: "Initial deck auto-seed",
   });
 
