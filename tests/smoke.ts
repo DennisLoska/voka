@@ -3,7 +3,7 @@ import { CHAT_PROTOCOL_HEADER, CHAT_PROTOCOL_VERSION } from "@pelen/kit/chat";
 import { createApp } from "../server/app.ts";
 
 // Framework-free, in-process smoke test: no network, no API keys (Offline Mode).
-const app = createApp({});
+const app = createApp({ VOCA_DB_PATH: ":memory:" }, { autoSeed: false });
 const base = "http://127.0.0.1:3000";
 const chatHeaders = { "content-type": "application/json", [CHAT_PROTOCOL_HEADER]: String(CHAT_PROTOCOL_VERSION) };
 const chatBody = JSON.stringify({ message: { content: "hello" } });

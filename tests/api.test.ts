@@ -1,0 +1,797 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createApp } from "../server/app.ts";
+import {
+  ValidationError,
+  openDb,
+  seedFromFileIfEmpty,
+  upsertDeck,
+  type DeckPayload,
+} from "../server/db.ts";
+
+const SAMPLE_DECK: DeckPayload = {
+  source: "test-seed",
+  summary: "Initial test deck",
+  domains: [
+    {
+      slug: "system-design",
+      name: "System Design",
+      description: "Distributed systems and storage internals",
+      color: "#2563eb",
+      icon: "server",
+    },
+    {
+      slug: "ui-ux",
+      name: "UI & Design Systems",
+      description: "Layout, typography, and interaction craft",
+      color: "#059669",
+      icon: "layout",
+    },
+  ],
+  cards: [
+    {
+      domain_slug: "system-design",
+      term: "Write-Ahead Log (WAL)",
+      term_slug: "write-ahead-log",
+      short_definition: "Append-only durability log flushed before in-place page writes.",
+      paraphrase_trigger: "When you reach for 'that crash-recovery append log databases write first'",
+      example: "SQLite WAL mode lets readers run concurrently with a single writer.",
+      diagram_type: "ascii",
+      diagram_content: "  [Client] -> [WAL File] -> [Checkpoint] -> [Main DB]",
+      source_signal: "DDIA Ch. 3",
+      tags: ["storage", "durability"],
+    },
+    {
+      domain_slug: "system-design",
+      term: "Linearizability",
+      short_definition: "Recency guarantee making a distributed system behave like one copy of data.",
+      paraphrase_trigger: "When you mean 'strongest single-register consistency'",
+      example: "Leader election locks require linearizable compare-and-set.",
+      diagram_type: "none",
+      tags: ["consensus", "consistency"],
+    },
+    {
+      domain_slug: "ui-ux",
+      term: "tabular-nums",
+      short_definition: "CSS font-variant-numeric value giving digits equal width so counters never jitter.",
+      paraphrase_trigger: "When you say 'monospace numbers so timers stop jumping sideways'",
+      example: "Apply font-variant-numeric: tabular-nums to review streak counters.",
+      diagram_type: "svg",
+      diagram_content: "<svg viewBox=\"0 0 100 20\"><text x=\"0\" y=\"15\">01:23</text></svg>",
+      tags: ["css", "typography", "100%_aligned"],
+    },
+  ],
+};
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "voca-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("SQLite persistence, seeding, and idempotent upsert", () => {
+  test("openDb creates nested parent dirs, enables WAL mode and foreign keys", () => {
+    const dir = makeTempDir();
+    const dbPath = join(dir, "nested", "dir", "voca.sqlite");
+    const db = openDb(dbPath);
+    try {
+      const journal = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode;").get();
+      const fk = db.query<{ foreign_keys: number }, []>("PRAGMA foreign_keys;").get();
+      const tables = db
+        .query<{ name: string }, []>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .all()
+        .map((r) => r.name);
+
+      expect(journal?.journal_mode.toLowerCase()).toBe("wal");
+      expect(fk?.foreign_keys).toBe(1);
+      expect(tables).toEqual(["cards", "curation_runs", "domains", "review_logs"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("seedFromFileIfEmpty loads once when empty and is idempotent afterwards", () => {
+    const dir = makeTempDir();
+    const seedPath = join(dir, "initial-deck.json");
+    writeFileSync(seedPath, JSON.stringify(SAMPLE_DECK), "utf8");
+
+    const db = openDb(":memory:");
+    try {
+      const missing = seedFromFileIfEmpty(db, join(dir, "does-not-exist.json"));
+      expect(missing.seeded).toBe(false);
+      expect(missing.reason).toBe("file_not_found");
+
+      const first = seedFromFileIfEmpty(db, seedPath);
+      expect(first.seeded).toBe(true);
+      expect(first.domainsUpserted).toBe(2);
+      expect(first.cardsAdded).toBe(3);
+      expect(first.cardsUpdated).toBe(0);
+
+      const second = seedFromFileIfEmpty(db, seedPath);
+      expect(second.seeded).toBe(false);
+      expect(second.reason).toBe("already_populated");
+
+      const runCount = db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM curation_runs").get();
+      expect(runCount?.count).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("upsertDeck preserves FSRS review progress and ASCII indentation on updates", () => {
+    const db = openDb(":memory:");
+    try {
+      const first = upsertDeck(db, SAMPLE_DECK);
+      expect(first).toEqual({ domainsUpserted: 2, cardsAdded: 3, cardsUpdated: 0 });
+
+      // Simulate review progress on WAL card
+      db.run(
+        `UPDATE cards
+         SET state = 'review', stability = 18.5, difficulty = 4.2, reps = 5, lapses = 1,
+             due_at = '2026-07-01T00:00:00.000Z', last_review_at = '2026-06-12T00:00:00.000Z'
+         WHERE term_slug = 'write-ahead-log'`,
+      );
+
+      // Re-run identical payload: zero updates
+      const noop = upsertDeck(db, SAMPLE_DECK);
+      expect(noop).toEqual({ domainsUpserted: 2, cardsAdded: 0, cardsUpdated: 0 });
+
+      // Update WAL definition and add a new card
+      const updatedDeck: DeckPayload = {
+        ...SAMPLE_DECK,
+        cards: [
+          {
+            ...SAMPLE_DECK.cards[0],
+            short_definition: "Updated WAL definition with clearer crash semantics.",
+          },
+          ...SAMPLE_DECK.cards.slice(1),
+          {
+            domain_slug: "system-design",
+            term: "Backpressure",
+            short_definition: "Flow-control signal telling upstream producers to slow down.",
+          },
+        ],
+      };
+
+      const second = upsertDeck(db, updatedDeck, { recordRun: true, source: "daily-curation" });
+      expect(second.domainsUpserted).toBe(2);
+      expect(second.cardsAdded).toBe(1);
+      expect(second.cardsUpdated).toBe(1);
+      expect(second.curationRunId).toBeDefined();
+
+      const wal = db
+        .query<
+          {
+            short_definition: string;
+            diagram_content: string;
+            state: string;
+            stability: number;
+            difficulty: number;
+            reps: number;
+            lapses: number;
+            due_at: string;
+          },
+          []
+        >(
+          "SELECT short_definition, diagram_content, state, stability, difficulty, reps, lapses, due_at FROM cards WHERE term_slug = 'write-ahead-log'",
+        )
+        .get();
+
+      expect(wal?.short_definition).toBe("Updated WAL definition with clearer crash semantics.");
+      expect(wal?.diagram_content.startsWith("  [Client]")).toBe(true);
+      expect(wal?.state).toBe("review");
+      expect(wal?.stability).toBe(18.5);
+      expect(wal?.difficulty).toBe(4.2);
+      expect(wal?.reps).toBe(5);
+      expect(wal?.lapses).toBe(1);
+      expect(wal?.due_at).toBe("2026-07-01T00:00:00.000Z");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("upsertDeck rejects invalid payload atomically", () => {
+    const db = openDb(":memory:");
+    try {
+      expect(() =>
+        upsertDeck(db, {
+          domains: [{ slug: "sys", name: "Sys" }],
+          cards: [
+            { domain_slug: "sys", term: "Valid", short_definition: "Valid def" },
+            { domain_slug: "unknown-domain", term: "Broken", short_definition: "Def" },
+          ],
+        }),
+      ).toThrow(ValidationError);
+
+      const count = db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM cards").get();
+      expect(count?.count).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("upsertDeck preserves omitted domain metadata and deduplicates duplicate payload entries", () => {
+    const db = openDb(":memory:");
+    try {
+      upsertDeck(db, SAMPLE_DECK);
+
+      // Re-upsert domain without description/color/icon and with duplicate card entries
+      const res = upsertDeck(db, {
+        domains: [{ slug: "system-design", name: "System Design & Distributed Systems" }],
+        cards: [
+          {
+            domain_slug: "system-design",
+            term: "Raft",
+            short_definition: "First draft definition",
+          },
+          {
+            domain_slug: "system-design",
+            term: "Raft",
+            short_definition: "Final consensus definition",
+          },
+          {
+            domain_slug: "system-design",
+            term: "Write-Ahead Log (WAL)",
+            term_slug: "write-ahead-log",
+            short_definition: "Updated once",
+          },
+          {
+            domain_slug: "system-design",
+            term: "Write-Ahead Log (WAL)",
+            term_slug: "write-ahead-log",
+            short_definition: "Updated twice",
+          },
+        ],
+      });
+
+      expect(res).toEqual({ domainsUpserted: 1, cardsAdded: 1, cardsUpdated: 1 });
+
+      const domain = db
+        .query<{ name: string; description: string; color: string; icon: string }, []>(
+          "SELECT name, description, color, icon FROM domains WHERE slug = 'system-design'",
+        )
+        .get();
+      expect(domain).toEqual({
+        name: "System Design & Distributed Systems",
+        description: "Distributed systems and storage internals",
+        color: "#2563eb",
+        icon: "server",
+      });
+
+      const raft = db
+        .query<{ short_definition: string }, []>(
+          "SELECT short_definition FROM cards WHERE term_slug = 'raft'",
+        )
+        .get();
+      expect(raft?.short_definition).toBe("Final consensus definition");
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("Voca REST API", () => {
+  const base = "http://127.0.0.1:3010";
+
+  function setupApp(initialNow = new Date("2026-06-15T10:00:00.000Z")) {
+    let currentNow = new Date(initialNow.getTime());
+    const db: Database = openDb(":memory:");
+    upsertDeck(db, SAMPLE_DECK, { recordRun: true, source: "seed", summary: "Seeded", now: currentNow });
+    const app = createApp({}, { db, now: () => currentNow });
+    return {
+      db,
+      app,
+      setNow(next: Date) {
+        currentNow = new Date(next.getTime());
+      },
+    };
+  }
+
+  test("GET /api/domains returns domain card, due, and mastered counts", async () => {
+    const { db, app } = setupApp();
+    try {
+      // Mark one system-design card as mastered review (future due)
+      db.run(
+        `UPDATE cards
+         SET state = 'review', stability = 30, due_at = '2026-07-15T10:00:00.000Z'
+         WHERE term_slug = 'linearizability'`,
+      );
+
+      const res = await app.fetch(new Request(`${base}/api/domains`));
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as {
+        domains: Array<{ slug: string; totalCards: number; dueCards: number; masteredCards: number }>;
+      };
+
+      expect(data.domains).toHaveLength(2);
+      const sys = data.domains.find((d) => d.slug === "system-design")!;
+      expect(sys.totalCards).toBe(2);
+      expect(sys.dueCards).toBe(1);
+      expect(sys.masteredCards).toBe(1);
+
+      const ui = data.domains.find((d) => d.slug === "ui-ux")!;
+      expect(ui.totalCards).toBe(1);
+      expect(ui.dueCards).toBe(1);
+      expect(ui.masteredCards).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("CRUD lifecycle for /api/cards including search, filtering, and cascade delete", async () => {
+    const { db, app } = setupApp();
+    try {
+      // Search with LIKE metacharacters (% and _)
+      const searchRes = await app.fetch(new Request(`${base}/api/cards?q=100%25_aligned`));
+      expect(searchRes.status).toBe(200);
+      const searchData = (await searchRes.json()) as { cards: Array<{ term: string }>; total: number };
+      expect(searchData.total).toBe(1);
+      expect(searchData.cards[0].term).toBe("tabular-nums");
+
+      // Filter by domain + pagination
+      const filteredRes = await app.fetch(
+        new Request(`${base}/api/cards?domain=system-design&state=new&limit=1&offset=1`),
+      );
+      expect(filteredRes.status).toBe(200);
+      const filtered = (await filteredRes.json()) as {
+        cards: Array<{ term: string }>;
+        total: number;
+        limit: number;
+        offset: number;
+      };
+      expect(filtered.total).toBe(2);
+      expect(filtered.cards).toHaveLength(1);
+      expect(filtered.limit).toBe(1);
+      expect(filtered.offset).toBe(1);
+
+      // Create card manually
+      const createRes = await app.fetch(
+        new Request(`${base}/api/cards`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            domainSlug: "system-design",
+            term: "Idempotency Key",
+            shortDefinition: "Client-generated token ensuring retried mutations apply at most once.",
+            tags: ["api", "reliability"],
+          }),
+        }),
+      );
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as {
+        card: { id: number; termSlug: string; intervalPreviews: Record<string, { label: string }> };
+      };
+      expect(created.card.termSlug).toBe("idempotency-key");
+      expect(created.card.intervalPreviews["1"].label).toBe("1m");
+
+      // Duplicate card returns 409
+      const dupRes = await app.fetch(
+        new Request(`${base}/api/cards`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            domainSlug: "system-design",
+            term: "Idempotency Key",
+            shortDefinition: "Duplicate",
+          }),
+        }),
+      );
+      expect(dupRes.status).toBe(409);
+
+      // GET /api/cards/:id
+      const detailRes = await app.fetch(new Request(`${base}/api/cards/${created.card.id}`));
+      expect(detailRes.status).toBe(200);
+      const detail = (await detailRes.json()) as {
+        card: { id: number; intervalPreviews: Record<string, { label: string }> };
+      };
+      expect(detail.card.id).toBe(created.card.id);
+      expect(detail.card.intervalPreviews["4"].label).toMatch(/\dd$/);
+
+      // Answer once, then PATCH content and confirm FSRS progress is preserved
+      const answerRes = await app.fetch(
+        new Request(`${base}/api/review/answer`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cardId: created.card.id, rating: 4 }),
+        }),
+      );
+      expect(answerRes.status).toBe(200);
+
+      const patchRes = await app.fetch(
+        new Request(`${base}/api/cards/${created.card.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            shortDefinition: "Edited definition",
+            example: "Stripe POST /v1/charges with Idempotency-Key header.",
+          }),
+        }),
+      );
+      expect(patchRes.status).toBe(200);
+      const patched = (await patchRes.json()) as {
+        card: { shortDefinition: string; state: string; reps: number };
+      };
+      expect(patched.card.shortDefinition).toBe("Edited definition");
+      expect(patched.card.state).toBe("review");
+      expect(patched.card.reps).toBe(1);
+
+      // PATCH preserves custom term_slug even when term is resent unchanged (edit form round-trip)
+      const walRow = db
+        .query<{ id: number; term: string; term_slug: string }, []>(
+          "SELECT id, term, term_slug FROM cards WHERE term_slug = 'write-ahead-log'",
+        )
+        .get()!;
+      const patchWal = await app.fetch(
+        new Request(`${base}/api/cards/${walRow.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            term: walRow.term,
+            example: "Edited example text",
+          }),
+        }),
+      );
+      expect(patchWal.status).toBe(200);
+      const patchedWal = (await patchWal.json()) as { card: { termSlug: string; example: string } };
+      expect(patchedWal.card.termSlug).toBe("write-ahead-log");
+      expect(patchedWal.card.example).toBe("Edited example text");
+
+      // PATCH slug collision returns 409 and unknown card returns 404
+      const conflictPatch = await app.fetch(
+        new Request(`${base}/api/cards/${walRow.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ termSlug: "linearizability" }),
+        }),
+      );
+      expect(conflictPatch.status).toBe(409);
+
+      const missingPatch = await app.fetch(
+        new Request(`${base}/api/cards/999999`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ example: "none" }),
+        }),
+      );
+      expect(missingPatch.status).toBe(404);
+
+      const missingDelete = await app.fetch(new Request(`${base}/api/cards/999999`, { method: "DELETE" }));
+      expect(missingDelete.status).toBe(404);
+
+      // DELETE card cascades to review_logs
+      const delRes = await app.fetch(new Request(`${base}/api/cards/${created.card.id}`, { method: "DELETE" }));
+      expect(delRes.status).toBe(200);
+
+      const logsAfterDelete = db
+        .query<{ count: number }, [number]>("SELECT COUNT(*) AS count FROM review_logs WHERE card_id = ?")
+        .get(created.card.id);
+      expect(logsAfterDelete?.count).toBe(0);
+
+      const notFoundRes = await app.fetch(new Request(`${base}/api/cards/${created.card.id}`));
+      expect(notFoundRes.status).toBe(404);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("GET /api/review/due prioritizes overdue review, then learning, then new cards", async () => {
+    const { db, app } = setupApp(new Date("2026-06-15T10:00:00.000Z"));
+    try {
+      // Card 1 (WAL): due learning card
+      db.run(
+        `UPDATE cards SET state = 'learning', due_at = '2026-06-15T09:50:00.000Z', stability = 1.2, difficulty = 5.5
+         WHERE term_slug = 'write-ahead-log'`,
+      );
+      // Card 2 (Linearizability): overdue review card
+      db.run(
+        `UPDATE cards SET state = 'review', due_at = '2026-06-13T10:00:00.000Z', stability = 5.0, difficulty = 5.0,
+         last_review_at = '2026-06-08T10:00:00.000Z'
+         WHERE term_slug = 'linearizability'`,
+      );
+      // Card 3 (tabular-nums): remains 'new'
+      // Add a 4th card that is NOT due yet
+      db.run(
+        `INSERT INTO cards (domain_id, term, term_slug, short_definition, state, due_at, stability, difficulty, created_at, updated_at)
+         SELECT id, 'Future Card', 'future-card', 'Not due yet', 'review', '2026-06-25T10:00:00.000Z', 10, 5, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z'
+         FROM domains WHERE slug = 'system-design'`,
+      );
+
+      const res = await app.fetch(new Request(`${base}/api/review/due?limit=20`));
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as {
+        cards: Array<{ termSlug: string; state: string; intervalPreviews: Record<string, { label: string }> }>;
+        totalDue: number;
+        counts: { overdue: number; learning: number; newCards: number };
+      };
+
+      expect(data.totalDue).toBe(3);
+      expect(data.counts).toEqual({ overdue: 1, learning: 1, newCards: 1 });
+      expect(data.cards.map((c) => c.termSlug)).toEqual([
+        "linearizability",
+        "write-ahead-log",
+        "tabular-nums",
+      ]);
+      for (const card of data.cards) {
+        expect(Object.keys(card.intervalPreviews)).toEqual(["1", "2", "3", "4"]);
+      }
+
+      // Domain filter (case-insensitive / slugified)
+      const uiDueRes = await app.fetch(new Request(`${base}/api/review/due?domain=UI-UX`));
+      expect(uiDueRes.status).toBe(200);
+      const uiDue = (await uiDueRes.json()) as { cards: Array<{ termSlug: string }>; totalDue: number };
+      expect(uiDue.totalDue).toBe(1);
+      expect(uiDue.cards.map((c) => c.termSlug)).toEqual(["tabular-nums"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("POST /api/review/answer and GET /api/stats track streak, 14-day history, and curation runs", async () => {
+    const day1 = new Date("2026-06-13T14:00:00.000Z");
+    const day2 = new Date("2026-06-14T14:00:00.000Z");
+    const day3 = new Date("2026-06-15T14:00:00.000Z");
+    const { db, app, setNow } = setupApp(day1);
+
+    try {
+      const listRes = await app.fetch(new Request(`${base}/api/cards`));
+      const listed = (await listRes.json()) as { cards: Array<{ id: number; termSlug: string }> };
+      const walId = listed.cards.find((c) => c.termSlug === "write-ahead-log")!.id;
+      const linId = listed.cards.find((c) => c.termSlug === "linearizability")!.id;
+
+      // Day 1 review
+      const ans1 = await app.fetch(
+        new Request(`${base}/api/review/answer`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cardId: walId, rating: 4 }),
+        }),
+      );
+      expect(ans1.status).toBe(200);
+      const ans1Data = (await ans1.json()) as {
+        card: { state: string; reps: number };
+        reviewLog: { rating: number; stateBefore: string; stateAfter: string };
+        dailyStats: { reviewedToday: number; currentStreakDays: number };
+      };
+      expect(ans1Data.card.state).toBe("review");
+      expect(ans1Data.card.reps).toBe(1);
+      expect(ans1Data.reviewLog.stateBefore).toBe("new");
+      expect(ans1Data.reviewLog.stateAfter).toBe("review");
+      expect(ans1Data.dailyStats.reviewedToday).toBe(1);
+      expect(ans1Data.dailyStats.currentStreakDays).toBe(1);
+
+      // Day 2 review
+      setNow(day2);
+      const ans2 = await app.fetch(
+        new Request(`${base}/api/review/answer`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cardId: linId, rating: 3 }),
+        }),
+      );
+      expect(ans2.status).toBe(200);
+
+      // Day 3 before reviewing today: streak should still be 2 (yesterday + day before)
+      setNow(day3);
+      const statsBeforeToday = await app.fetch(new Request(`${base}/api/stats`));
+      expect(statsBeforeToday.status).toBe(200);
+      const stats1 = (await statsBeforeToday.json()) as {
+        totalCards: number;
+        reviewedToday: number;
+        currentStreakDays: number;
+        history14Days: Array<{ date: string; reviews: number; good: number; easy: number }>;
+        recentCurationRuns: Array<{ source: string; cardsAdded: number }>;
+      };
+      expect(stats1.totalCards).toBe(3);
+      expect(stats1.reviewedToday).toBe(0);
+      expect(stats1.currentStreakDays).toBe(2);
+      expect(stats1.history14Days).toHaveLength(14);
+      expect(stats1.history14Days.find((d) => d.date === "2026-06-13")?.easy).toBe(1);
+      expect(stats1.history14Days.find((d) => d.date === "2026-06-14")?.good).toBe(1);
+      expect(stats1.recentCurationRuns).toHaveLength(1);
+      expect(stats1.recentCurationRuns[0].cardsAdded).toBe(3);
+
+      // Day 3 review extends streak to 3
+      const ans3 = await app.fetch(
+        new Request(`${base}/api/review/answer`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cardId: linId, rating: 3 }),
+        }),
+      );
+      expect(ans3.status).toBe(200);
+      const ans3Data = (await ans3.json()) as { dailyStats: { currentStreakDays: number; reviewedToday: number } };
+      expect(ans3Data.dailyStats.reviewedToday).toBe(1);
+      expect(ans3Data.dailyStats.currentStreakDays).toBe(3);
+
+      // Jump 3 days ahead with no reviews: streak resets to 0
+      setNow(new Date("2026-06-18T14:00:00.000Z"));
+      const statsBroken = (await (await app.fetch(new Request(`${base}/api/stats`))).json()) as {
+        currentStreakDays: number;
+      };
+      expect(statsBroken.currentStreakDays).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("POST /api/curate/upsert logs curation run and keeps Pelen /api/health working", async () => {
+    const { db, app } = setupApp();
+    try {
+      const curateRes = await app.fetch(
+        new Request(`${base}/api/curate/upsert`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            source: "daily-t3-curate",
+            summary: "Added Raft consensus card",
+            cards: [
+              {
+                domain_slug: "system-design",
+                term: "Raft Consensus",
+                short_definition: "Understandable leader-based consensus algorithm for replicated logs.",
+              },
+            ],
+          }),
+        }),
+      );
+      expect(curateRes.status).toBe(200);
+      const curateData = (await curateRes.json()) as {
+        domainsUpserted: number;
+        cardsAdded: number;
+        cardsUpdated: number;
+        curationRunId: number;
+      };
+      expect(curateData.cardsAdded).toBe(1);
+      expect(curateData.cardsUpdated).toBe(0);
+      expect(curateData.curationRunId).toBeGreaterThan(0);
+
+      const healthRes = await app.fetch(new Request(`${base}/api/health`));
+      expect(healthRes.status).toBe(200);
+      const health = (await healthRes.json()) as { status: string };
+      expect(health.status).toBe("ok");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("validation, CSRF, and not-found errors return proper status codes", async () => {
+    const { db, app } = setupApp();
+    try {
+      const badRating = await app.fetch(
+        new Request(`${base}/api/review/answer`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cardId: 1, rating: 9 }),
+        }),
+      );
+      expect(badRating.status).toBe(400);
+
+      const missingAnswer = await app.fetch(
+        new Request(`${base}/api/review/answer`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cardId: 999999, rating: 3 }),
+        }),
+      );
+      expect(missingAnswer.status).toBe(404);
+
+      const nullDomain = await app.fetch(
+        new Request(`${base}/api/cards/1`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ domainId: null }),
+        }),
+      );
+      expect(nullDomain.status).toBe(400);
+
+      const badId = await app.fetch(new Request(`${base}/api/cards/not-a-number`));
+      expect(badId.status).toBe(400);
+
+      const badState = await app.fetch(new Request(`${base}/api/cards?state=invalid`));
+      expect(badState.status).toBe(400);
+
+      const badJson = await app.fetch(
+        new Request(`${base}/api/cards`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{not-json",
+        }),
+      );
+      expect(badJson.status).toBe(400);
+
+      const wrongContentType = await app.fetch(
+        new Request(`${base}/api/cards`, {
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+          body: JSON.stringify({ domainSlug: "ui-ux", term: "X", shortDefinition: "Y" }),
+        }),
+      );
+      expect(wrongContentType.status).toBe(415);
+
+      const crossOrigin = await app.fetch(
+        new Request(`${base}/api/review/answer`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://evil.example",
+          },
+          body: JSON.stringify({ cardId: 1, rating: 3 }),
+        }),
+      );
+      expect(crossOrigin.status).toBe(403);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("scripts/upsert-cards.ts CLI", () => {
+  test("upserts JSON deck into VOCA_DB_PATH, logs curation run, and is idempotent", async () => {
+    const dir = makeTempDir();
+    const dbPath = join(dir, "cli-test.sqlite");
+    const deckPath = join(dir, "deck.json");
+    writeFileSync(deckPath, JSON.stringify(SAMPLE_DECK), "utf8");
+
+    const runCli = (args: string[]) => {
+      const res = spawnSync("bun", ["run", "scripts/upsert-cards.ts", ...args], {
+        env: { ...process.env, VOCA_DB_PATH: dbPath },
+        encoding: "utf8",
+      });
+      return {
+        stdout: (res.stdout ?? "").trim(),
+        stderr: (res.stderr ?? "").trim(),
+        exitCode: res.status ?? 1,
+      };
+    };
+
+    const first = runCli([deckPath]);
+    expect(first.exitCode).toBe(0);
+    expect(JSON.parse(first.stdout)).toEqual({
+      domainsUpserted: 2,
+      cardsAdded: 3,
+      cardsUpdated: 0,
+    });
+
+    // Second run with same file should add 0 and update 0
+    const second = runCli([deckPath]);
+    expect(second.exitCode).toBe(0);
+    expect(JSON.parse(second.stdout)).toEqual({
+      domainsUpserted: 2,
+      cardsAdded: 0,
+      cardsUpdated: 0,
+    });
+
+    // Verify curation_runs rows exist
+    const db = openDb(dbPath);
+    try {
+      const runs = db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM curation_runs").get();
+      expect(runs?.count).toBe(2);
+    } finally {
+      db.close();
+    }
+
+    // Missing file exits non-zero
+    const missing = runCli([join(dir, "nope.json")]);
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr).toMatch(/Deck file not found/);
+
+    // Missing argument exits non-zero
+    const noArgs = runCli([]);
+    expect(noArgs.exitCode).toBe(1);
+  });
+});
