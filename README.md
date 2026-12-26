@@ -89,6 +89,12 @@ Every card pairs a concise definition with a **"When you reach for this word"** 
 
 ![Voka desktop review view in dark mode](docs/assets/review-desktop-dark.png)
 
+### Card-Aware AI Tutor & Multi-Provider Routing
+
+Open the card-anchored **Ask AI** drawer from either the Review or Glossary views to stream explanations, analogies, and quick scenarios grounded in the active card's definition, paraphrase trigger, example, and diagram. Powered by SQLite-persisted multi-provider routing across **Anthropic**, **OpenCode Go**, **OpenAI**, **LM Studio**, and deterministic **Offline Mode** when no provider is configured.
+
+![Voka desktop Card-Aware AI Tutor drawer in dark mode](docs/assets/ai-tutor-desktop-dark.png)
+
 ### Glossary & Deck Browser
 
 Filter by domain, state (`New`, `Learning`, `Review`, `Relearning`), or full-text search across terms, triggers, definitions, and tags, with built-in light and dark themes powered by `@pelen/kit`.
@@ -185,6 +191,9 @@ flowchart LR
 | `POST /api/review/answer` | Submit FSRS rating (`1` Again, `2` Hard, `3` Good, `4` Easy) |
 | `GET /api/stats` | Due counts, reviewed today, daily streak, per-domain mastery, curation runs |
 | `POST /api/curate/upsert` | Idempotent batch upsert of domains and cards (preserves FSRS state) |
+| `POST /api/tutor/chat?cardId=<id>` | Stream card-anchored AI Tutor SSE replies bound to the specified card |
+| `GET /api/ai/runtime` / `PUT /api/ai/runtime` | Read multi-provider status and persist validated LM Studio endpoint config in SQLite |
+| `GET /api/ai/settings` / `PUT /api/ai/settings` (+ `/ladder`, `/models`) | Read and update SQLite-persisted fallback ladder, disabled models, and model override |
 
 ---
 
@@ -198,6 +207,9 @@ flowchart LR
 | `bun run typecheck` | Strict TypeScript check (`tsc --noEmit`) |
 | `bun run test` | Unit, FSRS-5, API, seed-deck, hygiene, and offline smoke tests |
 | `bun run verify:full` | Run all checks (`check:emdash`, `check:hygiene`, `lint`, `typecheck`, `test`, `build`) |
+| `bun run verify:visual` | Playwright screenshot verification on desktop (`1280x800`) and mobile (`390x844`) in light and dark themes |
+| `bun run verify:motion` | Playwright WebM recordings and keyframes for 3D card-flip, AI Tutor drawer, and `prefers-reduced-motion` |
+| `bun run verify:e2e` | Run both Playwright visual and motion verification suites (`verify:visual` + `verify:motion`) |
 
 To run Voka as a background Linux user service from your primary checkout:
 
