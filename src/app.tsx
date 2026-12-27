@@ -18,6 +18,7 @@ import {
   cn,
   createPelenChat,
   EmptyState,
+  IconButton,
   IconMessage,
   IconMonitor,
   IconSliders,
@@ -28,8 +29,9 @@ import {
 import { CardTutorDrawer, type TutorCardContext } from "./components/CardTutorDrawer.tsx";
 import { VokaLogo } from "./components/VokaBrand.tsx";
 import { fetchStats } from "./lib/api.ts";
-import { IconBarChart, IconBookOpen, IconLayers } from "./lib/domain-style.tsx";
+import { IconBarChart, IconBookOpen, IconFlip, IconLayers } from "./lib/domain-style.tsx";
 import { buildAppNavItems, resolveShellNavPath, titleForPath } from "./lib/navigation.ts";
+import { flipDirection, toggleFlipDirection } from "./lib/preferences.ts";
 import { AppLink, currentPath, navigate, useHistorySync } from "./lib/router.ts";
 import { ChatView } from "./views/ChatView.tsx";
 import { GlossaryView } from "./views/GlossaryView.tsx";
@@ -302,7 +304,38 @@ function AppContent(): JSX.Element {
           nav={navItems}
           currentPath={shellCurrentPath()}
           link={AppLink}
-          headerActions={<ThemeSwitcher align="end" />}
+          headerActions={
+            <>
+              <Show when={currentPath() === "/"}>
+                <IconButton
+                  variant="ghost"
+                  size="md"
+                  data-testid="review-flip-direction-toggle"
+                  onClick={toggleFlipDirection}
+                  aria-pressed={flipDirection() === "paraphrase-first"}
+                  label={
+                    flipDirection() === "term-first"
+                      ? "Prompt direction: Term to Definition. Switch to Trigger to Term"
+                      : "Prompt direction: Trigger to Term. Switch to Term to Definition"
+                  }
+                  title={
+                    flipDirection() === "term-first"
+                      ? "Term -> Def (switch to Trigger -> Term)"
+                      : "Trigger -> Term (switch to Term -> Def)"
+                  }
+                  class={cn(
+                    "shrink-0 rounded-full",
+                    flipDirection() === "paraphrase-first"
+                      ? "text-primary hover:text-primary"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <IconFlip size={16} />
+                </IconButton>
+              </Show>
+              <ThemeSwitcher align="end" />
+            </>
+          }
         >
           <Switch
             fallback={
@@ -390,7 +423,7 @@ function AppContent(): JSX.Element {
         hidden={isFullChatRoute() || Boolean(glossaryInspectedCard())}
         onOpen={() => setChatOpen(true)}
         label={activeChatCard() ? `Ask AI Tutor: ${activeChatCard()!.term}` : "Ask AI Tutor"}
-        bottomOffset={hasReviewBottomBar() ? "4.75rem" : undefined}
+        bottomOffset={hasReviewBottomBar() ? "5rem" : undefined}
         class={cn(
           "md:right-[calc(1.5rem+var(--pelen-chat-inset,0px))]",
           hasReviewBottomBar() ? "lg:bottom-6" : "md:bottom-6",

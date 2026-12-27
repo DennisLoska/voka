@@ -673,102 +673,104 @@ async function getMinControlHeightPx(
   };
 }
 
-async function measureCenteredProgress(page: Page): Promise<{
+async function measureSlimProgress(page: Page): Promise<{
   text: string;
   trackWidth: number;
   trackHeight: number;
-  textWidth: number;
-  centerDeltaX: number;
-  centerDeltaY: number;
-  insideTrack: boolean;
-  unfilledClipPath: string;
-  filledClipPath: string;
+  wrapperHeight: number;
+  fillWidth: number;
+  fillPercent: number;
+  flushBelowHeader: boolean;
+  fullWidth: boolean;
+  ariaLabel: string;
+  ariaValueMin: string;
+  ariaValueMax: string;
+  ariaValueNow: string;
+  ariaValueText: string;
   fillClass: string;
+  labelInsideCard: boolean;
+  labelCenterDeltaX: number;
 } | null> {
   return page.evaluate(() => {
     const wrapper = document.querySelector<HTMLElement>('[data-testid="review-progress-bar"]');
-    const label = document.querySelector<HTMLElement>('[data-testid="review-progress-label"]');
-    const fillLabel = document.querySelector<HTMLElement>(
-      '[data-testid="review-progress-fill-label"]',
-    );
+    const progressbar = wrapper?.querySelector<HTMLElement>('[role="progressbar"]');
     const track = wrapper?.querySelector<HTMLElement>(".voka-review-progress > div");
-    if (!wrapper || !label || !fillLabel || !track) return null;
+    const fill = wrapper?.querySelector<HTMLElement>(".voka-review-progress > div > div");
+    const label = document.querySelector<HTMLElement>('[data-testid="review-progress-label"]');
+    const header = document.querySelector<HTMLElement>("header");
+    const card = document.querySelector<HTMLElement>('[data-testid="review-flashcard"]');
+    if (!wrapper || !progressbar || !track || !fill || !label || !header) return null;
 
-    const range = document.createRange();
-    range.selectNodeContents(label);
-    const textRect = range.getBoundingClientRect();
+    const wRect = wrapper.getBoundingClientRect();
     const tRect = track.getBoundingClientRect();
-    if (textRect.width <= 0 || textRect.height <= 0) return null;
+    const fRect = fill.getBoundingClientRect();
+    const hRect = header.getBoundingClientRect();
+    const lRect = label.getBoundingClientRect();
+    const cRect = card?.getBoundingClientRect() ?? null;
+
+    const fillPercent =
+      tRect.width > 0 ? Math.round((fRect.width / tRect.width) * 1000) / 10 : 0;
+    const labelInsideCard = Boolean(card?.contains(label));
+    const labelCenterDeltaX =
+      labelInsideCard && cRect
+        ? Math.round(
+            Math.abs(cRect.left + cRect.width / 2 - (lRect.left + lRect.width / 2)) * 10,
+          ) / 10
+        : 0;
 
     return {
       text: (label.textContent ?? "").trim(),
       trackWidth: Math.round(tRect.width),
       trackHeight: Math.round(tRect.height),
-      textWidth: Math.round(textRect.width),
-      centerDeltaX:
-        Math.round(
-          Math.abs(tRect.left + tRect.width / 2 - (textRect.left + textRect.width / 2)) * 10,
-        ) / 10,
-      centerDeltaY:
-        Math.round(
-          Math.abs(tRect.top + tRect.height / 2 - (textRect.top + textRect.height / 2)) * 10,
-        ) / 10,
-      insideTrack:
-        textRect.left >= tRect.left - 1 &&
-        textRect.right <= tRect.right + 1 &&
-        textRect.top >= tRect.top - 1 &&
-        textRect.bottom <= tRect.bottom + 1,
-      unfilledClipPath: window.getComputedStyle(label).clipPath,
-      filledClipPath: window.getComputedStyle(fillLabel).clipPath,
-      fillClass: fillLabel.className,
+      wrapperHeight: Math.round(wRect.height),
+      fillWidth: Math.round(fRect.width),
+      fillPercent,
+      flushBelowHeader: Math.abs(wRect.top - hRect.bottom) <= 2,
+      fullWidth: Math.abs(tRect.width - window.innerWidth) <= 2,
+      ariaLabel: progressbar.getAttribute("aria-label") ?? "",
+      ariaValueMin: progressbar.getAttribute("aria-valuemin") ?? "",
+      ariaValueMax: progressbar.getAttribute("aria-valuemax") ?? "",
+      ariaValueNow: progressbar.getAttribute("aria-valuenow") ?? "",
+      ariaValueText: progressbar.getAttribute("aria-valuetext") ?? "",
+      fillClass: fill.className,
+      labelInsideCard,
+      labelCenterDeltaX,
     };
   });
 }
 
-function assertComplementaryProgressClip(
+function assertSlimProgress(
   failures: string[],
-  metrics: Awaited<ReturnType<typeof measureCenteredProgress>>,
+  metrics: Awaited<ReturnType<typeof measureSlimProgress>>,
   expectedPercent: number,
   contextLabel: string,
 ): void {
   if (!metrics) {
-    failures.push(`[${contextLabel}] Missing centered progress bar elements`);
+    failures.push(`[${contextLabel}] Missing slim progress track or review-progress-label`);
     return;
   }
-  if (!metrics.insideTrack || metrics.centerDeltaX > 2 || metrics.centerDeltaY > 2) {
+  if (metrics.trackHeight < 2 || metrics.trackHeight > 6 || metrics.wrapperHeight > 6) {
     failures.push(
-      `[${contextLabel}] Rendered progress text not centered inside track: ${JSON.stringify(metrics)}`,
+      `[${contextLabel}] Slim top progress track must be 3px-4px with zero vertical padding: ${JSON.stringify(metrics)}`,
     );
   }
-  const parseInset = (raw: string): [number, number, number, number] | null => {
-    const match = raw.match(/inset\(([^)]+)\)/);
-    if (!match) return null;
-    const nums = match[1]!
-      .trim()
-      .split(/\s+/)
-      .map((part) => Number.parseFloat(part));
-    if (nums.some((n) => !Number.isFinite(n))) return null;
-    if (nums.length === 1) return [nums[0]!, nums[0]!, nums[0]!, nums[0]!];
-    if (nums.length === 2) return [nums[0]!, nums[1]!, nums[0]!, nums[1]!];
-    if (nums.length === 3) return [nums[0]!, nums[1]!, nums[2]!, nums[1]!];
-    if (nums.length === 4) return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
-    return null;
-  };
-  const unfilled = parseInset(metrics.unfilledClipPath);
-  const filled = parseInset(metrics.filledClipPath);
-  if (!unfilled || !filled) {
+  if (!metrics.flushBelowHeader || !metrics.fullWidth) {
     failures.push(
-      `[${contextLabel}] Expected complementary inset() clip-path on both progress labels, got unfilled="${metrics.unfilledClipPath}" filled="${metrics.filledClipPath}"`,
+      `[${contextLabel}] Slim top progress track must sit flush below AppHeader at full width: ${JSON.stringify(metrics)}`,
     );
-    return;
   }
-  const expectedRight = 100 - expectedPercent;
   if (
-    Math.abs(unfilled[3] - expectedPercent) > 1.5 ||
-    Math.abs(filled[1] - expectedRight) > 1.5
+    metrics.ariaLabel !== "Review session progress" ||
+    metrics.ariaValueMin !== "0" ||
+    !metrics.ariaValueText
   ) {
     failures.push(
-      `[${contextLabel}] Non-complementary clip-paths for ${expectedPercent}%: unfilled="${metrics.unfilledClipPath}" filled="${metrics.filledClipPath}"`,
+      `[${contextLabel}] Missing progressbar ARIA metadata: ${JSON.stringify(metrics)}`,
+    );
+  }
+  if (Math.abs(metrics.fillPercent - expectedPercent) > 2) {
+    failures.push(
+      `[${contextLabel}] Expected slim progress fill ~${expectedPercent}%, got ${metrics.fillPercent}%`,
     );
   }
 }
@@ -1071,9 +1073,12 @@ export async function runVisualVerification(
             page,
             '[data-testid="review-flashcard"]',
           );
-          const showAnswerBox = await getBoundingBoxSummary(
+          const showAnswerCount = await page
+            .locator('button:has-text("Show Answer")')
+            .count();
+          const bottomBarBox = await getBoundingBoxSummary(
             page,
-            'button:has-text("Show Answer")',
+            '[data-testid="review-bottom-bar"]',
           );
           const launcherBox = await getBoundingBoxSummary(page, CHAT_LAUNCHER_SELECTOR);
           const inlineAskAiCount = await page.locator('[data-testid="ask-ai-trigger"]').count();
@@ -1088,10 +1093,6 @@ export async function runVisualVerification(
           const recallSubmitBox = await getBoundingBoxSummary(
             page,
             '[data-testid="active-recall-submit"]',
-          );
-          const flipSurfaceBox = await getBoundingBoxSummary(
-            page,
-            '[data-testid="flashcard-flip-surface"]',
           );
           const recallInputFontPx = await getComputedFontSizePx(
             page,
@@ -1109,6 +1110,18 @@ export async function runVisualVerification(
             .evaluate((el) => {
               const rect = el.getBoundingClientRect();
               const style = window.getComputedStyle(el);
+              const header = el.closest("header");
+              const themeBtns = header
+                ? Array.from(
+                    header.querySelectorAll<HTMLElement>(
+                      'button[aria-label*="theme" i], button[aria-label*="Theme" i]',
+                    ),
+                  ).filter((btn) => {
+                    const r = btn.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                  })
+                : [];
+              const themeRect = themeBtns[0]?.getBoundingClientRect() ?? null;
               return {
                 width: Math.round(rect.width),
                 height: Math.round(rect.height),
@@ -1118,13 +1131,26 @@ export async function runVisualVerification(
                 ariaPressed: el.getAttribute("aria-pressed") ?? "",
                 bgColor: style.backgroundColor,
                 borderWidth: style.borderTopWidth,
+                insideHeader: Boolean(header),
+                leftOfThemeSwitcher: Boolean(
+                  themeRect &&
+                    rect.right <= themeRect.left + 2 &&
+                    Math.abs(
+                      rect.top + rect.height / 2 - (themeRect.top + themeRect.height / 2),
+                    ) <= 4,
+                ),
               };
             });
-          const progressMetrics = await measureCenteredProgress(page);
+          const progressMetrics = await measureSlimProgress(page);
           const recallChromeMetrics = await page.evaluate(() => {
             const section = document.querySelector<HTMLElement>(
               '[data-testid="active-recall-section"]',
             );
+            const card = document.querySelector<HTMLElement>('[data-testid="review-flashcard"]');
+            const bottomBar = document.querySelector<HTMLElement>(
+              '[data-testid="review-bottom-bar"]',
+            );
+            const frontFace = card?.querySelector<HTMLElement>(".voka-card-face-front") ?? null;
             const input = document.querySelector<HTMLTextAreaElement>(
               '[data-testid="active-recall-input"]',
             );
@@ -1137,6 +1163,10 @@ export async function runVisualVerification(
               inputScrollHeight: input?.scrollHeight ?? 0,
               inputClientHeight: input?.clientHeight ?? 0,
               stageNeedsScroll: stage ? stage.scrollHeight > stage.clientHeight + 2 : false,
+              outsideFlashcard: Boolean(section && card && !card.contains(section)),
+              insideBottomBar: Boolean(section && bottomBar?.contains(section)),
+              frontText: (frontFace?.textContent ?? "").trim(),
+              frontKbdCount: frontFace ? frontFace.querySelectorAll("kbd").length : -1,
             };
           });
           const navLabels = viewport.isMobile
@@ -1181,6 +1211,11 @@ export async function runVisualVerification(
               `Expected zero domain filter chips when viewing All Cards, found ${activeDomainChipCount}`,
             );
           }
+          if (!flipDirectionMetrics.insideHeader || !flipDirectionMetrics.leftOfThemeSwitcher) {
+            reviewFailures.push(
+              `Flip direction toggle must be in AppHeader directly left of ThemeSwitcher: ${JSON.stringify(flipDirectionMetrics)}`,
+            );
+          }
           if (
             flipDirectionMetrics.text !== "" ||
             !flipDirectionMetrics.ariaLabel ||
@@ -1198,15 +1233,38 @@ export async function runVisualVerification(
               `Flip direction toggle must be a ghost icon button (no solid bg/border): ${JSON.stringify(flipDirectionMetrics)}`,
             );
           }
-          assertComplementaryProgressClip(
+          assertSlimProgress(
             reviewFailures,
             progressMetrics,
             0,
             `review-${viewport.name}-${theme.name}`,
           );
-          if (!progressMetrics || !/^\d+\s*\/\s*\d+$/.test(progressMetrics.text)) {
+          if (
+            !progressMetrics ||
+            !/^\d+\s*\/\s*\d+$/.test(progressMetrics.text) ||
+            !progressMetrics.labelInsideCard ||
+            progressMetrics.labelCenterDeltaX > 4
+          ) {
             reviewFailures.push(
-              `Centered progress indicator text invalid: ${JSON.stringify(progressMetrics)}`,
+              `Centered card progress counter invalid: ${JSON.stringify(progressMetrics)}`,
+            );
+          }
+          if (showAnswerCount !== 0) {
+            reviewFailures.push(
+              `Expected Show Answer button to be removed completely, found ${showAnswerCount}`,
+            );
+          }
+          if (
+            recallChromeMetrics.frontKbdCount !== 0 ||
+            /Tap card to flip/i.test(recallChromeMetrics.frontText)
+          ) {
+            reviewFailures.push(
+              `Visual "Tap card to flip" / Space kbd hint must be removed from front face: kbd=${recallChromeMetrics.frontKbdCount}`,
+            );
+          }
+          if (!recallChromeMetrics.outsideFlashcard || !recallChromeMetrics.insideBottomBar) {
+            reviewFailures.push(
+              `Active Recall composer must live outside flashcard inside bottom bar: ${JSON.stringify(recallChromeMetrics)}`,
             );
           }
           if (recallChromeMetrics.inputScrollHeight > recallChromeMetrics.inputClientHeight + 1) {
@@ -1251,18 +1309,18 @@ export async function runVisualVerification(
               `Invalid review flashcard bounding box: ${JSON.stringify(reviewCardBox)}`,
             );
           }
-          if (!showAnswerBox || showAnswerBox.height < 44) {
+          if (!bottomBarBox || bottomBarBox.height < 48) {
             reviewFailures.push(
-              `Show Answer button height < 44px: ${JSON.stringify(showAnswerBox)}`,
+              `Invalid Review bottom composer bar bounding box: ${JSON.stringify(bottomBarBox)}`,
             );
           }
           if (
             reviewCardBox &&
-            showAnswerBox &&
-            (reviewCardBox.y < 0 || reviewCardBox.y + reviewCardBox.height > showAnswerBox.y + 1)
+            bottomBarBox &&
+            (reviewCardBox.y < 0 || reviewCardBox.y + reviewCardBox.height > bottomBarBox.y + 1)
           ) {
             reviewFailures.push(
-              `Flashcard does not fit cleanly above Show Answer bar (card=${JSON.stringify(reviewCardBox)}, showAnswer=${JSON.stringify(showAnswerBox)})`,
+              `Flashcard does not fit cleanly above bottom recall composer bar (card=${JSON.stringify(reviewCardBox)}, bottomBar=${JSON.stringify(bottomBarBox)})`,
             );
           }
           if (!recallComposerBox || !recallInputBox || recallInputBox.width < 140 || recallInputBox.height < 44) {
@@ -1287,24 +1345,23 @@ export async function runVisualVerification(
               `Active recall submit button is not cleanly embedded inside composer container: composer=${JSON.stringify(recallComposerBox)} submit=${JSON.stringify(recallSubmitBox)}`,
             );
           }
-          if (
-            showAnswerBox &&
-            recallSubmitBox &&
-            recallSubmitBox.y + recallSubmitBox.height > showAnswerBox.y
-          ) {
-            reviewFailures.push(
-              `Active recall input is clipped below Show Answer bar (submit bottom=${recallSubmitBox.y + recallSubmitBox.height}px, showAnswer top=${showAnswerBox.y}px)`,
-            );
+          if (launcherBox && recallComposerBox) {
+            const overlapX =
+              Math.min(launcherBox.x + launcherBox.width, recallComposerBox.x + recallComposerBox.width) -
+              Math.max(launcherBox.x, recallComposerBox.x);
+            const overlapY =
+              Math.min(launcherBox.y + launcherBox.height, recallComposerBox.y + recallComposerBox.height) -
+              Math.max(launcherBox.y, recallComposerBox.y);
+            if (overlapX > 0 && overlapY > 0) {
+              reviewFailures.push(
+                `ChatLauncher overlaps bottom active recall composer: launcher=${JSON.stringify(launcherBox)}, composer=${JSON.stringify(recallComposerBox)}`,
+              );
+            }
           }
           if (viewport.isMobile) {
             if (recallInputFontPx < 16) {
               reviewFailures.push(
                 `Mobile active recall input font-size (${recallInputFontPx}px) must be >= 16px`,
-              );
-            }
-            if (!flipSurfaceBox || flipSurfaceBox.height < 44) {
-              reviewFailures.push(
-                `Mobile flip surface button height < 44px: ${JSON.stringify(flipSurfaceBox)}`,
               );
             }
             if (flipDirectionMetrics.width < 44 || flipDirectionMetrics.height < 44) {
@@ -1328,11 +1385,11 @@ export async function runVisualVerification(
             }
             if (
               launcherBox &&
-              showAnswerBox &&
-              launcherBox.y + launcherBox.height > showAnswerBox.y + 4
+              bottomBarBox &&
+              launcherBox.y + launcherBox.height > bottomBarBox.y + 2
             ) {
               reviewFailures.push(
-                `Mobile ChatLauncher overlaps Review Show Answer bar: launcher=${JSON.stringify(launcherBox)}, showAnswer=${JSON.stringify(showAnswerBox)}`,
+                `Mobile ChatLauncher overlaps Review bottom composer bar: launcher=${JSON.stringify(launcherBox)}, bottomBar=${JSON.stringify(bottomBarBox)}`,
               );
             }
           }
@@ -1340,9 +1397,13 @@ export async function runVisualVerification(
           const reviewShotPath = join(outDir, `review-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: reviewShotPath });
 
-          // Verify ghost flip direction toggle switches mode, updates title/aria-pressed, and does not clip placeholder, then restore.
+          // Verify header flip direction toggle switches mode, clears in-flight recall draft,
+          // updates title/aria-pressed, and does not clip placeholder, then restore.
+          await page.locator('[data-testid="active-recall-input"]').fill("temporary draft");
           await page.locator('[data-testid="review-flip-direction-toggle"]').click();
           await waitForStableFrame(page);
+          const draftClearedOnFlipToggle =
+            (await page.locator('[data-testid="active-recall-input"]').inputValue()) === "";
           const toggledPressed = await page
             .locator('[data-testid="review-flip-direction-toggle"]')
             .getAttribute("aria-pressed");
@@ -1361,9 +1422,14 @@ export async function runVisualVerification(
               stageNeedsScroll: stage ? stage.scrollHeight > stage.clientHeight + 2 : false,
             };
           });
+          if (!draftClearedOnFlipToggle) {
+            reviewFailures.push(
+              "Toggling flip direction from AppHeader did not reset in-flight active recall input",
+            );
+          }
           if (toggledPressed !== "true" || !toggledTitle.includes("Trigger -> Term")) {
             reviewFailures.push(
-              `Ghost flip icon failed to toggle to Trigger -> Term (aria-pressed=${toggledPressed}, title="${toggledTitle}")`,
+              `Header flip icon failed to toggle to Trigger -> Term (aria-pressed=${toggledPressed}, title="${toggledTitle}")`,
             );
           }
           if (triggerInputMetrics.scrollHeight > triggerInputMetrics.clientHeight + 1) {
@@ -1392,14 +1458,20 @@ export async function runVisualVerification(
               navOrderCenteredChat: navOrderValid,
               inlineAskAiRemoved: inlineAskAiCount === 0,
               zeroReviewDomainPills: reviewDomainBarCount === 0 && activeDomainChipCount === 0,
+              flipToggleInHeaderLeftOfTheme:
+                flipDirectionMetrics.insideHeader && flipDirectionMetrics.leftOfThemeSwitcher,
               ghostFlipIconSize: `${flipDirectionMetrics.width}x${flipDirectionMetrics.height}`,
-              progressTextCentered: progressMetrics?.text ?? "missing",
+              progressTrackHeightPx: progressMetrics?.trackHeight ?? -1,
+              progressTextCenteredInCard: progressMetrics?.text ?? "missing",
+              showAnswerRemoved: showAnswerCount === 0,
+              recallOutsideCardInBottomBar:
+                recallChromeMetrics.outsideFlashcard && recallChromeMetrics.insideBottomBar,
               recallLabelsRemoved: recallChromeMetrics.labelCount === 0,
               stageFitsAboveFold: !recallChromeMetrics.stageNeedsScroll,
               launcherSize: launcherBox ? `${launcherBox.width}x${launcherBox.height}` : "none",
               cardWidth: reviewCardBox?.width ?? 0,
               cardHeight: reviewCardBox?.height ?? 0,
-              showAnswerHeight: showAnswerBox?.height ?? 0,
+              bottomBarHeight: bottomBarBox?.height ?? 0,
               recallInputFontPx,
               recallSubmitSize: recallSubmitBox
                 ? `${recallSubmitBox.width}x${recallSubmitBox.height}`
@@ -1792,6 +1864,12 @@ export async function runVisualVerification(
           );
           await page.screenshot({ path: recallCorrectShotPath });
 
+          // Cancel pending Auto-Easy countdown after screenshot so subsequent views keep a consistent due queue.
+          const cancelAutoEasyBtn = page.locator('[data-testid="cancel-auto-easy"]');
+          if (await cancelAutoEasyBtn.isVisible().catch(() => false)) {
+            await cancelAutoEasyBtn.click().catch(() => {});
+          }
+
           checks.push({
             id: `recall-correct-${viewport.name}-${theme.name}`,
             viewport: viewport.name,
@@ -1864,12 +1942,20 @@ export async function runVisualVerification(
           const glossarySearchFontPx = await getComputedFontSizePx(page, 'input[type="search"]');
           const glossaryLauncherVisible = await page.locator(CHAT_LAUNCHER_SELECTOR).isVisible();
           const glossaryInlineAskAi = await page.locator('[data-testid="ask-ai-trigger"]').count();
+          const glossaryFlipToggleCount = await page
+            .locator('[data-testid="review-flip-direction-toggle"]')
+            .count();
           const glossaryLayout = await measureLayoutMetrics(page);
           const glossaryDiag = diagnostics.snapshot();
           const glossaryFailures = evaluateBaseFailures(glossaryLayout, theme, glossaryDiag);
 
           if (glossaryCardCount < 1) {
             glossaryFailures.push("Expected at least 1 card in Glossary");
+          }
+          if (glossaryFlipToggleCount !== 0) {
+            glossaryFailures.push(
+              `Review flip-direction toggle must be hidden on Glossary route, found ${glossaryFlipToggleCount}`,
+            );
           }
           if (
             glossaryHeading.count !== 1 ||
@@ -2745,6 +2831,7 @@ export async function runVisualVerification(
             const filteredProgress =
               (await page.locator('[data-testid="review-progress-label"]').textContent())?.trim() ??
               "";
+            const filteredTotal = Number(filteredProgress.split("/")[1]?.trim() ?? "0");
             if (!chipText) {
               graphFailures.push("Review domain chip from Graph had empty domain name");
             }
@@ -2753,7 +2840,7 @@ export async function runVisualVerification(
                 `Review entered from Graph unexpectedly rendered DomainFilterBar (${filteredBarCount})`,
               );
             }
-            if (filteredProgress === "0 / 15") {
+            if (!Number.isFinite(filteredTotal) || filteredTotal <= 0 || filteredTotal >= 14) {
               graphFailures.push(
                 `Review entered from Graph did not filter queue (progress remained "${filteredProgress}")`,
               );
@@ -2761,10 +2848,15 @@ export async function runVisualVerification(
             await graphDomainChip.click();
             await graphDomainChip.waitFor({ state: "hidden" });
             await page.waitForFunction(
-              () =>
-                document
-                  .querySelector('[data-testid="review-progress-label"]')
-                  ?.textContent?.trim() === "0 / 15",
+              (minTotal: number) => {
+                const text =
+                  document
+                    .querySelector('[data-testid="review-progress-label"]')
+                    ?.textContent?.trim() ?? "";
+                const match = text.match(/^0\s*\/\s*(\d+)$/);
+                return Boolean(match && Number(match[1]) > minTotal);
+              },
+              filteredTotal,
             );
             graphStudyChipVerified = true;
           }
@@ -3973,6 +4065,7 @@ export async function runVisualVerification(
             const filteredProgressText =
               (await page.locator('[data-testid="review-progress-label"]').textContent())?.trim() ??
               "";
+            const filteredTotal = Number(filteredProgressText.split("/")[1]?.trim() ?? "0");
             const filteredLayout = await measureLayoutMetrics(page);
             if (!chipLabel) {
               statsFailures.push("Stats filtered Review domain chip rendered empty text");
@@ -3982,7 +4075,7 @@ export async function runVisualVerification(
                 `Filtered Review unexpectedly rendered DomainFilterBar (${filteredDomainBarCount})`,
               );
             }
-            if (filteredProgressText === "0 / 15") {
+            if (!Number.isFinite(filteredTotal) || filteredTotal <= 0 || filteredTotal >= 14) {
               statsFailures.push(
                 `Stats filtered Review did not narrow due queue (progress remained "${filteredProgressText}")`,
               );
@@ -4000,10 +4093,15 @@ export async function runVisualVerification(
             await domainChip.click();
             await domainChip.waitFor({ state: "hidden" });
             await page.waitForFunction(
-              () =>
-                document
-                  .querySelector('[data-testid="review-progress-label"]')
-                  ?.textContent?.trim() === "0 / 15",
+              (minTotal: number) => {
+                const text =
+                  document
+                    .querySelector('[data-testid="review-progress-label"]')
+                    ?.textContent?.trim() ?? "";
+                const match = text.match(/^0\s*\/\s*(\d+)$/);
+                return Boolean(match && Number(match[1]) > minTotal);
+              },
+              filteredTotal,
             );
             filteredChipVerified = true;
           }
@@ -5106,8 +5204,8 @@ export async function runVisualVerification(
         await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
         await waitForStableFrame(page);
 
-        // Rate card 1 of 2 -> 50% fill crossing right through centered "1 / 2"
-        await page.locator('button:has-text("Show Answer")').click();
+        // Rate card 1 of 2 -> 50% fill on slim top track and "1 / 2" inside card metadata row
+        await page.locator('[data-testid="review-flashcard"] h1').first().click();
         await page.locator('[aria-label="Rate your recall"] button', { hasText: "Good" }).click();
         await page.waitForFunction(
           () =>
@@ -5117,44 +5215,50 @@ export async function runVisualVerification(
         await waitForFiniteAnimations(page, '[data-testid="review-progress-bar"]');
         await waitForStableFrame(page);
 
-        const halfMetrics = await measureCenteredProgress(page);
+        const halfMetrics = await measureSlimProgress(page);
         const halfLayout = await measureLayoutMetrics(page);
         const halfDiag = diagnostics.snapshot();
         const progressFailures = evaluateBaseFailures(halfLayout, theme, halfDiag);
-        assertComplementaryProgressClip(
+        assertSlimProgress(
           progressFailures,
           halfMetrics,
           50,
           `progress-50-${theme.name}`,
         );
-        if (halfMetrics && !halfMetrics.fillClass.includes("text-primary-foreground")) {
+        if (halfMetrics && !halfMetrics.fillClass.includes("bg-primary")) {
           progressFailures.push(
-            `Expected primary-foreground fill label in standard mode, got "${halfMetrics.fillClass}"`,
+            `Expected primary fill tone in standard mode, got "${halfMetrics.fillClass}"`,
           );
         }
 
         const halfShotPath = join(outDir, `review-progress-50-desktop-${theme.name}.png`);
         await page.screenshot({ path: halfShotPath });
 
-        // Rate card 2 of 2 -> 100% fill ("2 / 2") + empty state with Cram button
-        await page.locator('button:has-text("Show Answer")').click();
+        // Rate card 2 of 2 using Space key -> 100% fill ("2 / 2") + empty state with Cram button & domain chip
+        await page.keyboard.press("Space");
         await page.locator('[aria-label="Rate your recall"] button', { hasText: "Good" }).click();
         await page.locator('button:has-text("Study More (Cram)")').waitFor({ state: "visible" });
+        await page.locator('[data-testid="review-active-domain-chip"]').waitFor({ state: "visible" });
         await waitForFiniteAnimations(page, '[data-testid="review-progress-bar"]');
         await waitForStableFrame(page);
 
-        const fullMetrics = await measureCenteredProgress(page);
-        assertComplementaryProgressClip(
+        const fullMetrics = await measureSlimProgress(page);
+        assertSlimProgress(
           progressFailures,
           fullMetrics,
           100,
           `progress-100-${theme.name}`,
         );
+        if (fullMetrics?.text !== "2 / 2") {
+          progressFailures.push(
+            `Expected empty-state progress label "2 / 2", got "${fullMetrics?.text ?? "missing"}"`,
+          );
+        }
 
         // Start Cram mode on the 2-card domain and advance 1 card -> 50% Cram ("info" tone)
         await page.locator('button:has-text("Study More (Cram)")').click();
         await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
-        await page.locator('button:has-text("Show Answer")').click();
+        await page.locator('[data-testid="review-flashcard"] h1').first().click();
         await page.locator('button:has-text("Got It")').click();
         await page.waitForFunction(
           () =>
@@ -5164,16 +5268,16 @@ export async function runVisualVerification(
         await waitForFiniteAnimations(page, '[data-testid="review-progress-bar"]');
         await waitForStableFrame(page);
 
-        const cramHalfMetrics = await measureCenteredProgress(page);
-        assertComplementaryProgressClip(
+        const cramHalfMetrics = await measureSlimProgress(page);
+        assertSlimProgress(
           progressFailures,
           cramHalfMetrics,
           50,
           `progress-cram-50-${theme.name}`,
         );
-        if (cramHalfMetrics && !cramHalfMetrics.fillClass.includes("text-info-foreground")) {
+        if (cramHalfMetrics && !cramHalfMetrics.fillClass.includes("bg-info")) {
           progressFailures.push(
-            `Expected info-foreground fill label in Cram mode, got "${cramHalfMetrics.fillClass}"`,
+            `Expected info fill tone in Cram mode, got "${cramHalfMetrics.fillClass}"`,
           );
         }
 
@@ -5187,13 +5291,11 @@ export async function runVisualVerification(
           ...halfDiag,
           assertions: {
             halfText: halfMetrics?.text ?? "missing",
-            halfUnfilledClip: halfMetrics?.unfilledClipPath ?? "",
-            halfFilledClip: halfMetrics?.filledClipPath ?? "",
+            halfFillPercent: halfMetrics?.fillPercent ?? -1,
             fullText: fullMetrics?.text ?? "missing",
+            fullFillPercent: fullMetrics?.fillPercent ?? -1,
             cramHalfText: cramHalfMetrics?.text ?? "missing",
-            cramInfoToneVerified: Boolean(
-              cramHalfMetrics?.fillClass.includes("text-info-foreground"),
-            ),
+            cramInfoToneVerified: Boolean(cramHalfMetrics?.fillClass.includes("bg-info")),
           },
           failures: progressFailures,
           passed: progressFailures.length === 0,

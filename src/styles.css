@@ -71,10 +71,15 @@ body,
   scrollbar-gutter: stable;
 }
 
-/* Review session progress bar with centered tabular count overlay */
+/* Ultra-slim flush session progress track at top edge of Review view */
+.voka-review-progress {
+  gap: 0;
+}
+
 .voka-review-progress > div {
-  height: 1.5rem;
-  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+  height: 0.25rem;
+  border-radius: 0;
+  background-color: color-mix(in oklab, var(--muted) 75%, transparent);
 }
 
 .voka-review-progress > div > div {
@@ -350,9 +355,7 @@ aside[aria-label="Recent chats"] .voka-chat-sessions [data-slot="bulk-delete-bar
     display: none;
   }
 
-  .voka-review-progress > div > div,
-  .voka-review-progress-label,
-  .voka-review-progress-fill-label {
+  .voka-review-progress > div > div {
     transition: none;
   }
 }

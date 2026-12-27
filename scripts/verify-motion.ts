@@ -251,22 +251,62 @@ async function runSingleMotionScenario(options: {
     if (reviewDomainPillsCount !== 0) {
       failures.push(`Expected zero domain pills on Review, found ${reviewDomainPillsCount}`);
     }
+    const showAnswerCount = await page.locator('button:has-text("Show Answer")').count();
+    if (showAnswerCount !== 0) {
+      failures.push(`Expected Show Answer button to be removed, found ${showAnswerCount}`);
+    }
     const ghostFlipVisible = await page
-      .locator('[data-testid="review-flip-direction-toggle"]')
+      .locator('header [data-testid="review-flip-direction-toggle"]')
       .isVisible();
     if (!ghostFlipVisible) {
-      failures.push("Ghost flip direction icon button was not visible on Review");
+      failures.push("Ghost flip direction icon button was not visible in AppHeader on Review");
     }
     const centeredProgressText =
       (await page.locator('[data-testid="review-progress-label"]').textContent())?.trim() ?? "";
     if (!/^\d+\s*\/\s*\d+$/.test(centeredProgressText)) {
-      failures.push(`Centered progress label invalid: "${centeredProgressText}"`);
+      failures.push(`Card progress label invalid: "${centeredProgressText}"`);
     }
-    const recallLabelCount = await page
-      .locator('[data-testid="active-recall-section"] label')
-      .count();
+    const recallPlacement = await page.evaluate(() => {
+      const section = document.querySelector<HTMLElement>('[data-testid="active-recall-section"]');
+      const card = document.querySelector<HTMLElement>('[data-testid="review-flashcard"]');
+      const bottomBar = document.querySelector<HTMLElement>('[data-testid="review-bottom-bar"]');
+      return {
+        labelCount: section ? section.querySelectorAll("label").length : -1,
+        outsideCard: Boolean(section && card && !card.contains(section)),
+        insideBottomBar: Boolean(section && bottomBar?.contains(section)),
+      };
+    });
+    const recallLabelCount = recallPlacement.labelCount;
     if (recallLabelCount !== 0) {
       failures.push(`Expected zero <label> elements in Active Recall, found ${recallLabelCount}`);
+    }
+    if (!recallPlacement.outsideCard || !recallPlacement.insideBottomBar) {
+      failures.push(
+        `Active Recall composer must sit outside flashcard inside bottom bar: ${JSON.stringify(recallPlacement)}`,
+      );
+    }
+
+    const unflippedLauncherBox = await page.locator(chatLauncherSelector).first().boundingBox();
+    const unflippedComposerBox = await page
+      .locator('[data-testid="active-recall-composer"]')
+      .first()
+      .boundingBox();
+    if (unflippedLauncherBox && unflippedComposerBox) {
+      const overlapX =
+        Math.min(
+          unflippedLauncherBox.x + unflippedLauncherBox.width,
+          unflippedComposerBox.x + unflippedComposerBox.width,
+        ) - Math.max(unflippedLauncherBox.x, unflippedComposerBox.x);
+      const overlapY =
+        Math.min(
+          unflippedLauncherBox.y + unflippedLauncherBox.height,
+          unflippedComposerBox.y + unflippedComposerBox.height,
+        ) - Math.max(unflippedLauncherBox.y, unflippedComposerBox.y);
+      if (overlapX > 0 && overlapY > 0) {
+        failures.push(
+          `ChatLauncher overlaps unflipped bottom recall composer: launcher=${JSON.stringify(unflippedLauncherBox)} composer=${JSON.stringify(unflippedComposerBox)}`,
+        );
+      }
     }
 
     const beforeFlip = await inspectFlipState(page);
@@ -291,8 +331,8 @@ async function runSingleMotionScenario(options: {
     await page.screenshot({ path: frontShot });
     screenshots.flipFront = toRepoRelativePath(frontShot, repoRoot);
 
-    // Trigger 3D card flip via the front flip surface button
-    await page.locator('[data-testid="flashcard-flip-surface"]').click();
+    // Trigger 3D card flip by clicking/tapping the flashcard surface directly
+    await page.locator('[data-testid="review-flashcard"] h1').first().click();
 
     if (!expectReduced) {
       // Capture a mid-transition keyframe during the 360ms 3D rotateY animation
@@ -371,19 +411,25 @@ async function runSingleMotionScenario(options: {
     if (!Number.isFinite(minRatingHeight) || minRatingHeight < 44) {
       failures.push(`FSRS rating button height < 44px (min=${minRatingHeight}px)`);
     }
-    if (viewport.isMobile) {
-      const launcherBoxFlipped = await page.locator(chatLauncherSelector).first().boundingBox();
-      const ratingBarBox = await page
-        .locator('[aria-label="Rate your recall"]')
-        .first()
-        .boundingBox();
-      if (
-        launcherBoxFlipped &&
-        ratingBarBox &&
-        launcherBoxFlipped.y + launcherBoxFlipped.height > ratingBarBox.y + 4
-      ) {
+    const launcherBoxFlipped = await page.locator(chatLauncherSelector).first().boundingBox();
+    const ratingBarBox = await page
+      .locator('[aria-label="Rate your recall"]')
+      .first()
+      .boundingBox();
+    if (launcherBoxFlipped && ratingBarBox) {
+      const overlapX =
+        Math.min(
+          launcherBoxFlipped.x + launcherBoxFlipped.width,
+          ratingBarBox.x + ratingBarBox.width,
+        ) - Math.max(launcherBoxFlipped.x, ratingBarBox.x);
+      const overlapY =
+        Math.min(
+          launcherBoxFlipped.y + launcherBoxFlipped.height,
+          ratingBarBox.y + ratingBarBox.height,
+        ) - Math.max(launcherBoxFlipped.y, ratingBarBox.y);
+      if (overlapX > 0 && overlapY > 0) {
         failures.push(
-          `Mobile ChatLauncher overlaps flipped FSRS rating bar: launcher=${JSON.stringify(launcherBoxFlipped)} ratingBar=${JSON.stringify(ratingBarBox)}`,
+          `ChatLauncher overlaps flipped FSRS rating bar: launcher=${JSON.stringify(launcherBoxFlipped)} ratingBar=${JSON.stringify(ratingBarBox)}`,
         );
       }
     }
@@ -609,6 +655,25 @@ async function runSingleMotionScenario(options: {
     await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
     await page.locator('[data-testid="active-recall-input"]').waitFor({ state: "visible" });
     await waitForStableFrame(page);
+
+    // Verify Space key still flips the card cleanly when focus is not inside the recall composer
+    await page.keyboard.press("Space");
+    await page.locator('[aria-label="Rate your recall"]').waitFor({ state: "visible" });
+    await waitForFiniteAnimations(page, '[data-testid="review-flashcard"]');
+    const spaceFlippedToBack =
+      (await page.locator('[data-testid="review-flashcard"]').getAttribute("data-flipped")) ===
+      "true";
+    await page.keyboard.press("Space");
+    await page.locator('[data-testid="active-recall-input"]').waitFor({ state: "visible" });
+    await waitForFiniteAnimations(page, '[data-testid="review-flashcard"]');
+    const spaceFlippedBackToFront =
+      (await page.locator('[data-testid="review-flashcard"]').getAttribute("data-flipped")) ===
+      "false";
+    if (!spaceFlippedToBack || !spaceFlippedBackToFront) {
+      failures.push(
+        `Space keyboard shortcut failed to toggle card flip (toBack=${spaceFlippedToBack}, toFront=${spaceFlippedBackToFront})`,
+      );
+    }
 
     // 3a. Typing spaces, rating keys (1-4), and IME composition Enter inside explain input must NEVER flip or submit
     const recallInput = page.locator('[data-testid="active-recall-input"]');
@@ -891,9 +956,13 @@ async function runSingleMotionScenario(options: {
     assertions = {
       displayedTerm,
       zeroReviewDomainPills: reviewDomainPillsCount === 0,
+      showAnswerRemoved: showAnswerCount === 0,
       ghostFlipVisible,
       centeredProgressText,
       zeroRecallLabels: recallLabelCount === 0,
+      recallOutsideCardInBottomBar:
+        recallPlacement.outsideCard && recallPlacement.insideBottomBar,
+      spaceKeyFlipVerified: spaceFlippedToBack && spaceFlippedBackToFront,
       reducedMotionMatched: mediaMatchesReduced,
       flippedClassApplied: afterFlip.hasFlippedClass,
       innerTransformAfterFlip: afterFlip.innerTransform,
