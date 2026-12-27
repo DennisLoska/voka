@@ -2010,30 +2010,50 @@ export async function runVisualVerification(
               handleMeta.orientation !== "vertical" ||
               handleMeta.min !== 200 ||
               handleMeta.max !== 460 ||
+              handleMeta.now !== desktopInitialWidth ||
               handleMeta.cursor !== "col-resize"
             ) {
               chatFailures.push(
-                `Invalid desktop sidebar resize handle attributes/cursor: ${JSON.stringify(handleMeta)}`,
+                `Invalid desktop sidebar resize handle attributes/cursor: ${JSON.stringify(handleMeta)} (initialWidth=${desktopInitialWidth})`,
               );
             }
 
-            // Drag handle +110px to the right and verify width + localStorage + zero overflow
+            // Drag handle +110px to the right and verify active drag state, focus transfer, width + localStorage + zero overflow
             const handleBox = await handleLocator.boundingBox();
             if (!handleBox) {
               chatFailures.push("Desktop sidebar resize handle had no bounding box");
             } else {
               const startX = handleBox.x + handleBox.width / 2;
               const startY = handleBox.y + handleBox.height / 2;
+              await page.locator(chatInputSelector).focus();
               await page.mouse.move(startX, startY);
               await page.mouse.down();
               await page.mouse.move(startX + 110, startY, { steps: 8 });
+              const midDragState = await page.evaluate(() => ({
+                resizingAttr: document.documentElement.dataset.vokaSidebarResizing ?? null,
+                handleFocused:
+                  document.activeElement?.getAttribute("data-testid") ===
+                  "chat-sidebar-resize-handle",
+              }));
               await page.mouse.up();
               await waitForStableFrame(page);
+
+              if (midDragState.resizingAttr !== "true") {
+                chatFailures.push(
+                  `Expected data-voka-sidebar-resizing="true" during active drag, got "${midDragState.resizingAttr}"`,
+                );
+              }
+              if (!midDragState.handleFocused) {
+                chatFailures.push(
+                  "Clicking desktop sidebar resize handle did not focus the separator for keyboard resizing",
+                );
+              }
 
               desktopDraggedWidth = Math.round(
                 (await sidebarLocator.boundingBox())?.width ?? 0,
               );
               const expectedDraggedWidth = Math.min(460, desktopInitialWidth + 110);
+              const draggedAriaNow = Number(await handleLocator.getAttribute("aria-valuenow"));
               const persistedRaw = await page.evaluate(() =>
                 window.localStorage.getItem("voka-chat-sidebar-width"),
               );
@@ -2044,6 +2064,11 @@ export async function runVisualVerification(
               if (Math.abs(desktopDraggedWidth - expectedDraggedWidth) > 4) {
                 chatFailures.push(
                   `Desktop sidebar drag width mismatch: expected ~${expectedDraggedWidth}px, got ${desktopDraggedWidth}px`,
+                );
+              }
+              if (draggedAriaNow !== desktopDraggedWidth) {
+                chatFailures.push(
+                  `Desktop sidebar aria-valuenow (${draggedAriaNow}) did not match dragged width (${desktopDraggedWidth})`,
                 );
               }
               if (Number(persistedRaw) !== desktopDraggedWidth) {
@@ -2081,38 +2106,7 @@ export async function runVisualVerification(
                 );
               }
 
-              // Verify keyboard resizing (ArrowLeft / Shift+ArrowRight) and double-click reset
-              await handleLocator.focus();
-              await page.keyboard.press("ArrowLeft");
-              await waitForStableFrame(page);
-              const afterArrowLeft = Math.round(
-                (await sidebarLocator.boundingBox())?.width ?? 0,
-              );
-              await page.keyboard.press("Shift+ArrowRight");
-              await waitForStableFrame(page);
-              const afterShiftArrowRight = Math.round(
-                (await sidebarLocator.boundingBox())?.width ?? 0,
-              );
-              desktopKeyboardResizedOk =
-                afterArrowLeft < desktopReloadedWidth && afterShiftArrowRight > afterArrowLeft;
-              if (!desktopKeyboardResizedOk) {
-                chatFailures.push(
-                  `Keyboard resize on sidebar separator failed: start=${desktopReloadedWidth} left=${afterArrowLeft} shiftRight=${afterShiftArrowRight}`,
-                );
-              }
-
-              await handleLocator.dblclick();
-              await waitForStableFrame(page);
-              desktopResetWidth = Math.round(
-                (await sidebarLocator.boundingBox())?.width ?? 0,
-              );
-              if (Math.abs(desktopResetWidth - 272) > 4) {
-                chatFailures.push(
-                  `Double-click reset failed to restore default 272px width: got ${desktopResetWidth}px`,
-                );
-              }
-
-              // Verify collapse/expand coexistence (handle hidden while collapsed, restored on expand)
+              // Verify collapse/expand while at custom non-default width preserves that custom width
               await sidebarLocator.locator('button[aria-label="Collapse sessions"]').click();
               await waitForStableFrame(page);
               desktopCollapsedWidth = Math.round(
@@ -2146,10 +2140,190 @@ export async function runVisualVerification(
               desktopExpandedWidth = Math.round(
                 (await sidebarLocator.boundingBox())?.width ?? 0,
               );
-              if (Math.abs(desktopExpandedWidth - desktopResetWidth) > 4) {
+              if (Math.abs(desktopExpandedWidth - desktopReloadedWidth) > 4) {
                 chatFailures.push(
-                  `Re-expanded desktop sidebar did not restore width: expected ~${desktopResetWidth}px, got ${desktopExpandedWidth}px`,
+                  `Re-expanded desktop sidebar did not restore custom width: expected ~${desktopReloadedWidth}px, got ${desktopExpandedWidth}px`,
                 );
+              }
+
+              // Verify keyboard resizing (ArrowLeft / Shift+ArrowRight / Home / End + modifier ignore) & persistence
+              await handleLocator.focus();
+              await page.keyboard.press("ArrowLeft");
+              await waitForStableFrame(page);
+              const afterArrowLeft = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              await page.keyboard.press("Alt+ArrowLeft");
+              await waitForStableFrame(page);
+              const afterAltArrowLeft = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              await page.keyboard.press("Shift+ArrowRight");
+              await waitForStableFrame(page);
+              const afterShiftArrowRight = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              await page.keyboard.press("Home");
+              await waitForStableFrame(page);
+              const afterHome = Math.round((await sidebarLocator.boundingBox())?.width ?? 0);
+              const narrowAtMin = await sidebarLocator.getAttribute("data-narrow");
+              const storedAfterHome = await page.evaluate(() =>
+                window.localStorage.getItem("voka-chat-sidebar-width"),
+              );
+              await page.keyboard.press("End");
+              await waitForStableFrame(page);
+              const afterEnd = Math.round((await sidebarLocator.boundingBox())?.width ?? 0);
+              const narrowAtMax = await sidebarLocator.getAttribute("data-narrow");
+              const endAriaNow = Number(await handleLocator.getAttribute("aria-valuenow"));
+              const storedAfterEnd = await page.evaluate(() =>
+                window.localStorage.getItem("voka-chat-sidebar-width"),
+              );
+
+              desktopKeyboardResizedOk =
+                afterArrowLeft < desktopExpandedWidth &&
+                afterAltArrowLeft === afterArrowLeft &&
+                afterShiftArrowRight > afterArrowLeft &&
+                afterHome === 200 &&
+                narrowAtMin === "true" &&
+                storedAfterHome === "200" &&
+                afterEnd === 460 &&
+                narrowAtMax === null &&
+                endAriaNow === 460 &&
+                storedAfterEnd === "460";
+              if (!desktopKeyboardResizedOk) {
+                chatFailures.push(
+                  `Keyboard resize checks failed: start=${desktopExpandedWidth} left=${afterArrowLeft} altLeft=${afterAltArrowLeft} shiftRight=${afterShiftArrowRight} home=${afterHome}(narrow=${narrowAtMin}/${storedAfterHome}) end=${afterEnd}(narrow=${narrowAtMax}/${endAriaNow}/${storedAfterEnd})`,
+                );
+              }
+
+              // Mobile-to-desktop regression: persisted 460px survives reload at 390px and restores on widening to 1280px
+              await page.setViewportSize({ width: 390, height: 844 });
+              await page.reload({ waitUntil: "networkidle" });
+              await page.locator('[data-testid="chat-page-view"]').waitFor({ state: "visible" });
+              await page.setViewportSize({ width: viewport.width, height: viewport.height });
+              await handleLocator.waitFor({ state: "visible" });
+              await waitForStableFrame(page);
+              const widthAfterMobileReload = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              if (Math.abs(widthAfterMobileReload - 460) > 4) {
+                chatFailures.push(
+                  `Persisted 460px sidebar width was lost across mobile reload -> desktop widen: got ${widthAfterMobileReload}px`,
+                );
+              }
+
+              // Mid-drag cancellation tests: (a) pointercancel/lostpointercapture reverts uncommitted width,
+              // (b) crossing into mobile (<768px) mid-drag cancels drag, clears resizing attr, and preserves storage.
+              await handleLocator.dblclick();
+              await waitForStableFrame(page);
+              desktopResetWidth = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              const storedAfterReset = await page.evaluate(() =>
+                window.localStorage.getItem("voka-chat-sidebar-width"),
+              );
+              if (Math.abs(desktopResetWidth - 272) > 4 || storedAfterReset !== "272") {
+                chatFailures.push(
+                  `Double-click reset failed to restore default 272px width: got ${desktopResetWidth}px (storage="${storedAfterReset}")`,
+                );
+              }
+
+              const resetHandleBox = await handleLocator.boundingBox();
+              if (resetHandleBox) {
+                const hx = resetHandleBox.x + resetHandleBox.width / 2;
+                const hy = resetHandleBox.y + resetHandleBox.height / 2;
+                await page.mouse.move(hx, hy);
+                await page.mouse.down();
+                await page.mouse.move(hx + 80, hy, { steps: 4 });
+                await handleLocator.evaluate((el) => {
+                  el.dispatchEvent(
+                    new PointerEvent("pointercancel", {
+                      pointerId: 1,
+                      bubbles: true,
+                    }),
+                  );
+                });
+                await page.mouse.up();
+                await waitForStableFrame(page);
+                const widthAfterCancel = Math.round(
+                  (await sidebarLocator.boundingBox())?.width ?? 0,
+                );
+                const storageAfterCancel = await page.evaluate(() =>
+                  window.localStorage.getItem("voka-chat-sidebar-width"),
+                );
+                if (Math.abs(widthAfterCancel - 272) > 4 || storageAfterCancel !== "272") {
+                  chatFailures.push(
+                    `pointercancel did not revert uncommitted drag width: width=${widthAfterCancel}px storage="${storageAfterCancel}"`,
+                  );
+                }
+
+                // Forced lostpointercapture mid-drag must also revert uncommitted width
+                const lcBox = await handleLocator.boundingBox();
+                if (lcBox) {
+                  const lcx = lcBox.x + lcBox.width / 2;
+                  const lcy = lcBox.y + lcBox.height / 2;
+                  await page.mouse.move(lcx, lcy);
+                  await page.mouse.down();
+                  await page.mouse.move(lcx + 90, lcy, { steps: 4 });
+                  await handleLocator.evaluate((el) => {
+                    el.dispatchEvent(
+                      new PointerEvent("lostpointercapture", {
+                        pointerId: 1,
+                        bubbles: true,
+                      }),
+                    );
+                  });
+                  await page.mouse.up();
+                  await waitForStableFrame(page);
+                  const widthAfterLostCapture = Math.round(
+                    (await sidebarLocator.boundingBox())?.width ?? 0,
+                  );
+                  const storageAfterLostCapture = await page.evaluate(() =>
+                    window.localStorage.getItem("voka-chat-sidebar-width"),
+                  );
+                  if (
+                    Math.abs(widthAfterLostCapture - 272) > 4 ||
+                    storageAfterLostCapture !== "272"
+                  ) {
+                    chatFailures.push(
+                      `lostpointercapture did not revert uncommitted drag width: width=${widthAfterLostCapture}px storage="${storageAfterLostCapture}"`,
+                    );
+                  }
+                }
+
+                // Crossing into mobile viewport mid-drag must cancel drag and preserve 272px preference
+                const hx2Box = await handleLocator.boundingBox();
+                if (hx2Box) {
+                  const hx2 = hx2Box.x + hx2Box.width / 2;
+                  const hy2 = hx2Box.y + hx2Box.height / 2;
+                  await page.mouse.move(hx2, hy2);
+                  await page.mouse.down();
+                  await page.mouse.move(hx2 + 80, hy2, { steps: 4 });
+                  await page.setViewportSize({ width: 390, height: 844 });
+                  await waitForStableFrame(page);
+                  const resizingClearedOnMobile = await page.evaluate(
+                    () => document.documentElement.dataset.vokaSidebarResizing === undefined,
+                  );
+                  await page.mouse.up();
+                  await page.setViewportSize({ width: viewport.width, height: viewport.height });
+                  await handleLocator.waitFor({ state: "visible" });
+                  await waitForStableFrame(page);
+                  const widthAfterMobileDrag = Math.round(
+                    (await sidebarLocator.boundingBox())?.width ?? 0,
+                  );
+                  const storageAfterMobileDrag = await page.evaluate(() =>
+                    window.localStorage.getItem("voka-chat-sidebar-width"),
+                  );
+                  if (
+                    !resizingClearedOnMobile ||
+                    Math.abs(widthAfterMobileDrag - 272) > 4 ||
+                    storageAfterMobileDrag !== "272"
+                  ) {
+                    chatFailures.push(
+                      `Crossing to mobile mid-drag leaked state: cleared=${resizingClearedOnMobile} width=${widthAfterMobileDrag}px storage="${storageAfterMobileDrag}"`,
+                    );
+                  }
+                }
               }
             }
           }

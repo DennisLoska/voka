@@ -211,6 +211,23 @@ html[data-voka-sidebar-resizing="true"] * {
   cursor: col-resize;
 }
 
+/* Stack bulk-delete confirmation in narrow desktop chat sidebar so count/prompt stays legible */
+aside[data-narrow="true"] .voka-chat-sessions [data-slot="bulk-delete-bar"] > div {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.5rem;
+}
+
+aside[data-narrow="true"] .voka-chat-sessions [data-slot="bulk-delete-bar"] > div > span {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+aside[data-narrow="true"] .voka-chat-sessions [data-slot="bulk-delete-bar"] > div > div {
+  justify-content: flex-end;
+}
+
 /* Mobile-first ergonomics for @pelen/kit/ui ChatSidebar + ChatPanel + ChatComposer + ChatSessionList */
 @media (max-width: 767px) {
   .voka-tutor-composer {

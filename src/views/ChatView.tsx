@@ -63,9 +63,7 @@ export interface ChatViewProps {
 export function ChatView(props: ChatViewProps): JSX.Element {
   const initialViewportWidth = typeof window !== "undefined" ? window.innerWidth : undefined;
   const [viewportWidth, setViewportWidth] = createSignal<number | undefined>(initialViewportWidth);
-  const [sidebarWidth, setSidebarWidth] = createSignal<number>(
-    readStoredChatSidebarWidth(undefined, initialViewportWidth),
-  );
+  const [sidebarWidth, setSidebarWidth] = createSignal<number>(readStoredChatSidebarWidth());
   const [isResizing, setIsResizing] = createSignal(false);
 
   const [sessions, setSessions] = createSignal<ChatSessionSummary[]>([]);
@@ -118,7 +116,12 @@ export function ChatView(props: ChatViewProps): JSX.Element {
   onMount(() => {
     void refreshSessions();
     if (typeof window !== "undefined") {
-      const onResize = () => setViewportWidth(window.innerWidth);
+      const onResize = () => {
+        setViewportWidth(window.innerWidth);
+        if (window.innerWidth < 768) {
+          stopResizeDrag?.();
+        }
+      };
       window.addEventListener("resize", onResize);
       onCleanup(() => window.removeEventListener("resize", onResize));
     }
@@ -143,8 +146,10 @@ export function ChatView(props: ChatViewProps): JSX.Element {
     }
     e.preventDefault();
     const handle = e.currentTarget;
+    handle.focus({ preventScroll: true });
     const activePointerId = e.pointerId;
     const startX = e.clientX;
+    const preDragPreferredWidth = sidebarWidth();
     const startWidth = effectiveSidebarWidth();
     let latestWidth = startWidth;
     let moved = false;
@@ -159,6 +164,10 @@ export function ChatView(props: ChatViewProps): JSX.Element {
 
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== activePointerId) return;
+      if (ev.pointerType === "mouse" && (ev.buttons & 1) === 0) {
+        endDrag(true);
+        return;
+      }
       if (!Number.isFinite(ev.clientX)) return;
       const delta = ev.clientX - startX;
       if (delta !== 0) {
@@ -172,6 +181,7 @@ export function ChatView(props: ChatViewProps): JSX.Element {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onBlur);
       handle.removeEventListener("lostpointercapture", onLostCapture);
       delete document.documentElement.dataset.vokaSidebarResizing;
       setIsResizing(false);
@@ -186,6 +196,8 @@ export function ChatView(props: ChatViewProps): JSX.Element {
       if (persist && moved) {
         const saved = writeStoredChatSidebarWidth(latestWidth, undefined, viewportWidth());
         setSidebarWidth(saved);
+      } else if (!persist) {
+        setSidebarWidth(preDragPreferredWidth);
       }
     };
 
@@ -199,6 +211,10 @@ export function ChatView(props: ChatViewProps): JSX.Element {
       endDrag(false);
     };
 
+    const onBlur = () => {
+      endDrag(false);
+    };
+
     const onLostCapture = (ev: PointerEvent) => {
       if (ev.pointerId !== activePointerId) return;
       endDrag(false);
@@ -207,6 +223,7 @@ export function ChatView(props: ChatViewProps): JSX.Element {
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onBlur);
     handle.addEventListener("lostpointercapture", onLostCapture);
     stopResizeDrag = () => endDrag(false);
   };
@@ -222,6 +239,7 @@ export function ChatView(props: ChatViewProps): JSX.Element {
   };
 
   const handleResizeKeyDown = (e: KeyboardEvent) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     const next = stepChatSidebarWidth(
       effectiveSidebarWidth(),
       e.key,
@@ -442,6 +460,7 @@ export function ChatView(props: ChatViewProps): JSX.Element {
       <aside
         id="voka-chat-history-sidebar"
         aria-label="Recent chats"
+        data-narrow={!sessionsCollapsed() && effectiveSidebarWidth() <= 240 ? "true" : undefined}
         style={sessionsCollapsed() ? undefined : { width: `${effectiveSidebarWidth()}px` }}
         class={cn(
           "relative hidden min-h-0 shrink-0 border-r border-border bg-card/40 md:flex",
@@ -463,7 +482,7 @@ export function ChatView(props: ChatViewProps): JSX.Element {
           loading={loadingSessions()}
           class={cn(
             "voka-chat-sessions",
-            sessionsCollapsed() ? "border-r-0" : "h-full min-w-0 flex-1",
+            sessionsCollapsed() ? "w-full border-r-0" : "h-full min-w-0 flex-1",
           )}
         />
 
@@ -592,7 +611,7 @@ export function ChatView(props: ChatViewProps): JSX.Element {
                         cancelPendingSessionLoad();
                         props.onClearAttachedCard();
                       }}
-                      class="min-h-[44px] shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground md:h-7 md:min-h-0"
+                      class="min-h-[44px] min-w-[44px] shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground md:h-7 md:min-h-0 md:min-w-0"
                     >
                       <IconX size={13} />
                       <span class="hidden sm:inline">General chat</span>
