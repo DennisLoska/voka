@@ -12,17 +12,26 @@ Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabul
 
 | Path | Responsibility |
 | --- | --- |
-| `src/` | SolidJS SPA (mobile-first 3D card-flip study UI, Glossary browser, card CRUD, Stats, Settings, `@pelen/kit/ui` shell & themes) |
+| `src/` | SolidJS SPA (`@pelen/kit/ui` `AppShell` navigation and themes, mobile-first 3D card-flip Review loop, Glossary browser, card CRUD, Concept Graph, Chat, Stats, Settings) |
+| `src/views/ChatView.tsx` | Dedicated AI Chat view with resizable session history sidebar, starter prompts, and `get_card_recall_history` tool support |
+| `src/views/GraphView.tsx` | Interactive Semantic Concept Graph with domain clustering, cross-domain bridge highlighting, fullscreen mode, and embedding reindex controls |
+| `src/components/ActiveRecall.tsx` | Bottom-docked AI-Graded Active Recall composer, structured verdict feedback panel, and Auto-Easy celebration controls |
 | `src/components/CardTutorDrawer.tsx` | Mobile-first Card-Aware AI Tutor built with `@pelen/kit/ui` `<ChatSidebar>`, `<ChatPanel>`, and `createPelenChat` streaming card-anchored SSE replies from `POST /api/tutor/chat` |
+| `src/components/RecallHistorySidebar.tsx` | Per-card Active Recall History slide-over displaying accuracy metrics, recurring missing points, and paginated attempt logs |
+| `src/components/RelatedCardsSection.tsx` | Semantically related cards list (compact and drawer variants) with similarity badges and concept-graph jump actions |
 | `src/components/AiSettingsSection.tsx` | Multi-provider AI status and SQLite-backed LM Studio runtime endpoint form paired with `@pelen/kit/ui` `<AiSettingsPanel>` |
+| `src/lib/navigation.ts` | Primary 5-item `@pelen/kit/ui` `AppShell` navigation items (`Review`, `Glossary`, `Chat`, `Stats`, `Settings`) and route-title mapping |
 | `server/main.ts` | Production Bun entry: binds `HOST:PORT` (default `0.0.0.0:3010`), auto-seeds SQLite from `VOKA_SEED_PATH` if empty, serves `/api/*` + `dist/` |
-| `server/app.ts` | Hono app mounting Voka REST routes (`server/routes/voka.ts`), `/api/tutor/chat`, `/api/ai/runtime`, and Pelen routes under `/api` |
-| `server/db.ts` | Bun SQLite schema (`domains`, `cards`, `review_logs`, `curation_runs`, `ai_settings`, `ai_ladder`, `ai_disabled_models`), `openDb`, `upsertDeck`, `resolveSeedPath`, `seedFromFileIfEmpty` |
+| `server/app.ts` | Hono app mounting Voka REST routes (`server/routes/voka.ts`), `/api/review/grade`, `/api/tutor/chat`, `/api/ai/runtime`, and Pelen chat/settings routes under `/api` |
+| `server/db.ts` | Bun SQLite schema (`domains`, `cards`, `review_logs`, `curation_runs`, `ai_settings`, `ai_ladder`, `ai_disabled_models`, `card_embeddings`, `recall_attempts`), `openDb`, `upsertDeck`, `resolveSeedPath`, `seedFromFileIfEmpty` |
 | `server/fsrs.ts` | Pure FSRS-5 spaced-repetition scheduler (`scheduleCard`, `previewIntervals`, mastery threshold) |
 | `server/router.ts` | Multi-provider `@pelen/kit/ai` router (Anthropic, OpenCode Go, OpenAI, LM Studio) with deterministic Offline Mode fallback |
 | `server/ai-store.ts` | SQLite-backed AI fallback ladder, disabled models, model override, and validated LM Studio runtime config stores |
 | `server/tutor.ts` | Server-side card-anchored tutor system prompt builder and deterministic Offline Mode tutor reply formatter |
-| `server/routes/voka.ts` | REST endpoints: `/api/domains`, `/api/cards`, `/api/review/due`, `/api/review/answer`, `/api/stats`, `/api/curate/upsert` |
+| `server/grader.ts` | Structured Active Recall grading prompt builder, schema, and deterministic Offline Mode grader for `POST /api/review/grade` |
+| `server/recall-history.ts` | SQLite persistence, accuracy and recurring-gap summaries, and `get_card_recall_history` AI tool for per-card active recall attempts |
+| `server/embeddings.ts` | LM Studio `/v1/embeddings` client with local semantic TF-IDF fallback, SQLite vector cache, related-card lookup, and concept graph builder |
+| `server/routes/voka.ts` | REST endpoints: `/api/domains`, `/api/cards`, `/api/cards/:id/related`, `/api/cards/:id/recall-history`, `/api/review/due`, `/api/review/answer`, `/api/stats`, `/api/graph`, `/api/graph/reindex`, `/api/curate/upsert` |
 | `seed/initial-deck.json` | Clean generic 15-card public sample deck across 3 domains (`distributed-systems`, `web-engineering`, `mental-models`) |
 | `scripts/upsert-cards.ts` | Idempotent CLI batch upserter that preserves FSRS progress and logs `curation_runs` |
 | `scripts/lib/verify-server.ts` | Shared isolated loopback verification server (temp SQLite DB seeded from `seed/initial-deck.json`, Offline Mode, guaranteed teardown) and Chromium resolver |
