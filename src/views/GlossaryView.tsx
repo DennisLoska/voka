@@ -815,6 +815,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
                     hidden={confirmDeleteId() === card().id}
                     onOpen={() => handleOpenTutor(card())}
                     label={`Ask AI Tutor: ${card().term}`}
+                    draggable={false}
                     class="absolute right-4 bottom-[4.75rem] z-10"
                   />
 

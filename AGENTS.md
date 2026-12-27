@@ -1,6 +1,6 @@
 # Voka - Agent Guide
 
-Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabulary and concept mastery web app built with SolidJS, Hono, Bun SQLite (`bun:sqlite`), and `@pelen/kit@0.8.0`.
+Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabulary and concept mastery web app built with SolidJS, Hono, Bun SQLite (`bun:sqlite`), and `@pelen/kit@0.9.0`.
 
 ## 12-Factor Data & Config Split
 

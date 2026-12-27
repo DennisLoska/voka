@@ -28,6 +28,7 @@ export interface ActivityChartLayout {
   desktopAutoWidth: boolean;
   viewWidth: number;
   height: number;
+  barWidth?: number;
   scale: number;
   axisFontPx: number;
   axisOffsetYPx: number;
@@ -158,6 +159,7 @@ export function computeActivityChartLayout(daysCount: number): ActivityChartLayo
   let maxWidthPx: number | null = null;
   let desktopAutoWidth = false;
   let refWidth: number;
+  let barWidth: number | undefined;
 
   if (count === 1) {
     minWidthPx = 0;
@@ -176,12 +178,15 @@ export function computeActivityChartLayout(daysCount: number): ActivityChartLayo
   } else if (count <= 31) {
     minWidthPx = 920;
     refWidth = 920;
+    barWidth = 40;
   } else if (count <= 95) {
     minWidthPx = 1560;
     refWidth = 1560;
+    barWidth = 48;
   } else {
     minWidthPx = Math.min(4400, Math.max(1680, count * 12));
     refWidth = minWidthPx;
+    barWidth = 52;
   }
 
   const scale = Math.max(0.05, refWidth / viewWidth);
@@ -209,6 +214,7 @@ export function computeActivityChartLayout(daysCount: number): ActivityChartLayo
     desktopAutoWidth,
     viewWidth,
     height,
+    barWidth,
     scale,
     axisFontPx,
     axisOffsetYPx,

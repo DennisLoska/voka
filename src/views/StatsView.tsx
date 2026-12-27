@@ -845,6 +845,7 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                         }
                         formatValue={(value) => String(value)}
                         height={chartLayout().height}
+                        barWidth={chartLayout().barWidth}
                         onBarSelect={(item) => {
                           const match = activityHistory().find((day) => day.date === item.id);
                           if (match) setSelectedDay(match);
@@ -883,27 +884,25 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                               </span>
                             </div>
 
-                            <div class="flex items-center gap-2 tabular-nums">
-                              <span class="text-xs text-muted-foreground">
-                                {domain.masteredCards}/{domain.totalCards} mastered (
-                                {domain.masteryPercent}%)
-                              </span>
-                              <Show when={props.onStudyDomain}>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => props.onStudyDomain?.(domain.slug)}
-                                  class="px-3 text-xs md:h-7 md:px-2"
-                                >
-                                  {domain.dueCards > 0 ? `Study (${domain.dueCards})` : "Open"}
-                                </Button>
-                              </Show>
-                            </div>
+                            <Show when={props.onStudyDomain}>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => props.onStudyDomain?.(domain.slug)}
+                                class="shrink-0 px-3 text-xs tabular-nums md:h-7 md:px-2"
+                              >
+                                {domain.dueCards > 0 ? `Study (${domain.dueCards})` : "Open"}
+                              </Button>
+                            </Show>
                           </div>
 
                           <ProgressBar
                             value={domain.masteredCards}
                             max={Math.max(1, domain.totalCards)}
+                            valuePosition="center"
+                            formatValue={() =>
+                              `${domain.masteredCards}/${domain.totalCards} mastered (${domain.masteryPercent}%)`
+                            }
                             ariaLabel={`${domain.name} mastery`}
                             size="sm"
                             tone={domain.masteryPercent >= 80 ? "success" : "primary"}
