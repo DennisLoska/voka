@@ -1,8 +1,27 @@
-import { createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  onMount,
+  Show,
+  Switch,
+  type JSX,
+} from "solid-js";
+import {
+  aiSettingsModelsEndpoint,
+  chatEndpoints,
+  type AiModelOverride,
+  type AiModelsClient,
+  type AiProviderModels,
+  type AiSettingsSnapshot,
+} from "@pelen/kit/chat";
 import {
   AiSettingsPanel,
   Alert,
   AlertDescription,
+  AlertTitle,
   Badge,
   Button,
   Card,
@@ -11,6 +30,7 @@ import {
   CardHeader,
   CardTitle,
   cn,
+  createAiSettings,
   IconAlert,
   Input,
   Label,
@@ -38,6 +58,59 @@ function sourceLabel(provider: AiProviderRuntimeSummary): string {
   }
 }
 
+function createHttpModelsClient(apiBase: string): AiModelsClient {
+  const endpoint = aiSettingsModelsEndpoint(chatEndpoints(apiBase).aiSettings);
+  const readJson = async <T,>(
+    url: string,
+    method: "GET" | "POST" | "PUT",
+    errorMessage: string,
+    signal?: AbortSignal,
+    body?: unknown,
+  ): Promise<T> => {
+    const response = await fetch(url, {
+      method,
+      signal,
+      headers:
+        body === undefined
+          ? { accept: "application/json" }
+          : { accept: "application/json", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (!response.ok) {
+      throw Object.assign(new Error(errorMessage), { status: response.status });
+    }
+    return (await response.json().catch(() => {
+      throw new Error(errorMessage);
+    })) as T;
+  };
+
+  return {
+    list: (provider, signal) =>
+      readJson<AiProviderModels>(
+        `${endpoint}?provider=${encodeURIComponent(provider)}`,
+        "GET",
+        "Could not load provider models.",
+        signal,
+      ),
+    refresh: (provider, signal) =>
+      readJson<AiProviderModels>(
+        endpoint,
+        "POST",
+        "Could not refresh provider models.",
+        signal,
+        { provider },
+      ),
+    setEnabled: (input, signal) =>
+      readJson<AiSettingsSnapshot>(
+        endpoint,
+        "PUT",
+        "Could not update the model.",
+        signal,
+        input,
+      ),
+  };
+}
+
 export interface AiSettingsSectionProps {
   apiBase?: string;
   onRefresh?: () => void | Promise<void>;
@@ -45,6 +118,13 @@ export interface AiSettingsSectionProps {
 }
 
 export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
+  const apiBase = () => props.apiBase ?? "/api";
+  const aiSettings = createAiSettings({
+    get apiBase() {
+      return apiBase();
+    },
+  });
+
   const [runtime, setRuntime] = createSignal<AiRuntimeResponse | null>(null);
   const [runtimeError, setRuntimeError] = createSignal<string | null>(null);
   const [lmEnabled, setLmEnabled] = createSignal(false);
@@ -52,7 +132,12 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const [lmModel, setLmModel] = createSignal("local-model");
   const [savingLm, setSavingLm] = createSignal(false);
   const [lmError, setLmError] = createSignal<string | null>(null);
-  const [panelVersion, setPanelVersion] = createSignal(0);
+  const [modelsGeneration, setModelsGeneration] = createSignal(0);
+
+  const modelsClient = createMemo<AiModelsClient>(() => {
+    modelsGeneration();
+    return createHttpModelsClient(apiBase());
+  });
 
   let runtimeAbort: AbortController | null = null;
 
@@ -77,13 +162,74 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
     }
   };
 
+  // Workaround for @pelen/kit@0.8.0 FallbackLadderEditor drag-to-reorder:
+  // Kobalte Select renders [role="listbox"] inside a Solid <Portal>, so delegated
+  // pointerdown events bubble via _$host into the step <li>. Marking the listbox
+  // with data-no-drag during capture prevents handleRowPointerDown from calling
+  // setPointerCapture and stealing pointerup/click from [role="option"].
+  const handlePortalListboxPointerDown = (event: PointerEvent) => {
+    if (!(event.target instanceof Element)) return;
+    const listbox = event.target.closest('[role="listbox"]');
+    if (listbox && !listbox.hasAttribute("data-no-drag")) {
+      listbox.setAttribute("data-no-drag", "");
+    }
+  };
+
   onMount(() => {
+    window.addEventListener("pointerdown", handlePortalListboxPointerDown, true);
     void loadRuntime();
+    void aiSettings.refresh();
   });
 
   onCleanup(() => {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pointerdown", handlePortalListboxPointerDown, true);
+    }
     runtimeAbort?.abort();
   });
+
+  const handleRefreshAll = async (): Promise<void> => {
+    await Promise.all([aiSettings.refresh(), loadRuntime()]);
+    await props.onRefresh?.();
+  };
+
+  const handlePanelRefresh = async (): Promise<void> => {
+    await handleRefreshAll();
+    if (aiSettings.error()) {
+      throw new Error("Could not load AI settings.");
+    }
+  };
+
+  const handleSaveOverride = async (override: AiModelOverride): Promise<void> => {
+    await aiSettings.save(override);
+    if (aiSettings.error()) {
+      toast({
+        title: "Could not save model override",
+        variant: "destructive",
+      });
+      throw new Error("Could not save model override.");
+    }
+    toast({
+      title: "Model override saved",
+      description: `${override.provider} / ${override.model}`,
+      variant: "success",
+    });
+  };
+
+  const handleResetOverride = async (): Promise<void> => {
+    await aiSettings.reset();
+    if (aiSettings.error()) {
+      toast({
+        title: "Could not reset model override",
+        variant: "destructive",
+      });
+      throw new Error("Could not reset model override.");
+    }
+    toast({
+      title: "Model override reset to defaults",
+      variant: "success",
+    });
+  };
 
   const handleSaveLmStudio = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
@@ -102,7 +248,8 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
       setLmEnabled(updated.lmstudio.enabled);
       setLmBaseUrl(updated.lmstudio.baseUrl);
       setLmModel(updated.lmstudio.defaultModel);
-      setPanelVersion((version) => version + 1);
+      setModelsGeneration((generation) => generation + 1);
+      await aiSettings.refresh();
       toast({
         title: updated.lmstudio.enabled
           ? "LM Studio provider saved"
@@ -124,6 +271,49 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
 
   return (
     <div class={cn("grid min-w-0 gap-5", props.class)}>
+      {/* Active AI Model (upper controlled panel sharing one createAiSettings controller) */}
+      <Switch>
+        <Match when={aiSettings.snapshot()}>
+          {(snap) => (
+            <AiSettingsPanel
+              snapshot={snap()}
+              sections={{
+                activeModel: true,
+                modelOverride: false,
+                fallbackLadder: false,
+                modelManager: false,
+                providers: false,
+              }}
+              class="min-w-0 gap-5 [&>*]:min-w-0"
+            />
+          )}
+        </Match>
+        <Match when={aiSettings.loading()}>
+          <Card class="min-w-0">
+            <CardHeader>
+              <Skeleton class="h-5 w-40" />
+              <Skeleton class="h-4 w-64 max-w-full" />
+            </CardHeader>
+            <CardContent class="flex flex-col gap-3">
+              <Skeleton class="h-5 w-48 max-w-full" />
+              <Skeleton class="h-4 w-72 max-w-full" />
+            </CardContent>
+          </Card>
+        </Match>
+        <Match when={aiSettings.error()}>
+          <Alert variant="destructive">
+            <IconAlert size={16} />
+            <AlertTitle>Could not load AI settings.</AlertTitle>
+            <AlertDescription class="flex flex-wrap items-center justify-between gap-3">
+              <span>Check your connection and try again.</span>
+              <Button variant="outline" size="sm" onClick={() => void handleRefreshAll()}>
+                Try again
+              </Button>
+            </AlertDescription>
+          </Alert>
+        </Match>
+      </Switch>
+
       {/* All 4 Supported Providers + Local LM Studio Endpoint Config */}
       <Card class="min-w-0">
         <CardHeader>
@@ -265,32 +455,43 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         </CardContent>
       </Card>
 
-      {/* @pelen/kit/ui AiSettingsPanel: Active Model, Model Override, Fallback Ladder, Model Manager, Providers */}
-      <For each={[panelVersion()]}>
-        {() => (
-          <AiSettingsPanel
-            apiBase={props.apiBase ?? "/api"}
-            class="min-w-0 [&>*]:min-w-0"
-            onSaveOverride={(override) => {
-              toast({
-                title: "Model override saved",
-                description: `${override.provider} / ${override.model}`,
-                variant: "success",
-              });
-            }}
-            onResetOverride={() => {
-              toast({
-                title: "Model override reset to defaults",
-                variant: "success",
-              });
-            }}
-            onRefresh={async () => {
-              await loadRuntime();
-              await props.onRefresh?.();
-            }}
-          />
-        )}
-      </For>
+      {/* Model override, Fallback ladder, Models (lower controlled panel; Providers card hidden) */}
+      <Switch>
+        <Match when={aiSettings.snapshot()}>
+          {(snap) => (
+            <AiSettingsPanel
+              snapshot={snap()}
+              ladderClient={aiSettings.ladder}
+              modelsClient={modelsClient()}
+              onSaveOverride={handleSaveOverride}
+              onResetOverride={handleResetOverride}
+              onLadderSaved={(next) => aiSettings.applySnapshot(next)}
+              onModelsSaved={(next) => aiSettings.applySnapshot(next)}
+              onRefresh={handlePanelRefresh}
+              sections={{
+                activeModel: false,
+                modelOverride: true,
+                fallbackLadder: true,
+                modelManager: true,
+                providers: false,
+              }}
+              class="min-w-0 gap-5 [&>*]:min-w-0"
+            />
+          )}
+        </Match>
+        <Match when={aiSettings.loading()}>
+          <Card class="min-w-0">
+            <CardHeader>
+              <Skeleton class="h-5 w-36" />
+              <Skeleton class="h-4 w-60 max-w-full" />
+            </CardHeader>
+            <CardContent class="flex flex-col gap-2.5">
+              <Skeleton class="h-10 w-full" />
+              <Skeleton class="h-10 w-full" />
+            </CardContent>
+          </Card>
+        </Match>
+      </Switch>
     </div>
   );
 }
