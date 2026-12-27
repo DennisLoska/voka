@@ -2755,12 +2755,13 @@ export async function runVisualVerification(
           await page.locator(TUTOR_SIDEBAR_SELECTOR).waitFor({ state: "hidden" });
           await waitForStableFrame(page);
 
-          // Exercise period presets (1d, 7d, 30d, 90d) and verify crisp non-overlapping, unclipped charts
+          // Exercise period presets (1d, 7d, 30d, 90d, and 90d -> 1d transition)
           for (const preset of [
             { label: "Last 24 hours", expectedDays: "1 day" },
             { label: "Last 7 days", expectedDays: "7 days" },
             { label: "Last 30 days", expectedDays: "30 days" },
             { label: "Last 90 days", expectedDays: "90 days" },
+            { label: "Last 24 hours", expectedDays: "1 day" },
           ]) {
             await selectStatsPeriod(page, preset.label);
             await page
@@ -2769,6 +2770,23 @@ export async function runVisualVerification(
             await waitForStableFrame(page);
             const presetAxis = await measureActivityAxisLabels(page);
             const presetLayout = await measureLayoutMetrics(page);
+            const barsWithinSvg = await page.evaluate(() => {
+              const svg = document.querySelector<SVGSVGElement>(
+                '[data-testid="stats-activity-card"] svg[role="img"]',
+              );
+              const bar = document.querySelector<SVGRectElement>(
+                '[data-testid="stats-activity-card"] svg rect[role="button"]',
+              );
+              if (!svg || !bar) return false;
+              const svgRect = svg.getBoundingClientRect();
+              const barRect = bar.getBoundingClientRect();
+              return barRect.top >= svgRect.top - 2 && barRect.bottom <= svgRect.bottom + 2;
+            });
+            if (!barsWithinSvg) {
+              statsFailures.push(
+                `Bar rendered outside SVG bounds after switching Stats period to "${preset.label}"`,
+              );
+            }
             if (presetLayout.scrollWidth > presetLayout.innerWidth) {
               statsFailures.push(
                 `Horizontal overflow after switching Stats period to "${preset.label}": ${presetLayout.scrollWidth} > ${presetLayout.innerWidth}`,

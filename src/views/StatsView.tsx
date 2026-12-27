@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -128,6 +129,10 @@ export function StatsView(props: StatsViewProps): JSX.Element {
   const [chartInnerEl, setChartInnerEl] = createSignal<HTMLDivElement | null>(null);
   let runsScrollRef: HTMLDivElement | undefined;
   let restoreBarFocus = false;
+  let lastFailedRequest: { range: CommittedRangeQuery; page: number } | null = null;
+
+  const presetForQuery = (query: CommittedRangeQuery): ActivityPeriodPreset =>
+    query.mode === "custom" ? "custom" : (String(query.days) as ActivityPeriodPreset);
 
   const customValidation = createMemo(() =>
     validateCustomDateRange(customFromDraft(), customToDraft()),
@@ -168,29 +173,34 @@ export function StatsView(props: StatsViewProps): JSX.Element {
         data.curationRunsPagination.page > data.curationRunsPagination.totalPages
       ) {
         const clampedPage = data.curationRunsPagination.totalPages;
-        setActiveRangeQuery(targetRange);
-        setRunsPage(clampedPage);
+        batch(() => {
+          setActiveRangeQuery(targetRange);
+          setRunsPage(clampedPage);
+        });
         void loadStats({ range: targetRange, page: clampedPage });
         return;
       }
 
-      setActiveRangeQuery(targetRange);
-      setRunsPage(
-        data.curationRunsPagination.totalPages === 0 ? 1 : data.curationRunsPagination.page,
-      );
-      setStats(data);
-
+      lastFailedRequest = null;
       const history = data.activityHistory;
-      setSelectedDay((prev) => pickDefaultSelectedDay(history, prev?.date ?? null));
-      if (!customFromDraft() && data.activityRange.from) {
-        setCustomFromDraft(data.activityRange.from);
-      }
-      if (!customToDraft() && data.activityRange.to) {
-        setCustomToDraft(data.activityRange.to);
-      }
+      batch(() => {
+        setActiveRangeQuery(targetRange);
+        if (override?.range) {
+          setPeriodPreset(presetForQuery(targetRange));
+        }
+        setRunsPage(
+          data.curationRunsPagination.totalPages === 0 ? 1 : data.curationRunsPagination.page,
+        );
+        setStats(data);
+        setSelectedDay((prev) => pickDefaultSelectedDay(history, prev?.date ?? null));
+      });
       props.onDueCountChange?.(data.dueNow);
     } catch (err) {
       if (controller.signal.aborted) return;
+      lastFailedRequest = { range: targetRange, page: targetPage };
+      if (periodPreset() !== "custom") {
+        setPeriodPreset(presetForQuery(activeRangeQuery()));
+      }
       setError(err instanceof Error ? err.message : "Failed to load statistics");
     } finally {
       if (!controller.signal.aborted) {
@@ -290,7 +300,7 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     if (history.length === 0) return;
     const clamped = Math.max(0, Math.min(history.length - 1, index));
     const match = history[clamped];
-    if (!match) return;
+    if (!match || match.date === selectedDay()?.date) return;
     restoreBarFocus = focusBar;
     setSelectedDay(match);
   };
@@ -338,7 +348,13 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     const shouldFocus = restoreBarFocus;
     restoreBarFocus = false;
 
+    let cancelled = false;
+    onCleanup(() => {
+      cancelled = true;
+    });
+
     queueMicrotask(() => {
+      if (cancelled) return;
       const svg = container.querySelector<SVGSVGElement>("svg");
       if (!svg) return;
       const groups = Array.from(svg.querySelectorAll<SVGGElement>(":scope > g")).slice(
@@ -440,7 +456,12 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     const key = activityRangeKey();
     const scroller = chartScrollerRef;
     if (!key || !scroller) return;
+    let cancelled = false;
+    onCleanup(() => {
+      cancelled = true;
+    });
     queueMicrotask(() => {
+      if (cancelled) return;
       if (scroller.scrollWidth > scroller.clientWidth) {
         scroller.scrollLeft = scroller.scrollWidth;
       } else {
@@ -530,7 +551,11 @@ export function StatsView(props: StatsViewProps): JSX.Element {
               <AlertTitle>Could not load stats</AlertTitle>
               <AlertDescription class="flex flex-wrap items-center justify-between gap-2">
                 <span>{msg()}</span>
-                <Button variant="outline" size="sm" onClick={() => void loadStats()}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void loadStats(lastFailedRequest ?? undefined)}
+                >
                   Try again
                 </Button>
               </AlertDescription>
@@ -805,7 +830,11 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                       <BarChart
                         orientation="vertical"
                         data={activityChartItems()}
-                        ariaLabel={`Review activity bar chart for ${data().activityRange.from} to ${data().activityRange.to} (${data().activityRange.days} ${data().activityRange.days === 1 ? "day" : "days"}, ${totalRangeReviews()} total reviews)`}
+                        ariaLabel={
+                          isRolling24hActive()
+                            ? `Review activity bar chart for the last 24 hours (1 day, ${totalRangeReviews()} total reviews)`
+                            : `Review activity bar chart for ${data().activityRange.from} to ${data().activityRange.to} (${data().activityRange.days} ${data().activityRange.days === 1 ? "day" : "days"}, ${totalRangeReviews()} total reviews)`
+                        }
                         formatValue={(value) => String(value)}
                         height={chartLayout().height}
                         onBarSelect={(item) => {
