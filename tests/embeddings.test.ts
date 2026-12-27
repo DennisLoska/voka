@@ -759,4 +759,144 @@ describe("Graph & Related REST endpoints", () => {
       db.close();
     }
   });
+
+  test("concurrent edit and addition during in-flight LM Studio request converge cleanly without stale vectors", async () => {
+    const db = openDb(":memory:");
+    try {
+      upsertDeck(db, {
+        domains: [{ slug: "systems", name: "Systems" }],
+        cards: [
+          { domain_slug: "systems", term: "Alpha", short_definition: "Initial alpha definition" },
+          { domain_slug: "systems", term: "Beta", short_definition: "Initial beta definition" },
+        ],
+      });
+
+      writeSavedLmStudioConfig(db, {
+        enabled: true,
+        baseUrl: "http://127.0.0.1:1234/v1",
+        defaultModel: "embed-conv",
+      });
+
+      const alpha = db
+        .query<{ id: number }, []>("SELECT id FROM cards WHERE term = 'Alpha'")
+        .get()!;
+
+      let callNum = 0;
+      const mutatingFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        callNum += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as { input: string[] };
+        if (callNum === 1) {
+          // Mutate Alpha AND insert Gamma while first LM Studio request is in flight!
+          db.prepare("UPDATE cards SET short_definition = ? WHERE id = ?").run(
+            "Updated alpha definition mid-flight",
+            alpha.id,
+          );
+          upsertDeck(db, {
+            domains: [{ slug: "systems", name: "Systems" }],
+            cards: [
+              { domain_slug: "systems", term: "Gamma", short_definition: "Added mid-flight" },
+            ],
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            model: "embed-conv",
+            data: body.input.map((text, idx) => ({
+              index: idx,
+              embedding: text.includes("Updated alpha") ? [0, 1, 0] : [1, 0, 0],
+            })),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as typeof fetch;
+
+      const res = await reindexCardEmbeddings(db, { env: {}, fetchFn: mutatingFetch, force: true });
+      expect(callNum).toBe(2);
+      expect(res.totalCards).toBe(3);
+      expect(res.backend).toBe("lmstudio");
+
+      // Confirm Alpha has the updated [0,1,0] vector and Gamma is indexed too.
+      const rows = db
+        .query<{ card_id: number; vector_json: string }, []>(
+          "SELECT card_id, vector_json FROM card_embeddings ORDER BY card_id ASC",
+        )
+        .all();
+      expect(rows.length).toBe(3);
+      const alphaRow = rows.find((r) => r.card_id === alpha.id);
+      expect(alphaRow?.vector_json).toBe("[0,1,0]");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("serializes multiple queued forced reindexes so an older call never overwrites a newer model", async () => {
+    const db = openDb(":memory:");
+    try {
+      upsertDeck(db, {
+        domains: [{ slug: "systems", name: "Systems" }],
+        cards: [{ domain_slug: "systems", term: "Solo", short_definition: "Single card" }],
+      });
+
+      writeSavedLmStudioConfig(db, {
+        enabled: true,
+        baseUrl: "http://127.0.0.1:1234/v1",
+        defaultModel: "model-1",
+      });
+
+      const executionOrder: string[] = [];
+
+      const delayedFetch = (label: string, delayMs: number, vec: number[]) =>
+        (async (_input: RequestInfo | URL, init?: RequestInit) => {
+          executionOrder.push(`start:${label}`);
+          await new Promise((r) => setTimeout(r, delayMs));
+          const body = JSON.parse(String(init?.body ?? "{}")) as { input: string[] };
+          executionOrder.push(`end:${label}`);
+          return new Response(
+            JSON.stringify({
+              model: label,
+              data: body.input.map((_t, idx) => ({ index: idx, embedding: vec })),
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }) as typeof fetch;
+
+      const p1 = reindexCardEmbeddings(db, {
+        env: {},
+        fetchFn: delayedFetch("model-1", 40, [1, 0, 0]),
+        force: true,
+      });
+      const p2 = reindexCardEmbeddings(db, {
+        env: {},
+        fetchFn: delayedFetch("model-2", 25, [0, 1, 0]),
+        force: true,
+      });
+      const p3 = reindexCardEmbeddings(db, {
+        env: {},
+        fetchFn: delayedFetch("model-3", 5, [0, 0, 1]),
+        force: true,
+      });
+
+      await Promise.all([p1, p2, p3]);
+
+      // Strictly serialized: each starts only after the previous finishes.
+      expect(executionOrder).toEqual([
+        "start:model-1",
+        "end:model-1",
+        "start:model-2",
+        "end:model-2",
+        "start:model-3",
+        "end:model-3",
+      ]);
+
+      const stored = db
+        .query<{ model: string; vector_json: string }, []>(
+          "SELECT model, vector_json FROM card_embeddings",
+        )
+        .get();
+      expect(stored?.model).toBe("model-3");
+      expect(stored?.vector_json).toBe("[0,0,1]");
+    } finally {
+      db.close();
+    }
+  });
 });

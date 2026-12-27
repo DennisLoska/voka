@@ -521,6 +521,15 @@ export async function runVisualVerification(options: {
           await page.locator('[data-testid="graph-node"]').first().click();
           await waitForStableFrame(page);
 
+          const graphClearSelectionBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="graph-inspector-panel"] button[aria-label="Clear selection"]',
+          );
+          const graphNodeHitBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="graph-node-hit"]',
+          );
+
           const graphInspectorText =
             (await page.locator('[data-testid="graph-inspector-panel"]').textContent())?.trim() ??
             "";
@@ -576,6 +585,24 @@ export async function runVisualVerification(options: {
             if (graphZoomButtons.count < 3 || graphZoomButtons.minHeight < 44) {
               graphFailures.push(
                 `Mobile Concept Graph zoom buttons height < 44px (count=${graphZoomButtons.count}, minHeight=${graphZoomButtons.minHeight}px)`,
+              );
+            }
+            if (
+              !graphClearSelectionBox ||
+              graphClearSelectionBox.height < 44 ||
+              graphClearSelectionBox.width < 44
+            ) {
+              graphFailures.push(
+                `Mobile Concept Graph Clear selection button < 44px: ${JSON.stringify(graphClearSelectionBox)}`,
+              );
+            }
+            if (
+              !graphNodeHitBox ||
+              graphNodeHitBox.height < 44 ||
+              graphNodeHitBox.width < 44
+            ) {
+              graphFailures.push(
+                `Mobile Concept Graph SVG node hit area < 44px: ${JSON.stringify(graphNodeHitBox)}`,
               );
             }
           }

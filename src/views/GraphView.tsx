@@ -106,6 +106,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   const [zoom, setZoom] = createSignal(1);
   const [pan, setPan] = createSignal({ x: 0, y: 0 });
   const [dragging, setDragging] = createSignal(false);
+  const [canvasClientWidth, setCanvasClientWidth] = createSignal(CANVAS_W);
 
   // Full Card Detail Sheet + AI Tutor
   const [inspectCard, setInspectCard] = createSignal<CardWithPreviewsDTO | null>(null);
@@ -115,6 +116,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   let loadAbort: AbortController | null = null;
   let inspectAbort: AbortController | null = null;
   let tutorAbort: AbortController | null = null;
+  let canvasResizeObserver: ResizeObserver | null = null;
   let disposed = false;
   let svgEl: SVGSVGElement | undefined;
   let pointerState: {
@@ -194,6 +196,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     loadAbort?.abort();
     inspectAbort?.abort();
     tutorAbort?.abort();
+    canvasResizeObserver?.disconnect();
   });
 
   const handleReindex = async () => {
@@ -231,18 +234,21 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     setInspectLoading(true);
     try {
       const full = await fetchCardById(cardId, controller.signal);
-      if (controller.signal.aborted) return;
+      if (disposed || controller.signal.aborted) return;
       setInspectCard(full);
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (disposed || controller.signal.aborted) return;
       toast({
         title: "Could not load card details",
         description: err instanceof Error ? err.message : "Please try again.",
         variant: "destructive",
       });
     } finally {
-      if (!controller.signal.aborted) {
+      if (!disposed && !controller.signal.aborted) {
         setInspectLoading(false);
+      }
+      if (inspectAbort === controller) {
+        inspectAbort = null;
       }
     }
   };
@@ -385,6 +391,24 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   const visibleBridgeCount = createMemo(
     () => visibleEdges().filter((e) => e.crossDomain).length,
   );
+
+  const visibleBridgeNodeIds = createMemo(() => {
+    const ids = new Set<number>();
+    for (const edge of visibleEdges()) {
+      if (edge.crossDomain) {
+        ids.add(edge.source);
+        ids.add(edge.target);
+      }
+    }
+    return ids;
+  });
+
+  // Computes SVG-unit radius needed so every node hit target renders >= 44px across any viewport & zoom.
+  const nodeHitRadius = (baseRadius: number) => {
+    const effectiveScale = (canvasClientWidth() / CANVAS_W) * zoom();
+    const minRadiusFor44Px = Math.ceil(23 / Math.max(0.25, effectiveScale));
+    return Math.max(baseRadius + 10, minRadiusFor44Px);
+  };
 
   // Top cross-domain bridge pairs for discovery when no node is selected.
   const topBridges = createMemo(() => {
@@ -718,9 +742,9 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                         <IconButton
                           label="Clear concept highlight"
                           variant="ghost"
-                          size="xs"
+                          size="sm"
                           onClick={() => setSearch("")}
-                          class="absolute top-1/2 right-0 -translate-y-1/2 md:right-1.5"
+                          class="absolute top-1/2 right-0 -translate-y-1/2 md:right-1.5 md:size-7"
                         >
                           <IconX size={14} />
                         </IconButton>
@@ -831,25 +855,31 @@ export function GraphView(props: GraphViewProps): JSX.Element {
               <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start">
                 {/* Interactive Graph Canvas */}
                 <Card class="overflow-hidden">
-                  <div class="relative bg-card">
-                    {/* Focus Neighborhood Banner */}
-                    <Show when={focusNeighborhood() && selectedNode()}>
-                      {(sel) => (
-                        <div class="absolute top-3 left-3 z-10 flex items-center gap-2 rounded-lg border border-primary/40 bg-card/95 px-2.5 py-1.5 text-xs shadow-sm backdrop-blur-sm">
-                          <span class="font-medium text-foreground">
-                            Focused: {sel().term}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setFocusNeighborhood(false)}
-                            class="rounded px-1.5 py-0.5 font-semibold text-primary hover:bg-primary/10"
-                          >
-                            Show all
-                          </button>
-                        </div>
-                      )}
-                    </Show>
+                  {/* Dedicated Focus Neighborhood Banner (never overlaps zoom controls on mobile) */}
+                  <Show when={focusNeighborhood() && selectedNode()}>
+                    {(sel) => (
+                      <div
+                        data-testid="graph-focus-banner"
+                        class="flex flex-wrap items-center justify-between gap-2 border-b border-primary/30 bg-primary/10 px-3.5 py-2 text-xs"
+                      >
+                        <span class="min-w-0 truncate font-medium text-foreground">
+                          Focused neighborhood: {sel().term}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setFocusNeighborhood(false)}
+                          class="min-h-[44px] shrink-0 px-3 text-xs md:min-h-[30px]"
+                          data-testid="graph-show-all-btn"
+                        >
+                          Show all
+                        </Button>
+                      </div>
+                    )}
+                  </Show>
 
+                  <div class="relative bg-card">
                     {/* Pan & Zoom Controls */}
                     <div
                       class="absolute top-3 right-3 z-10 flex items-center gap-1 rounded-lg border border-border bg-card/90 p-1 shadow-sm backdrop-blur-sm"
@@ -885,6 +915,16 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                     <svg
                       ref={(el) => {
                         svgEl = el;
+                        canvasResizeObserver?.disconnect();
+                        const updateWidth = () => {
+                          const w = el.getBoundingClientRect().width;
+                          if (w > 0) setCanvasClientWidth(w);
+                        };
+                        updateWidth();
+                        if (typeof ResizeObserver !== "undefined") {
+                          canvasResizeObserver = new ResizeObserver(updateWidth);
+                          canvasResizeObserver.observe(el);
+                        }
                       }}
                       data-testid="concept-graph-canvas"
                       viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
@@ -1023,10 +1063,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                             const isFocused = () => focusedNodeId() === node.id;
                             const isNeighbor = () => selectedNeighborIds().has(node.id);
                             const dimmed = () => isNodeDimmed(node);
-                            const hasVisibleBridge = () =>
-                              (adjacencyByNodeId().get(node.id) ?? []).some(
-                                (item) => item.edge.crossDomain,
-                              );
+                            const hasVisibleBridge = () => visibleBridgeNodeIds().has(node.id);
                             const accent = getDomainAccentColor(node.domainColor);
 
                             return (
@@ -1056,8 +1093,12 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                                   }
                                 }}
                               >
-                                {/* Generous invisible touch hit area for mobile ergonomics */}
-                                <circle r={Math.max(r() + 14, 30)} fill="transparent" />
+                                {/* Viewport-aware transparent hit area (>= 44px on mobile & desktop) */}
+                                <circle
+                                  data-testid="graph-node-hit"
+                                  r={nodeHitRadius(r())}
+                                  fill="transparent"
+                                />
 
                                 {/* Visible keyboard focus indicator (WCAG 2.4.7) */}
                                 <Show when={isFocused()}>
@@ -1247,13 +1288,14 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                               <IconButton
                                 label="Clear selection"
                                 variant="ghost"
-                                size="xs"
+                                size="sm"
                                 onClick={() => {
                                   setSelectedNodeId(null);
                                   setFocusNeighborhood(false);
                                 }}
+                                class="md:size-7"
                               >
-                                <IconX size={13} />
+                                <IconX size={14} />
                               </IconButton>
                             </div>
                           </div>
@@ -1447,7 +1489,12 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       <Sheet
         open={Boolean(inspectCard())}
         onOpenChange={(open) => {
-          if (!open) setInspectCard(null);
+          if (!open) {
+            inspectAbort?.abort();
+            inspectAbort = null;
+            setInspectLoading(false);
+            setInspectCard(null);
+          }
         }}
       >
         <SheetContent side="right" class="flex w-[min(94vw,30rem)] flex-col overflow-hidden p-0">
@@ -1578,8 +1625,9 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                       variant="outline"
                       size="sm"
                       onClick={() => {
+                        const domainSlug = card().domainSlug;
                         setInspectCard(null);
-                        props.onStudyDomain(card().domainSlug);
+                        props.onStudyDomain(domainSlug);
                       }}
                       class="gap-1.5"
                     >

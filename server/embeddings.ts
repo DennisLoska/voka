@@ -193,7 +193,8 @@ interface EnsureEmbeddingsOutcome {
   reusedCards: number;
 }
 
-const inFlightByDb = new WeakMap<Database, Promise<EnsureEmbeddingsOutcome>>();
+const activeReadByDb = new WeakMap<Database, Promise<EnsureEmbeddingsOutcome>>();
+const forceQueueTailByDb = new WeakMap<Database, Promise<void>>();
 
 const STOPWORDS = new Set([
   "a", "about", "above", "after", "again", "against", "all", "also", "am", "an", "and", "any",
@@ -720,8 +721,9 @@ function loadStoredEmbeddings(db: Database): Map<number, CardEmbeddingRow> {
 }
 
 /**
- * Persists embeddings atomically, filtering against live card rows inside the transaction
- * so concurrent `DELETE FROM cards` operations can never trigger a foreign-key violation.
+ * Persists embeddings atomically, verifying both card existence and current content_hash
+ * inside the SQLite transaction so concurrent DELETEs never fail FK checks and concurrent
+ * edits never get overwritten by stale pre-edit vectors.
  */
 function persistEmbeddings(
   db: Database,
@@ -729,14 +731,13 @@ function persistEmbeddings(
   entries: ReadonlyArray<IndexedCardVector>,
   replaceAll: boolean,
   updatedAt: string,
-): { persistedIds: Set<number> } {
+): { persistedIds: Set<number>; skippedStaleOrDeleted: number } {
   const writeTx = db.transaction(() => {
-    const liveIds = new Set(
-      db
-        .query<{ id: number }, []>("SELECT id FROM cards")
-        .all()
-        .map((r) => r.id),
-    );
+    const liveCards = loadAllCardsForEmbedding(db);
+    const liveHashById = new Map<number, string>();
+    for (const card of liveCards) {
+      liveHashById.set(card.id, computeCardContentHash(card));
+    }
 
     if (replaceAll) {
       db.prepare("DELETE FROM card_embeddings").run();
@@ -758,8 +759,13 @@ function persistEmbeddings(
     `);
 
     const persistedIds = new Set<number>();
+    let skippedStaleOrDeleted = 0;
     for (const entry of entries) {
-      if (!liveIds.has(entry.cardId)) continue;
+      const currentHash = liveHashById.get(entry.cardId);
+      if (currentHash === undefined || currentHash !== entry.contentHash) {
+        skippedStaleOrDeleted += 1;
+        continue;
+      }
       upsertStmt.run(
         entry.cardId,
         meta.backend,
@@ -780,7 +786,7 @@ function persistEmbeddings(
         updated_at = excluded.updated_at
     `).run(KEY_EMBEDDINGS_META, JSON.stringify(meta), updatedAt);
 
-    return { persistedIds };
+    return { persistedIds, skippedStaleOrDeleted };
   });
 
   return writeTx();
@@ -788,7 +794,11 @@ function persistEmbeddings(
 
 async function runEnsureCardEmbeddings(
   db: Database,
-  options: EmbeddingServiceOptions & { forceReindex?: boolean; preferCachedOnRead?: boolean } = {},
+  options: EmbeddingServiceOptions & {
+    forceReindex?: boolean;
+    preferCachedOnRead?: boolean;
+    convergenceDepth?: number;
+  } = {},
 ): Promise<EnsureEmbeddingsOutcome> {
   const env = options.env ?? process.env;
   const getNow = options.now ?? (() => new Date());
@@ -1066,19 +1076,39 @@ async function runEnsureCardEmbeddings(
         nowIso,
       );
 
-      // Reload current live cards so deleted cards are excluded from the returned snapshot.
+      // Reload current live cards and validate hashes so concurrent edits/additions
+      // during the async LM Studio fetch are immediately indexed rather than returning stale results.
       const liveCards = loadAllCardsForEmbedding(db);
       const vectorsByCardId = new Map<number, number[]>();
       let latestUpdatedAt: string | null = null;
       const entryById = new Map(combinedEntries.map((e) => [e.cardId, e]));
+      let needsConvergence = false;
+
       for (const card of liveCards) {
         const entry = entryById.get(card.id);
-        if (entry && (persistedIds.has(card.id) || lmOutcome.reused.has(card.id))) {
+        const liveHash = computeCardContentHash(card);
+        if (
+          entry &&
+          entry.contentHash === liveHash &&
+          (persistedIds.has(card.id) || lmOutcome.reused.has(card.id))
+        ) {
           vectorsByCardId.set(card.id, entry.vector);
           if (!latestUpdatedAt || entry.updatedAt > latestUpdatedAt) {
             latestUpdatedAt = entry.updatedAt;
           }
+        } else {
+          needsConvergence = true;
         }
+      }
+
+      const depth = options.convergenceDepth ?? 0;
+      if (needsConvergence && depth < 2) {
+        return runEnsureCardEmbeddings(db, {
+          ...options,
+          forceReindex: false,
+          preferCachedOnRead: false,
+          convergenceDepth: depth + 1,
+        });
       }
 
       return {
@@ -1178,31 +1208,49 @@ async function runEnsureCardEmbeddings(
 
 /**
  * Ensures every card in SQLite has an up-to-date embedding in a uniform vector space.
- * Coalesces concurrent non-forced calls per Database to prevent duplicate LM Studio calls
- * and competing write transactions.
+ * Coalesces concurrent non-forced reads per Database and strictly serializes forced
+ * reindexes through a per-Database queue so an older request can never overwrite a newer one.
  */
 export async function ensureCardEmbeddings(
   db: Database,
   options: EmbeddingServiceOptions & { forceReindex?: boolean; preferCachedOnRead?: boolean } = {},
 ): Promise<EnsureEmbeddingsOutcome> {
-  const existing = inFlightByDb.get(db);
-  if (existing) {
-    if (!options.forceReindex) {
-      return existing;
+  if (!options.forceReindex) {
+    const activeRead = activeReadByDb.get(db);
+    if (activeRead) {
+      return activeRead;
     }
-    // Wait for prior in-flight operation to settle before running a forced reindex.
-    await existing.catch(() => undefined);
   }
 
-  const promise = runEnsureCardEmbeddings(db, options);
-  inFlightByDb.set(db, promise);
-  try {
-    return await promise;
-  } finally {
-    if (inFlightByDb.get(db) === promise) {
-      inFlightByDb.delete(db);
+  const prevTail = forceQueueTailByDb.get(db) ?? Promise.resolve();
+  let releaseTail!: () => void;
+  const nextTail = new Promise<void>((resolve) => {
+    releaseTail = resolve;
+  });
+  forceQueueTailByDb.set(db, nextTail);
+
+  const runPromise = (async (): Promise<EnsureEmbeddingsOutcome> => {
+    await prevTail.catch(() => undefined);
+    try {
+      return await runEnsureCardEmbeddings(db, options);
+    } finally {
+      releaseTail();
+      if (forceQueueTailByDb.get(db) === nextTail) {
+        forceQueueTailByDb.delete(db);
+      }
     }
+  })();
+
+  if (!options.forceReindex) {
+    activeReadByDb.set(db, runPromise);
+    runPromise.finally(() => {
+      if (activeReadByDb.get(db) === runPromise) {
+        activeReadByDb.delete(db);
+      }
+    });
   }
+
+  return runPromise;
 }
 
 /** Triggers explicit embedding reindexing via LM Studio (if reachable) or local semantic fallback. */
