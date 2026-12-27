@@ -1553,8 +1553,8 @@ export async function runVisualVerification(
             passed: recallIncorrectFailures.length === 0,
           });
 
-          // 2c. Active Recall: celebratory correct explanation flip + cancellable Auto-Easy
-          currentView = "recall-correct";
+          // 2c. Review card-back History sidebar trigger (pauses active Auto-Easy & displays both saved attempts)
+          currentView = "review-recall-history";
           diagnostics.reset();
           // Flip back to front face via the semantic flip-back header button
           await page.locator('[data-testid="flashcard-flip-back"]').click();
@@ -1563,6 +1563,134 @@ export async function runVisualVerification(
           const authoritativeExplanation =
             (await fetchCardDefinitionByTerm(server.baseUrl, reviewCardTerm)) ||
             "Single-object consistency guarantee where every subsequent read observes a completed write value.";
+          const expectedCorrectSnippet = authoritativeExplanation.trim().slice(0, 40);
+
+          await recallInputLocator.fill(authoritativeExplanation);
+          await page.locator('[data-testid="active-recall-submit"]').click();
+          await page
+            .locator('[data-testid="active-recall-feedback"][data-verdict="correct"]')
+            .waitFor({ state: "visible" });
+          await page.locator('[data-testid="auto-easy-banner"]').waitFor({ state: "visible" });
+
+          // Click History immediately while Auto-Easy is pending (no slow screenshot inside the 1800ms countdown).
+          const reviewHistoryBtn = page.locator('[data-testid="review-recall-history-btn"]');
+          await reviewHistoryBtn.waitFor({ state: "visible" });
+          const reviewHistoryBtnBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="review-recall-history-btn"]',
+          );
+          const autoEasyWasPendingBeforeHistory = await page
+            .locator('[data-testid="auto-easy-banner"]')
+            .isVisible();
+          await reviewHistoryBtn.click();
+
+          const reviewHistorySidebar = page.locator('[data-testid="recall-history-sidebar"]');
+          await reviewHistorySidebar.waitFor({ state: "visible" });
+          await reviewHistorySidebar
+            .locator('[data-testid="recall-history-item"]')
+            .first()
+            .waitFor({ state: "visible" });
+          await waitForFiniteAnimations(page, '[data-testid="recall-history-sidebar"]');
+
+          const reviewHistoryItemCount = await reviewHistorySidebar
+            .locator('[data-testid="recall-history-item"]')
+            .count();
+          const reviewHistoryInputs = await reviewHistorySidebar
+            .locator('[data-testid="recall-history-user-input"]')
+            .allTextContents();
+          const reviewHistoryFeedbacks = await reviewHistorySidebar
+            .locator('[data-testid="recall-history-feedback"]')
+            .allTextContents();
+          const reviewHistorySummaryVisible = await reviewHistorySidebar
+            .locator('[data-testid="recall-history-summary"]')
+            .isVisible();
+          const autoEasyPausedByHistory = await page
+            .locator('[data-testid="auto-easy-paused"]')
+            .isVisible();
+          const reviewHistoryLayout = await measureLayoutMetrics(page);
+          const reviewHistoryDiag = diagnostics.snapshot();
+          const reviewHistoryFailures = evaluateBaseFailures(
+            reviewHistoryLayout,
+            theme,
+            reviewHistoryDiag,
+          );
+
+          if (viewport.isMobile && (!reviewHistoryBtnBox || reviewHistoryBtnBox.height < 44)) {
+            reviewHistoryFailures.push(
+              `Mobile Review History link button height < 44px: ${JSON.stringify(reviewHistoryBtnBox)}`,
+            );
+          }
+          if (!autoEasyWasPendingBeforeHistory) {
+            reviewHistoryFailures.push(
+              "Expected Auto-Easy banner to be actively pending immediately before clicking Review History",
+            );
+          }
+          if (!autoEasyPausedByHistory) {
+            reviewHistoryFailures.push(
+              "Opening Review Recall History sidebar did not pause active Auto-Easy countdown",
+            );
+          }
+          if (reviewHistoryItemCount < 2) {
+            reviewHistoryFailures.push(
+              `Expected >= 2 recall attempts in Review History sidebar, found ${reviewHistoryItemCount}`,
+            );
+          }
+          if (!reviewHistoryInputs.some((t) => t.includes("unrelated kitchen recipe 1234"))) {
+            reviewHistoryFailures.push(
+              "Review Recall History sidebar missing learner's saved incorrect typed explanation",
+            );
+          }
+          if (!reviewHistoryInputs.some((t) => t.includes(expectedCorrectSnippet))) {
+            reviewHistoryFailures.push(
+              `Review Recall History sidebar missing learner's saved correct explanation snippet ("${expectedCorrectSnippet}")`,
+            );
+          }
+          if (!reviewHistoryFeedbacks.some((t) => t.trim().length > 10)) {
+            reviewHistoryFailures.push(
+              "Review Recall History sidebar missing AI grading feedback",
+            );
+          }
+          if (!reviewHistorySummaryVisible) {
+            reviewHistoryFailures.push(
+              "Review Recall History sidebar missing strengths/weaknesses summary strip",
+            );
+          }
+
+          const reviewHistoryShotPath = join(
+            outDir,
+            `review-recall-history-${viewport.name}-${theme.name}.png`,
+          );
+          await page.screenshot({ path: reviewHistoryShotPath });
+
+          checks.push({
+            id: `review-recall-history-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "review-recall-history",
+            screenshot: toRepoRelativePath(reviewHistoryShotPath, repoRoot),
+            layout: reviewHistoryLayout,
+            ...reviewHistoryDiag,
+            assertions: {
+              attemptCount: reviewHistoryItemCount,
+              summaryVisible: reviewHistorySummaryVisible,
+              autoEasyWasPendingBeforeHistory,
+              autoEasyPaused: autoEasyPausedByHistory,
+              buttonHeight: reviewHistoryBtnBox?.height ?? 0,
+            },
+            failures: reviewHistoryFailures,
+            passed: reviewHistoryFailures.length === 0,
+          });
+
+          // Close Review Recall History sidebar cleanly before capturing the celebratory recall-correct view.
+          await page.keyboard.press("Escape");
+          await reviewHistorySidebar.waitFor({ state: "hidden" });
+
+          // 2d. Active Recall: celebratory correct explanation flip + cancellable Auto-Easy
+          currentView = "recall-correct";
+          diagnostics.reset();
+          await page.locator('[data-testid="flashcard-flip-back"]').click();
+          await waitForFiniteAnimations(page, '[data-testid="review-flashcard"]');
+
           await recallInputLocator.fill(authoritativeExplanation);
           await page.locator('[data-testid="active-recall-submit"]').click();
           await page
@@ -1628,110 +1756,6 @@ export async function runVisualVerification(
             failures: recallCorrectFailures,
             passed: recallCorrectFailures.length === 0,
           });
-
-          // 2d. Review card-back History sidebar trigger (pauses Auto-Easy & displays saved attempts)
-          currentView = "review-recall-history";
-          diagnostics.reset();
-          const reviewHistoryBtn = page.locator('[data-testid="review-recall-history-btn"]');
-          await reviewHistoryBtn.waitFor({ state: "visible" });
-          const reviewHistoryBtnBox = await getBoundingBoxSummary(
-            page,
-            '[data-testid="review-recall-history-btn"]',
-          );
-          const autoEasyWasPendingBeforeHistory = await page
-            .locator('[data-testid="auto-easy-banner"]')
-            .isVisible();
-          await reviewHistoryBtn.click();
-
-          const reviewHistorySidebar = page.locator('[data-testid="recall-history-sidebar"]');
-          await reviewHistorySidebar.waitFor({ state: "visible" });
-          await reviewHistorySidebar
-            .locator('[data-testid="recall-history-item"]')
-            .first()
-            .waitFor({ state: "visible" });
-          await waitForFiniteAnimations(page, '[data-testid="recall-history-sidebar"]');
-
-          const reviewHistoryItemCount = await reviewHistorySidebar
-            .locator('[data-testid="recall-history-item"]')
-            .count();
-          const reviewHistoryInputs = await reviewHistorySidebar
-            .locator('[data-testid="recall-history-user-input"]')
-            .allTextContents();
-          const reviewHistoryFeedbacks = await reviewHistorySidebar
-            .locator('[data-testid="recall-history-feedback"]')
-            .allTextContents();
-          const reviewHistorySummaryVisible = await reviewHistorySidebar
-            .locator('[data-testid="recall-history-summary"]')
-            .isVisible();
-          const autoEasyPausedByHistory = autoEasyWasPendingBeforeHistory
-            ? await page.locator('[data-testid="auto-easy-paused"]').isVisible()
-            : true;
-          const reviewHistoryLayout = await measureLayoutMetrics(page);
-          const reviewHistoryDiag = diagnostics.snapshot();
-          const reviewHistoryFailures = evaluateBaseFailures(
-            reviewHistoryLayout,
-            theme,
-            reviewHistoryDiag,
-          );
-
-          if (viewport.isMobile && (!reviewHistoryBtnBox || reviewHistoryBtnBox.height < 44)) {
-            reviewHistoryFailures.push(
-              `Mobile Review History link button height < 44px: ${JSON.stringify(reviewHistoryBtnBox)}`,
-            );
-          }
-          if (reviewHistoryItemCount < 2) {
-            reviewHistoryFailures.push(
-              `Expected >= 2 recall attempts in Review History sidebar, found ${reviewHistoryItemCount}`,
-            );
-          }
-          if (!reviewHistoryInputs.some((t) => t.includes("unrelated kitchen recipe 1234"))) {
-            reviewHistoryFailures.push(
-              "Review Recall History sidebar missing learner's saved typed explanation",
-            );
-          }
-          if (!reviewHistoryFeedbacks.some((t) => t.trim().length > 10)) {
-            reviewHistoryFailures.push(
-              "Review Recall History sidebar missing AI grading feedback",
-            );
-          }
-          if (!reviewHistorySummaryVisible) {
-            reviewHistoryFailures.push(
-              "Review Recall History sidebar missing strengths/weaknesses summary strip",
-            );
-          }
-          if (!autoEasyPausedByHistory) {
-            reviewHistoryFailures.push(
-              "Opening Review Recall History sidebar did not pause active Auto-Easy countdown",
-            );
-          }
-
-          const reviewHistoryShotPath = join(
-            outDir,
-            `review-recall-history-${viewport.name}-${theme.name}.png`,
-          );
-          await page.screenshot({ path: reviewHistoryShotPath });
-
-          checks.push({
-            id: `review-recall-history-${viewport.name}-${theme.name}`,
-            viewport: viewport.name,
-            theme: theme.name,
-            view: "review-recall-history",
-            screenshot: toRepoRelativePath(reviewHistoryShotPath, repoRoot),
-            layout: reviewHistoryLayout,
-            ...reviewHistoryDiag,
-            assertions: {
-              attemptCount: reviewHistoryItemCount,
-              summaryVisible: reviewHistorySummaryVisible,
-              autoEasyPaused: autoEasyPausedByHistory,
-              buttonHeight: reviewHistoryBtnBox?.height ?? 0,
-            },
-            failures: reviewHistoryFailures,
-            passed: reviewHistoryFailures.length === 0,
-          });
-
-          // Close Review Recall History sidebar cleanly before navigating to Glossary.
-          await page.keyboard.press("Escape");
-          await reviewHistorySidebar.waitFor({ state: "hidden" });
 
           // 3. Glossary view
           currentView = "glossary";
@@ -1912,7 +1936,12 @@ export async function runVisualVerification(
           }
           if (!glossaryHistoryInputs.some((t) => t.includes("unrelated kitchen recipe 1234"))) {
             glossaryHistoryFailures.push(
-              "Glossary Recall History sidebar missing learner's typed input from Review",
+              "Glossary Recall History sidebar missing learner's incorrect typed input from Review",
+            );
+          }
+          if (!glossaryHistoryInputs.some((t) => t.includes(expectedCorrectSnippet))) {
+            glossaryHistoryFailures.push(
+              `Glossary Recall History sidebar missing learner's correct explanation snippet ("${expectedCorrectSnippet}")`,
             );
           }
           if (!glossaryHistoryFeedbacks.some((t) => t.trim().length > 10)) {

@@ -85,6 +85,7 @@ export function RecallHistorySidebar(props: RecallHistorySidebarProps): JSX.Elem
   const [loading, setLoading] = createSignal(false);
   const [loadingMore, setLoadingMore] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = createSignal<string | null>(null);
 
   let fetchAbort: AbortController | null = null;
   let loadMoreAbort: AbortController | null = null;
@@ -101,6 +102,7 @@ export function RecallHistorySidebar(props: RecallHistorySidebarProps): JSX.Elem
     fetchAbort = controller;
     setLoading(true);
     setError(null);
+    setLoadMoreError(null);
 
     try {
       const res = await fetchCardRecallHistory(
@@ -133,6 +135,7 @@ export function RecallHistorySidebar(props: RecallHistorySidebarProps): JSX.Elem
     const controller = new AbortController();
     loadMoreAbort = controller;
     setLoadingMore(true);
+    setLoadMoreError(null);
 
     try {
       const res = await fetchCardRecallHistory(
@@ -151,7 +154,7 @@ export function RecallHistorySidebar(props: RecallHistorySidebarProps): JSX.Elem
       props.onLoadedCount?.(cardId, res.total);
     } catch (err) {
       if (controller.signal.aborted || epoch !== fetchEpoch) return;
-      setError(err instanceof Error ? err.message : "Failed to load more attempts");
+      setLoadMoreError(err instanceof Error ? err.message : "Failed to load more attempts");
     } finally {
       if (!controller.signal.aborted && epoch === fetchEpoch) {
         setLoadingMore(false);
@@ -167,12 +170,14 @@ export function RecallHistorySidebar(props: RecallHistorySidebarProps): JSX.Elem
       loadMoreAbort?.abort();
       setLoading(false);
       setLoadingMore(false);
+      setLoadMoreError(null);
       return;
     }
     setAttempts([]);
     setSummary(null);
     setTotal(0);
-    setResolvedTerm(props.cardTerm);
+    setResolvedTerm("");
+    setLoadMoreError(null);
     void loadInitial(cardId);
   });
 
@@ -420,6 +425,28 @@ export function RecallHistorySidebar(props: RecallHistorySidebarProps): JSX.Elem
                         )}
                       </For>
                     </div>
+
+                    <Show when={loadMoreError()}>
+                      {(msg) => (
+                        <Alert variant="destructive" data-testid="recall-history-load-more-error">
+                          <IconAlert size={16} />
+                          <AlertTitle>Could not load more attempts</AlertTitle>
+                          <AlertDescription class="flex flex-wrap items-center justify-between gap-2">
+                            <span class="break-words">{msg()}</span>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void loadMore()}
+                              class="min-h-[44px] md:min-h-[32px]"
+                            >
+                              <IconRefresh size={14} />
+                              Retry
+                            </Button>
+                          </AlertDescription>
+                        </Alert>
+                      )}
+                    </Show>
 
                     <Show when={attempts().length < total()}>
                       <div class="pt-1 pb-2">

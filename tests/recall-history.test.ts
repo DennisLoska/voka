@@ -381,11 +381,43 @@ describe("findCardIdByTerm and get_card_recall_history tool", () => {
         expect(byTermRes.total).toBe(0);
       }
 
-      // Ambiguous term returns helpful candidate list
+      // Ambiguous term returns helpful candidate list with card IDs
       const ambiguousRes = await tutorTool.run({ term: "Write" }, { activeCardId: linearizabilityId });
       expect(ambiguousRes.found).toBe(false);
       if (!ambiguousRes.found) {
         expect(ambiguousRes.candidates?.length).toBeGreaterThanOrEqual(2);
+        expect(ambiguousRes.candidates?.every((c) => /\(id: \d+\)$/.test(c))).toBe(true);
+      }
+
+      // activityLabel safely handles malformed/non-string raw args and truncates long terms
+      expect(tutorTool.resolveActivityLabel(null)).toBe("Checking active recall history");
+      expect(tutorTool.resolveActivityLabel({ term: 12345 })).toBe("Checking active recall history");
+      const longLabel = tutorTool.resolveActivityLabel({ term: "A".repeat(120) });
+      expect(longLabel).toBe(`Checking recall history for ${"A".repeat(57)}...`);
+
+      // getCardRecallHistory guards NaN / Infinity limit & offset safely
+      const safeBounded = getCardRecallHistory(db, linearizabilityId, {
+        limit: Number.NaN,
+        offset: Number.POSITIVE_INFINITY,
+      });
+      expect(safeBounded?.attempts).toHaveLength(1);
+
+      // Tool caps per-attempt userInput to 500 chars while SQLite/REST keeps full input
+      const longUserInput = "x".repeat(750);
+      recordRecallAttempt(db, {
+        cardId: walId,
+        userInput: longUserInput,
+        correct: false,
+        verdict: "incorrect",
+        feedback: "Too verbose.",
+      });
+      const fullHistory = getCardRecallHistory(db, walId)!;
+      expect(fullHistory.attempts[0]!.userInput.length).toBe(750);
+      const cappedToolRes = await tutorTool.run({ cardId: walId }, { activeCardId: linearizabilityId });
+      expect(cappedToolRes.found).toBe(true);
+      if (cappedToolRes.found) {
+        expect(cappedToolRes.attempts[0]!.userInput.length).toBe(500);
+        expect(cappedToolRes.attempts[0]!.userInput.endsWith("...")).toBe(true);
       }
 
       // Missing cardId returns found: false

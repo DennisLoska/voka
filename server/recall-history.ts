@@ -81,6 +81,13 @@ const MAX_HISTORY_LIMIT = 100;
 const DEFAULT_TOOL_LIMIT = 10;
 const MAX_TOOL_LIMIT = 50;
 const MAX_SUMMARY_POINTS = 5;
+const MAX_TOOL_ACTIVITY_TERM_CHARS = 60;
+const MAX_TOOL_USER_INPUT_CHARS = 500;
+
+function truncateToolUserInput(value: string): string {
+  if (value.length <= MAX_TOOL_USER_INPUT_CHARS) return value;
+  return `${value.slice(0, MAX_TOOL_USER_INPUT_CHARS - 3)}...`;
+}
 
 function parseStringArrayJson(raw: string): string[] {
   try {
@@ -291,9 +298,15 @@ export function getCardRecallHistory(
     .get(cardId);
   if (!card) return null;
 
-  const rawLimit = options.limit ?? DEFAULT_HISTORY_LIMIT;
+  const rawLimit =
+    typeof options.limit === "number" && Number.isFinite(options.limit)
+      ? options.limit
+      : DEFAULT_HISTORY_LIMIT;
   const limit = Math.max(1, Math.min(MAX_HISTORY_LIMIT, Math.trunc(rawLimit)));
-  const rawOffset = options.offset ?? 0;
+  const rawOffset =
+    typeof options.offset === "number" && Number.isFinite(options.offset)
+      ? options.offset
+      : 0;
   const offset = Math.max(0, Math.trunc(rawOffset));
 
   const allSummaryRows = db
@@ -391,7 +404,7 @@ function resolveCardByTerm(db: Database, rawTerm: string): TermLookupResolution 
   if (partialRows.length > 1) {
     return {
       cardId: null,
-      ambiguousTerms: partialRows.slice(0, 5).map((r) => r.term),
+      ambiguousTerms: partialRows.slice(0, 5).map((r) => `${r.term} (id: ${r.id})`),
     };
   }
 
@@ -477,10 +490,18 @@ export function createGetCardRecallHistoryTool<TCtx = unknown>(
     name: "get_card_recall_history",
     description:
       "Fetches a learner's saved active-recall typed answers and AI grading feedback for a specific vocabulary card (by cardId or term) along with accuracy summary, strengths (recentMatchedPoints), and recurring weaknesses (recurringMissingPoints).",
-    activityLabel: (input) =>
-      input.term
-        ? `Checking recall history for ${input.term}`
-        : "Checking active recall history",
+    activityLabel: (input) => {
+      const rawTerm =
+        input && typeof input === "object" && typeof input.term === "string"
+          ? input.term.trim()
+          : "";
+      if (!rawTerm) return "Checking active recall history";
+      const displayTerm =
+        rawTerm.length > MAX_TOOL_ACTIVITY_TERM_CHARS
+          ? `${rawTerm.slice(0, MAX_TOOL_ACTIVITY_TERM_CHARS - 3)}...`
+          : rawTerm;
+      return `Checking recall history for ${displayTerm}`;
+    },
     input: {
       safeParse: parseRecallHistoryToolInput,
     },
@@ -553,6 +574,10 @@ export function createGetCardRecallHistoryTool<TCtx = unknown>(
       return {
         found: true,
         ...history,
+        attempts: history.attempts.map((attempt) => ({
+          ...attempt,
+          userInput: truncateToolUserInput(attempt.userInput),
+        })),
       };
     },
     summarize(result) {
