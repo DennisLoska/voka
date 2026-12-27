@@ -2937,6 +2937,8 @@ export async function runVisualVerification(
           // 5b. Stats Custom Date Range Picker check
           currentView = "stats-custom-range";
           diagnostics.reset();
+          await navigateToRoute(page, viewport, "Stats");
+          await page.locator('[data-testid="stats-period-select"]').waitFor({ state: "visible" });
           await selectStatsPeriod(page, "Custom range");
           await page.locator('[data-testid="stats-custom-range"]').waitFor({ state: "visible" });
           await page.locator('[data-testid="stats-activity-card"]').scrollIntoViewIfNeeded();
