@@ -551,6 +551,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   };
 
   const clearSelection = () => {
+    cancelPendingFocusTap();
     setSelectedNodeId(null);
     setFocusNeighborhood(false);
     setFullscreenSidebarTab("bridges");
@@ -572,6 +573,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       if (controller.signal.aborted) return;
       setGraph(data);
       cancelZoomAnimation();
+      cancelPendingFocusTap();
       setManualCamera(null);
 
       if (syncThreshold || !initializedThreshold) {
@@ -968,6 +970,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       selectedNode()?.id;
     }
     cancelZoomAnimation();
+    cancelPendingFocusTap();
     setManualCamera(null);
   });
 
@@ -998,8 +1001,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   // preserving 0px cursor-anchor drift during double-click and wheel zoom even near canvas edges).
   const effectiveCamera = createMemo(() => manualCamera() ?? fitCamera());
 
-  // Reconcile manual camera scale across viewport/canvas resizes so relative zoom stays within
-  // [MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM] and the visible world center stays steady.
+  // Reconcile manual camera scale across viewport/canvas resizes and breakpoint padding changes
+  // so relative zoom stays within [MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM] and world center stays steady.
   createEffect(() => {
     const size = canvasSize();
     const nextFitScale = fitCamera().scale;
@@ -1007,7 +1010,13 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     prevResizeMetrics = { width: size.width, height: size.height, fitScale: nextFitScale };
 
     if (!prev) return;
-    if (prev.width === size.width && prev.height === size.height) return;
+    if (
+      prev.width === size.width &&
+      prev.height === size.height &&
+      Math.abs(prev.fitScale - nextFitScale) < 1e-6
+    ) {
+      return;
+    }
 
     const currentManual = untrack(manualCamera);
     if (!currentManual) return;
@@ -1270,6 +1279,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   };
 
   const selectNode = (id: number) => {
+    cancelPendingFocusTap();
     // Capture membership before synchronous SolidJS signal updates recompute visibleNodeIdSet.
     const inDomainScope = domainScopedNodeIds().has(id);
     const wasVisible = visibleNodeIdSet().has(id);
@@ -1319,6 +1329,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       pinchGesture = null;
       setDragging(true);
     } else if (activePointers.size === 2) {
+      cancelPendingFocusTap();
       const [p1, p2] = [...activePointers.values()];
       if (p1 && p2) {
         setHoveredNodeId(null);
