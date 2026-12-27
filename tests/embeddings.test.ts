@@ -813,6 +813,8 @@ describe("Graph & Related REST endpoints", () => {
       const res = await reindexCardEmbeddings(db, { env: {}, fetchFn: mutatingFetch, force: true });
       expect(callNum).toBe(2);
       expect(res.totalCards).toBe(3);
+      expect(res.indexedCards).toBe(3);
+      expect(res.reusedCards).toBe(0);
       expect(res.backend).toBe("lmstudio");
 
       // Confirm Alpha has the updated [0,1,0] vector and Gamma is indexed too.
@@ -897,6 +899,31 @@ describe("Graph & Related REST endpoints", () => {
       expect(stored?.vector_json).toBe("[0,0,1]");
     } finally {
       db.close();
+    }
+  });
+
+  test("non-forced read failure rejects cleanly without unhandled promise rejections", async () => {
+    const db = openDb(":memory:");
+    db.close();
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let threw = false;
+      try {
+        await getConceptGraph(db, {}, { env: {} });
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
+      // Flush microtask/macrotask queues so any detached .finally() rejection would surface.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
     }
   });
 });

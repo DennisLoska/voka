@@ -798,6 +798,7 @@ async function runEnsureCardEmbeddings(
     forceReindex?: boolean;
     preferCachedOnRead?: boolean;
     convergenceDepth?: number;
+    accumulatedIndexedIds?: Set<number>;
   } = {},
 ): Promise<EnsureEmbeddingsOutcome> {
   const env = options.env ?? process.env;
@@ -1101,6 +1102,13 @@ async function runEnsureCardEmbeddings(
         }
       }
 
+      const indexedIds = new Set<number>(options.accumulatedIndexedIds);
+      for (const entry of lmOutcome.newEntries) {
+        if (persistedIds.has(entry.cardId)) {
+          indexedIds.add(entry.cardId);
+        }
+      }
+
       const depth = options.convergenceDepth ?? 0;
       if (needsConvergence && depth < 2) {
         return runEnsureCardEmbeddings(db, {
@@ -1108,14 +1116,20 @@ async function runEnsureCardEmbeddings(
           forceReindex: false,
           preferCachedOnRead: false,
           convergenceDepth: depth + 1,
+          accumulatedIndexedIds: indexedIds,
         });
       }
+
+      const liveIndexedCount = liveCards.filter((c) => indexedIds.has(c.id)).length;
+      const liveReusedCount = [...lmOutcome.reused.keys()].filter(
+        (id) => vectorsByCardId.has(id) && !indexedIds.has(id),
+      ).length;
 
       return {
         cards: liveCards,
         vectorsByCardId,
-        indexedCards: lmOutcome.newEntries.filter((e) => persistedIds.has(e.cardId)).length,
-        reusedCards: [...lmOutcome.reused.keys()].filter((id) => vectorsByCardId.has(id)).length,
+        indexedCards: liveIndexedCount,
+        reusedCards: liveReusedCount,
         status: {
           backend: "lmstudio",
           model: lmOutcome.resolvedModel,
@@ -1229,7 +1243,8 @@ export async function ensureCardEmbeddings(
   });
   forceQueueTailByDb.set(db, nextTail);
 
-  const runPromise = (async (): Promise<EnsureEmbeddingsOutcome> => {
+  let runPromise!: Promise<EnsureEmbeddingsOutcome>;
+  runPromise = (async (): Promise<EnsureEmbeddingsOutcome> => {
     await prevTail.catch(() => undefined);
     try {
       return await runEnsureCardEmbeddings(db, options);
@@ -1238,16 +1253,14 @@ export async function ensureCardEmbeddings(
       if (forceQueueTailByDb.get(db) === nextTail) {
         forceQueueTailByDb.delete(db);
       }
+      if (!options.forceReindex && activeReadByDb.get(db) === runPromise) {
+        activeReadByDb.delete(db);
+      }
     }
   })();
 
   if (!options.forceReindex) {
     activeReadByDb.set(db, runPromise);
-    runPromise.finally(() => {
-      if (activeReadByDb.get(db) === runPromise) {
-        activeReadByDb.delete(db);
-      }
-    });
   }
 
   return runPromise;

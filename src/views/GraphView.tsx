@@ -106,7 +106,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   const [zoom, setZoom] = createSignal(1);
   const [pan, setPan] = createSignal({ x: 0, y: 0 });
   const [dragging, setDragging] = createSignal(false);
-  const [canvasClientWidth, setCanvasClientWidth] = createSignal(CANVAS_W);
+  const [canvasSize, setCanvasSize] = createSignal({ width: CANVAS_W, height: CANVAS_H });
 
   // Full Card Detail Sheet + AI Tutor
   const [inspectCard, setInspectCard] = createSignal<CardWithPreviewsDTO | null>(null);
@@ -227,6 +227,13 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     }
   };
 
+  const closeInspectSheet = () => {
+    inspectAbort?.abort();
+    inspectAbort = null;
+    setInspectLoading(false);
+    setInspectCard(null);
+  };
+
   const openFullCard = async (cardId: number) => {
     inspectAbort?.abort();
     const controller = new AbortController();
@@ -257,13 +264,12 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     tutorAbort?.abort();
     const controller = new AbortController();
     tutorAbort = controller;
+    const cachedCard = inspectCard()?.id === cardId ? inspectCard()! : null;
+    closeInspectSheet();
     try {
-      const full =
-        inspectCard()?.id === cardId
-          ? inspectCard()!
-          : await fetchCardById(cardId, controller.signal);
+      const full = cachedCard ?? (await fetchCardById(cardId, controller.signal));
       if (disposed || controller.signal.aborted) return;
-      setInspectCard(null);
+      closeInspectSheet();
       setTutorCard(full);
     } catch (err) {
       if (disposed || controller.signal.aborted) return;
@@ -403,10 +409,12 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     return ids;
   });
 
-  // Computes SVG-unit radius needed so every node hit target renders >= 44px across any viewport & zoom.
+  // Computes SVG-unit radius needed so every node hit target renders >= 44px at any viewport & zoom.
   const nodeHitRadius = (baseRadius: number) => {
-    const effectiveScale = (canvasClientWidth() / CANVAS_W) * zoom();
-    const minRadiusFor44Px = Math.ceil(23 / Math.max(0.25, effectiveScale));
+    const { width, height } = canvasSize();
+    const fitScale = Math.min(width / CANVAS_W, height / CANVAS_H);
+    const effectiveScale = Math.max(0.05, fitScale * zoom());
+    const minRadiusFor44Px = Math.ceil(23 / effectiveScale);
     return Math.max(baseRadius + 10, minRadiusFor44Px);
   };
 
@@ -916,13 +924,15 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                       ref={(el) => {
                         svgEl = el;
                         canvasResizeObserver?.disconnect();
-                        const updateWidth = () => {
-                          const w = el.getBoundingClientRect().width;
-                          if (w > 0) setCanvasClientWidth(w);
+                        const updateSize = () => {
+                          const rect = el.getBoundingClientRect();
+                          if (rect.width > 0 && rect.height > 0) {
+                            setCanvasSize({ width: rect.width, height: rect.height });
+                          }
                         };
-                        updateWidth();
+                        updateSize();
                         if (typeof ResizeObserver !== "undefined") {
-                          canvasResizeObserver = new ResizeObserver(updateWidth);
+                          canvasResizeObserver = new ResizeObserver(updateSize);
                           canvasResizeObserver.observe(el);
                         }
                       }}
@@ -1490,10 +1500,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
         open={Boolean(inspectCard())}
         onOpenChange={(open) => {
           if (!open) {
-            inspectAbort?.abort();
-            inspectAbort = null;
-            setInspectLoading(false);
-            setInspectCard(null);
+            closeInspectSheet();
           }
         }}
       >
@@ -1626,7 +1633,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                       size="sm"
                       onClick={() => {
                         const domainSlug = card().domainSlug;
-                        setInspectCard(null);
+                        closeInspectSheet();
                         props.onStudyDomain(domainSlug);
                       }}
                       class="gap-1.5"
