@@ -3037,9 +3037,10 @@ export async function runVisualVerification(
             (
               await page.locator('[data-testid="graph-fullscreen-sidebar"]').textContent()
             )?.trim() ?? "";
-          const fsBridgeItemCount = await page
-            .locator('[data-testid="graph-bridge-item"]')
-            .count();
+          const fsSheetStateIdle =
+            (await page
+              .locator('[data-testid="graph-fullscreen-sidebar"]')
+              .getAttribute("data-mobile-sheet-state")) ?? "";
           const fsGeometry = await measureGraphGeometry(page);
           const fsLayout = await measureLayoutMetrics(page);
           const fsDiag = diagnostics.snapshot();
@@ -3063,13 +3064,27 @@ export async function runVisualVerification(
           if (!fsSidebarText.includes("Cross-Domain Bridges")) {
             fsFailures.push("Fullscreen sidebar did not display Cross-Domain Bridges heading");
           }
-          if (fsBridgeItemCount < 1) {
-            fsFailures.push(
-              `Expected >= 1 clickable bridge item in fullscreen sidebar, got ${fsBridgeItemCount}`,
+          if (viewport.isMobile) {
+            if (fsSheetStateIdle !== "collapsed") {
+              fsFailures.push(
+                `Expected mobile fullscreen drawer to start collapsed so graph gets full height, got "${fsSheetStateIdle}"`,
+              );
+            }
+            if (!fsCanvasBox || fsCanvasBox.height < Math.round(viewport.height * 0.65)) {
+              fsFailures.push(
+                `Mobile fullscreen canvas height too small (${fsCanvasBox?.height ?? 0}px < ${Math.round(viewport.height * 0.65)}px)`,
+              );
+            }
+            const drawerToggleBox = await getBoundingBoxSummary(
+              page,
+              '[data-testid="graph-fullscreen-drawer-toggle"]',
             );
-          }
-          if (
-            !viewport.isMobile &&
+            if (!drawerToggleBox || drawerToggleBox.height < 44) {
+              fsFailures.push(
+                `Mobile fullscreen drawer toggle height < 44px: ${JSON.stringify(drawerToggleBox)}`,
+              );
+            }
+          } else if (
             fsCanvasBox &&
             fsSidebarBox &&
             fsSidebarBox.x < fsCanvasBox.x + fsCanvasBox.width - 2
@@ -3097,25 +3112,41 @@ export async function runVisualVerification(
             );
           }
 
+          // On mobile fullscreen, expand the collapsible Bridges bottom sheet before inspecting bridge rows.
           if (viewport.isMobile) {
             const fsExitBox = await getBoundingBoxSummary(
               page,
               '[data-testid="graph-fullscreen-exit-btn"]',
-            );
-            const fsBridgeBtns = await getMinControlHeightPx(
-              page,
-              '[data-testid="graph-bridge-term-btn"]',
             );
             if (!fsExitBox || fsExitBox.height < 44) {
               fsFailures.push(
                 `Mobile fullscreen Exit button height < 44px: ${JSON.stringify(fsExitBox)}`,
               );
             }
+            await page.locator('[data-testid="graph-fullscreen-drawer-toggle"]').click();
+            await page
+              .locator('[data-testid="graph-bridge-item"]')
+              .first()
+              .waitFor({ state: "visible" });
+            await waitForStableFrame(page);
+            const fsBridgeBtns = await getMinControlHeightPx(
+              page,
+              '[data-testid="graph-bridge-term-btn"]',
+            );
             if (fsBridgeBtns.count < 2 || fsBridgeBtns.minHeight < 44) {
               fsFailures.push(
                 `Mobile fullscreen bridge term buttons height < 44px (minHeight=${fsBridgeBtns.minHeight}px)`,
               );
             }
+          }
+
+          const fsBridgeItemCount = await page
+            .locator('[data-testid="graph-bridge-item"]')
+            .count();
+          if (fsBridgeItemCount < 1) {
+            fsFailures.push(
+              `Expected >= 1 clickable bridge item in fullscreen sidebar, got ${fsBridgeItemCount}`,
+            );
           }
 
           // Clicking a bridged term selects it cleanly in the fullscreen Pelen Tabs inspector,
@@ -3141,6 +3172,23 @@ export async function runVisualVerification(
             if (fsTabs.count !== 2 || fsTabs.minHeight < 44) {
               fsFailures.push(
                 `Mobile fullscreen sidebar tabs height < 44px (count=${fsTabs.count}, minHeight=${fsTabs.minHeight}px)`,
+              );
+            }
+            const mobileActionButtonsInView = await page.evaluate(() => {
+              const panel = document.querySelector('[data-testid="graph-inspector-panel"]');
+              if (!panel) return false;
+              const labels = ["Focus", "Inspect Card", "Study Domain", "Ask AI"];
+              const buttons = Array.from(panel.querySelectorAll<HTMLButtonElement>("button"));
+              return labels.every((label) => {
+                const btn = buttons.find((b) => (b.textContent ?? "").includes(label));
+                if (!btn) return false;
+                const r = btn.getBoundingClientRect();
+                return r.top >= 0 && r.bottom <= window.innerHeight + 1;
+              });
+            });
+            if (!mobileActionButtonsInView) {
+              fsFailures.push(
+                "Mobile fullscreen Selected Concept quick-action buttons were clipped outside the viewport",
               );
             }
           }
@@ -5264,15 +5312,25 @@ export async function runVisualVerification(
           );
           await page.screenshot({ path: overviewShot });
 
-          // Verify zoom-in LOD reveals crisp non-overlapping node labels & Fit View restores 100%.
+          // Verify zoom-in LOD reveals crisp non-overlapping node labels, viewport culling drops
+          // off-screen nodes from the DOM, batched edge paths keep SVG DOM tiny, and Fit View restores 100%.
           const zoomInBtn = page
             .locator('[aria-label="Graph zoom controls"] button[aria-label="Zoom in"]')
             .first();
           await zoomInBtn.click();
           await zoomInBtn.click();
           await zoomInBtn.click();
+          await zoomInBtn.click();
           await waitForStableFrame(page);
           const zoomedGeom = await measureGraphGeometry(page);
+          const zoomedCulling = await page.evaluate(() => {
+            const svg = document.querySelector('[data-testid="concept-graph-canvas"]');
+            return {
+              totalNodes: Number(svg?.getAttribute("data-total-nodes") ?? "0"),
+              renderedNodes: Number(svg?.getAttribute("data-rendered-nodes") ?? "0"),
+              edgeDomEls: document.querySelectorAll('[data-testid="graph-edge"]').length,
+            };
+          });
           appendGraphGeometryFailures(
             overviewFailures,
             zoomedGeom,
@@ -5282,6 +5340,16 @@ export async function runVisualVerification(
           if (zoomedNodeLabels < 1) {
             overviewFailures.push(
               `Expected zooming in on dense overview to reveal node labels, got ${zoomedNodeLabels}`,
+            );
+          }
+          if (zoomedCulling.renderedNodes >= zoomedCulling.totalNodes) {
+            overviewFailures.push(
+              `Expected viewport culling when zoomed in on dense graph (rendered=${zoomedCulling.renderedNodes}, total=${zoomedCulling.totalNodes})`,
+            );
+          }
+          if (zoomedCulling.edgeDomEls > 20) {
+            overviewFailures.push(
+              `Expected batched SVG edge paths (<= 20 DOM elements), got ${zoomedCulling.edgeDomEls}`,
             );
           }
 
