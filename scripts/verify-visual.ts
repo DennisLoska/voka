@@ -741,32 +741,79 @@ async function selectStatsPeriod(page: Page, optionLabel: string): Promise<void>
 async function measureActivityAxisLabels(page: Page): Promise<{
   visibleCount: number;
   overlappingPairs: Array<{ a: string; b: string; overlapX: number }>;
+  clippedLabels: Array<{ text: string; reason: string }>;
   chartHeightPx: number;
   chartWidthPx: number;
+  minHitAreaWidthPx: number;
+  minHitAreaHeightPx: number;
 }> {
   return page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>('[data-testid="stats-chart-scroller"]');
+    const inner = document.querySelector<HTMLElement>(".voka-activity-chart");
     const svg = document.querySelector<SVGSVGElement>(
       '[data-testid="stats-activity-card"] svg[role="img"]',
     );
     const svgRect = svg?.getBoundingClientRect();
+    const scrollerRect = scroller?.getBoundingClientRect();
+    const innerRect = inner?.getBoundingClientRect();
+
     const labelEls = Array.from(
       document.querySelectorAll<SVGTextElement>(
         '[data-testid="stats-activity-card"] svg > g > text',
       ),
     );
-    const boxes: Array<{ text: string; left: number; right: number }> = [];
+    const boxes: Array<{
+      text: string;
+      left: number;
+      right: number;
+      top: number;
+      bottom: number;
+    }> = [];
+    const clippedLabels: Array<{ text: string; reason: string }> = [];
+
     for (const el of labelEls) {
       if (el.getAttribute("data-axis-hidden") === "true") continue;
       const style = window.getComputedStyle(el);
       if (style.display === "none" || style.visibility === "hidden") continue;
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
+      const text = (el.textContent ?? "").trim();
       boxes.push({
-        text: (el.textContent ?? "").trim(),
+        text,
         left: rect.left,
         right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
       });
+
+      if (innerRect) {
+        if (rect.left < innerRect.left - 1) {
+          clippedLabels.push({
+            text,
+            reason: `left(${Math.round(rect.left)}) < innerLeft(${Math.round(innerRect.left)})`,
+          });
+        }
+        if (rect.right > innerRect.right + 1) {
+          clippedLabels.push({
+            text,
+            reason: `right(${Math.round(rect.right)}) > innerRight(${Math.round(innerRect.right)})`,
+          });
+        }
+        if (rect.bottom > innerRect.bottom + 1) {
+          clippedLabels.push({
+            text,
+            reason: `bottom(${Math.round(rect.bottom)}) > innerBottom(${Math.round(innerRect.bottom)})`,
+          });
+        }
+      }
+      if (scrollerRect && rect.bottom > scrollerRect.bottom + 1) {
+        clippedLabels.push({
+          text,
+          reason: `bottom(${Math.round(rect.bottom)}) > scrollerBottom(${Math.round(scrollerRect.bottom)})`,
+        });
+      }
     }
+
     const overlappingPairs: Array<{ a: string; b: string; overlapX: number }> = [];
     for (let i = 0; i < boxes.length; i += 1) {
       const a = boxes[i]!;
@@ -782,11 +829,30 @@ async function measureActivityAxisLabels(page: Page): Promise<{
         }
       }
     }
+
+    const hitRects = Array.from(
+      document.querySelectorAll<SVGRectElement>(
+        '[data-testid="stats-activity-card"] rect[data-voka-bar-hit="true"]',
+      ),
+    );
+    let minHitW = Number.POSITIVE_INFINITY;
+    let minHitH = Number.POSITIVE_INFINITY;
+    for (const r of hitRects) {
+      const box = r.getBoundingClientRect();
+      if (box.width > 0 && box.height > 0) {
+        minHitW = Math.min(minHitW, box.width);
+        minHitH = Math.min(minHitH, box.height);
+      }
+    }
+
     return {
       visibleCount: boxes.length,
       overlappingPairs,
+      clippedLabels,
       chartHeightPx: Math.round(svgRect?.height ?? 0),
       chartWidthPx: Math.round(svgRect?.width ?? 0),
+      minHitAreaWidthPx: Number.isFinite(minHitW) ? Math.round(minHitW * 10) / 10 : 0,
+      minHitAreaHeightPx: Number.isFinite(minHitH) ? Math.round(minHitH * 10) / 10 : 0,
     };
   });
 }
@@ -2621,18 +2687,55 @@ export async function runVisualVerification(
               `Overlapping x-axis labels on default 14d chart: ${JSON.stringify(defaultAxisMetrics.overlappingPairs.slice(0, 3))}`,
             );
           }
+          if (defaultAxisMetrics.clippedLabels.length > 0) {
+            statsFailures.push(
+              `Clipped x-axis labels on default 14d chart: ${JSON.stringify(defaultAxisMetrics.clippedLabels.slice(0, 3))}`,
+            );
+          }
 
-          // Click first bar to verify day breakdown interaction works without day-stepper arrows
+          // Click first bar and verify the exact selected date CHANGES (not just any ISO date)
+          const initialDateBeforeClick =
+            (
+              await page
+                .locator('[data-testid="stats-selected-day-breakdown"] span')
+                .first()
+                .textContent()
+            )?.trim() ?? "";
           const firstBar = page
-            .locator('[data-testid="stats-activity-card"] svg [role="button"]')
+            .locator('[data-testid="stats-activity-card"] svg rect[role="button"]')
             .first();
+          const firstBarDate = (await firstBar.getAttribute("data-bar-date")) ?? "";
+          await firstBar.scrollIntoViewIfNeeded();
           await firstBar.click();
           await waitForStableFrame(page);
           const breakdownTextAfterClick =
             (await page.locator('[data-testid="stats-selected-day-breakdown"]').textContent()) ?? "";
-          if (!/\d{4}-\d{2}-\d{2}/.test(breakdownTextAfterClick)) {
+          if (!firstBarDate || !breakdownTextAfterClick.includes(firstBarDate)) {
             statsFailures.push(
-              `Selected day breakdown did not display ISO date after bar click: "${breakdownTextAfterClick}"`,
+              `Selected day breakdown did not switch to clicked bar date "${firstBarDate}" (before="${initialDateBeforeClick}", after="${breakdownTextAfterClick}")`,
+            );
+          }
+
+          // Verify keyboard accessibility: active SVG bar has tabIndex === 0 and responds to ArrowRight
+          const secondBarDate =
+            (await page
+              .locator('[data-testid="stats-activity-card"] svg rect[role="button"]')
+              .nth(1)
+              .getAttribute("data-bar-date")) ?? "";
+          const activeBarTabIndex = await firstBar.evaluate((el) => (el as unknown as HTMLElement).tabIndex);
+          if (activeBarTabIndex !== 0) {
+            statsFailures.push(
+              `Expected active bar SVG rect to have tabIndex === 0, got ${activeBarTabIndex}`,
+            );
+          }
+          await firstBar.focus();
+          await page.keyboard.press("ArrowRight");
+          await waitForStableFrame(page);
+          const breakdownAfterArrow =
+            (await page.locator('[data-testid="stats-selected-day-breakdown"]').textContent()) ?? "";
+          if (!secondBarDate || !breakdownAfterArrow.includes(secondBarDate)) {
+            statsFailures.push(
+              `Keyboard ArrowRight did not advance selected day to "${secondBarDate}" (got "${breakdownAfterArrow}")`,
             );
           }
 
@@ -2652,7 +2755,7 @@ export async function runVisualVerification(
           await page.locator(TUTOR_SIDEBAR_SELECTOR).waitFor({ state: "hidden" });
           await waitForStableFrame(page);
 
-          // Exercise period presets (1d, 7d, 30d, 90d) and verify crisp non-overlapping charts
+          // Exercise period presets (1d, 7d, 30d, 90d) and verify crisp non-overlapping, unclipped charts
           for (const preset of [
             { label: "Last 24 hours", expectedDays: "1 day" },
             { label: "Last 7 days", expectedDays: "7 days" },
@@ -2680,6 +2783,41 @@ export async function runVisualVerification(
               statsFailures.push(
                 `Overlapping x-axis labels for "${preset.label}": ${JSON.stringify(presetAxis.overlappingPairs.slice(0, 3))}`,
               );
+            }
+            if (presetAxis.clippedLabels.length > 0) {
+              statsFailures.push(
+                `Clipped x-axis labels for "${preset.label}": ${JSON.stringify(presetAxis.clippedLabels.slice(0, 3))}`,
+              );
+            }
+
+            // Regression test: clicking a bar on 90d MUST preserve axis tick thinning
+            if (preset.label === "Last 90 days") {
+              const targetHit = page
+                .locator('[data-testid="stats-activity-card"] rect[data-voka-bar-hit="true"]')
+                .nth(80);
+              const targetDate90 =
+                (await page
+                  .locator('[data-testid="stats-activity-card"] svg rect[role="button"]')
+                  .nth(80)
+                  .getAttribute("data-bar-date")) ?? "";
+              await targetHit.scrollIntoViewIfNeeded();
+              await targetHit.click();
+              await waitForStableFrame(page);
+              const afterClick90Axis = await measureActivityAxisLabels(page);
+              const breakdown90 =
+                (await page
+                  .locator('[data-testid="stats-selected-day-breakdown"]')
+                  .textContent()) ?? "";
+              if (!targetDate90 || !breakdown90.includes(targetDate90)) {
+                statsFailures.push(
+                  `90d bar hit-area click did not select "${targetDate90}" (got "${breakdown90}")`,
+                );
+              }
+              if (afterClick90Axis.visibleCount > 24 || afterClick90Axis.overlappingPairs.length > 0) {
+                statsFailures.push(
+                  `90d axis thinning regressed after bar selection (visible=${afterClick90Axis.visibleCount}, overlaps=${afterClick90Axis.overlappingPairs.length})`,
+                );
+              }
             }
           }
 
@@ -2819,7 +2957,49 @@ export async function runVisualVerification(
             );
           }
 
-          // Apply a valid 21-day custom range
+          // Verify client-side validation blocks >365-day span
+          await page.locator('[data-testid="stats-custom-from"]').fill("2025-06-15");
+          await page.locator('[data-testid="stats-custom-to"]').fill("2026-06-15");
+          await waitForStableFrame(page);
+          const spanErrVisible = await page
+            .locator('[data-testid="stats-custom-range-error"]')
+            .isVisible();
+          const applyDisabledOnTooWide = await page
+            .locator('[data-testid="stats-custom-apply"]')
+            .isDisabled();
+          if (!spanErrVisible || !applyDisabledOnTooWide) {
+            customRangeFailures.push(
+              `Expected custom range validation error + disabled Apply for 366-day span (errVisible=${spanErrVisible}, disabled=${applyDisabledOnTooWide})`,
+            );
+          }
+
+          // Verify maximum 365-day custom range renders cleanly with zero clipped/overlapping labels
+          await page.locator('[data-testid="stats-custom-from"]').fill("2025-06-16");
+          await page.locator('[data-testid="stats-custom-to"]').fill("2026-06-15");
+          await waitForStableFrame(page);
+          await page.locator('[data-testid="stats-custom-apply"]').click();
+          await page
+            .locator('[role="img"][aria-label*="2025-06-16 to 2026-06-15 (365 days,"]')
+            .waitFor({ state: "visible" });
+          await waitForStableFrame(page);
+          const axis365 = await measureActivityAxisLabels(page);
+          if (axis365.overlappingPairs.length > 0) {
+            customRangeFailures.push(
+              `Overlapping x-axis labels on 365d custom range: ${JSON.stringify(axis365.overlappingPairs.slice(0, 3))}`,
+            );
+          }
+          if (axis365.clippedLabels.length > 0) {
+            customRangeFailures.push(
+              `Clipped x-axis labels on 365d custom range: ${JSON.stringify(axis365.clippedLabels.slice(0, 3))}`,
+            );
+          }
+          if (axis365.minHitAreaWidthPx < 10 || axis365.minHitAreaHeightPx < 100) {
+            customRangeFailures.push(
+              `365d column hit targets too small: ${axis365.minHitAreaWidthPx}x${axis365.minHitAreaHeightPx}px`,
+            );
+          }
+
+          // Apply a valid 21-day custom range for clean visual screenshot
           await page.locator('[data-testid="stats-custom-from"]').fill("2026-06-01");
           await page.locator('[data-testid="stats-custom-to"]').fill("2026-06-21");
           await waitForStableFrame(page);
@@ -2854,6 +3034,11 @@ export async function runVisualVerification(
           if (customAxisMetrics.overlappingPairs.length > 0) {
             customRangeFailures.push(
               `Overlapping x-axis labels on custom 21d range: ${JSON.stringify(customAxisMetrics.overlappingPairs.slice(0, 3))}`,
+            );
+          }
+          if (customAxisMetrics.clippedLabels.length > 0) {
+            customRangeFailures.push(
+              `Clipped x-axis labels on custom 21d range: ${JSON.stringify(customAxisMetrics.clippedLabels.slice(0, 3))}`,
             );
           }
 
@@ -3263,12 +3448,20 @@ export async function runVisualVerification(
         const runsShot = join(outDir, `stats-curation-pagination-${viewport.name}-dark.png`);
         await page.screenshot({ path: runsShot });
 
+        // Scroll page 1 list down before clicking Next, then verify page 2 resets scrollTop to 0
+        await page.locator('[data-testid="curation-runs-scroll-area"]').evaluate((el) => {
+          el.scrollTop = el.scrollHeight;
+        });
+
         // Navigate to page 2 and verify pagination updates cleanly
         await page.locator('[data-testid="curation-runs-next"]').click();
         await page
           .locator('[data-testid="curation-runs-range"]', { hasText: "Page 2 of 2" })
           .waitFor({ state: "visible" });
         await waitForStableFrame(page);
+        const page2ScrollTop = await page
+          .locator('[data-testid="curation-runs-scroll-area"]')
+          .evaluate((el) => el.scrollTop);
         const page2RowCount = await page.locator('[data-testid="curation-run-row"]').count();
         const page2RangeText =
           (await page.locator('[data-testid="curation-runs-range"]').textContent())?.trim() ?? "";
@@ -3289,6 +3482,12 @@ export async function runVisualVerification(
         const runsLayout = await measureLayoutMetrics(page);
         const runsDiag = diagnostics.snapshot();
         const runsFailures = evaluateBaseFailures(runsLayout, darkTheme, runsDiag);
+
+        if (page2ScrollTop !== 0) {
+          runsFailures.push(
+            `Expected Curation Runs scroll area to reset to top on page 2, got scrollTop=${page2ScrollTop}`,
+          );
+        }
 
         if (page1RowCount !== 10) {
           runsFailures.push(`Expected 10 curation run rows on page 1, got ${page1RowCount}`);

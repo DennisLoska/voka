@@ -65,6 +65,16 @@ export interface StatsViewProps {
   onOpenGraph?: () => void;
 }
 
+type CommittedRangeQuery =
+  | { mode: "days"; days: number }
+  | { mode: "custom"; from: string; to: string };
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const BAR_CHART_LEFT_PAD = 20;
+const BAR_CHART_RIGHT_PAD = 20;
+const BAR_CHART_TOP_PAD = 24;
+const BAR_CHART_BOTTOM_PAD = 32;
+
 const PERIOD_SELECT_OPTIONS: SelectOption[] = ACTIVITY_PERIOD_OPTIONS.map((opt) => ({
   value: opt.value,
   label: opt.label,
@@ -86,10 +96,10 @@ function pickDefaultSelectedDay(
   return history[history.length - 1] ?? null;
 }
 
-function getPeriodLabel(preset: ActivityPeriodPreset, days: number): string {
-  const presetMatch = ACTIVITY_PERIOD_OPTIONS.find((opt) => opt.value === preset);
-  if (preset !== "custom" && presetMatch) {
-    return presetMatch.label;
+function getCommittedRangeLabel(query: CommittedRangeQuery, days: number): string {
+  if (query.mode === "days") {
+    const presetMatch = ACTIVITY_PERIOD_OPTIONS.find((opt) => opt.value === String(query.days));
+    if (presetMatch) return presetMatch.label;
   }
   return `${days} ${days === 1 ? "day" : "days"}`;
 }
@@ -100,66 +110,55 @@ export function StatsView(props: StatsViewProps): JSX.Element {
   const [error, setError] = createSignal<string | null>(null);
   const [selectedDay, setSelectedDay] = createSignal<HistoryDayDTO | null>(null);
 
+  // Separate UI draft state (Select + Custom inputs) from the committed/fetched API query
+  // so unapplied or invalid custom drafts never hijack Refresh or Curation Runs pagination.
   const [periodPreset, setPeriodPreset] =
     createSignal<ActivityPeriodPreset>(DEFAULT_STATS_PERIOD);
   const [customFromDraft, setCustomFromDraft] = createSignal("");
   const [customToDraft, setCustomToDraft] = createSignal("");
-  const [appliedCustomFrom, setAppliedCustomFrom] = createSignal("");
-  const [appliedCustomTo, setAppliedCustomTo] = createSignal("");
+  const [activeRangeQuery, setActiveRangeQuery] = createSignal<CommittedRangeQuery>({
+    mode: "days",
+    days: Number(DEFAULT_STATS_PERIOD),
+  });
 
   const [runsPage, setRunsPage] = createSignal(1);
 
   let abortCtrl: AbortController | null = null;
   let chartScrollerRef: HTMLDivElement | undefined;
-  let chartInnerRef: HTMLDivElement | undefined;
+  const [chartInnerEl, setChartInnerEl] = createSignal<HTMLDivElement | null>(null);
+  let runsScrollRef: HTMLDivElement | undefined;
+  let restoreBarFocus = false;
 
   const customValidation = createMemo(() =>
     validateCustomDateRange(customFromDraft(), customToDraft()),
   );
 
-  const buildQueryParams = (override?: {
-    preset?: ActivityPeriodPreset;
-    from?: string;
-    to?: string;
-    page?: number;
-  }): FetchStatsParams => {
-    const preset = override?.preset ?? periodPreset();
-    const page = override?.page ?? runsPage();
+  const buildQueryParams = (range: CommittedRangeQuery, page: number): FetchStatsParams => {
     const params: FetchStatsParams = {
       runsPage: page,
       runsPageSize: DEFAULT_RUNS_PAGE_SIZE,
     };
-
-    if (preset === "custom") {
-      const from = override?.from ?? appliedCustomFrom();
-      const to = override?.to ?? appliedCustomTo();
-      if (from && to) {
-        params.from = from;
-        params.to = to;
-      } else {
-        params.days = Number(DEFAULT_STATS_PERIOD);
-      }
+    if (range.mode === "custom") {
+      params.from = range.from;
+      params.to = range.to;
     } else {
-      params.days = Number(preset);
+      params.days = range.days;
     }
-
     return params;
   };
 
-  const loadStats = async (override?: {
-    preset?: ActivityPeriodPreset;
-    from?: string;
-    to?: string;
-    page?: number;
-  }) => {
+  const loadStats = async (override?: { range?: CommittedRangeQuery; page?: number }) => {
     abortCtrl?.abort();
     const controller = new AbortController();
     abortCtrl = controller;
 
+    const targetRange = override?.range ?? activeRangeQuery();
+    const targetPage = override?.page ?? runsPage();
+
     setLoading(true);
     setError(null);
     try {
-      const params = buildQueryParams(override);
+      const params = buildQueryParams(targetRange, targetPage);
       const data = await fetchStats(params, controller.signal);
       if (controller.signal.aborted) return;
 
@@ -169,12 +168,18 @@ export function StatsView(props: StatsViewProps): JSX.Element {
         data.curationRunsPagination.page > data.curationRunsPagination.totalPages
       ) {
         const clampedPage = data.curationRunsPagination.totalPages;
+        setActiveRangeQuery(targetRange);
         setRunsPage(clampedPage);
-        void loadStats({ ...override, page: clampedPage });
+        void loadStats({ range: targetRange, page: clampedPage });
         return;
       }
 
+      setActiveRangeQuery(targetRange);
+      setRunsPage(
+        data.curationRunsPagination.totalPages === 0 ? 1 : data.curationRunsPagination.page,
+      );
       setStats(data);
+
       const history = data.activityHistory;
       setSelectedDay((prev) => pickDefaultSelectedDay(history, prev?.date ?? null));
       if (!customFromDraft() && data.activityRange.from) {
@@ -206,18 +211,22 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     const nextPreset = nextValue as ActivityPeriodPreset;
     setPeriodPreset(nextPreset);
     if (nextPreset === "custom") {
+      // Cancel any superseded preset fetch so it cannot overwrite the chart after entering Custom.
+      abortCtrl?.abort();
+      abortCtrl = null;
+      setLoading(false);
+
+      // Seed custom drafts from the currently displayed range (never from stale/invalid drafts).
       const currentRange = stats()?.activityRange;
-      const fallbackFrom = customFromDraft() || currentRange?.from || "";
-      const fallbackTo = customToDraft() || currentRange?.to || "";
-      setCustomFromDraft(fallbackFrom);
-      setCustomToDraft(fallbackTo);
-      if (fallbackFrom && fallbackTo) {
-        setAppliedCustomFrom(fallbackFrom);
-        setAppliedCustomTo(fallbackTo);
+      if (currentRange) {
+        setCustomFromDraft(currentRange.from);
+        setCustomToDraft(currentRange.to);
       }
       return;
     }
-    void loadStats({ preset: nextPreset });
+
+    const nextRange: CommittedRangeQuery = { mode: "days", days: Number(nextPreset) };
+    void loadStats({ range: nextRange });
   };
 
   const handleApplyCustomRange = (event: SubmitEvent) => {
@@ -226,17 +235,16 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     if (!check.valid) return;
     const from = customFromDraft().trim();
     const to = customToDraft().trim();
-    setAppliedCustomFrom(from);
-    setAppliedCustomTo(to);
-    void loadStats({ preset: "custom", from, to });
+    const nextRange: CommittedRangeQuery = { mode: "custom", from, to };
+    void loadStats({ range: nextRange });
   };
 
   const handleRunsPageChange = (nextPage: number) => {
     const pagination = stats()?.curationRunsPagination;
     if (!pagination) return;
     const clamped = Math.max(1, Math.min(Math.max(1, pagination.totalPages), nextPage));
-    if (clamped === runsPage()) return;
-    setRunsPage(clamped);
+    if (clamped === pagination.page) return;
+    // Commit runsPage only after fetchStats succeeds so a failed request can be retried cleanly.
     void loadStats({ page: clamped });
   };
 
@@ -250,15 +258,21 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     activityHistory().reduce((sum, d) => sum + d.reviews, 0),
   );
 
+  const isRolling24hActive = createMemo(() => {
+    const q = activeRangeQuery();
+    return q.mode === "days" && q.days === 1;
+  });
+
   const chartLayout = createMemo(() => computeActivityChartLayout(activityHistory().length));
 
   const activityChartItems = createMemo<BarChartItem[]>(() => {
     const history = activityHistory();
     const activeDate = selectedDay()?.date ?? null;
     const totalDays = history.length;
+    const rolling24h = isRolling24hActive();
     return history.map((day) => ({
       id: day.date,
-      label: formatAxisDateLabel(day.date, totalDays),
+      label: rolling24h && totalDays === 1 ? "Last 24h" : formatAxisDateLabel(day.date, totalDays),
       value: day.reviews,
       color:
         day.date === activeDate
@@ -271,30 +285,161 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     }));
   });
 
-  // Hide non-tick x-axis SVG labels while preserving real date strings in rect aria-label/title,
-  // and scroll horizontally-scrollable ranges to the latest day on range changes.
-  createEffect(() => {
+  const selectDayByIndex = (index: number, focusBar: boolean) => {
     const history = activityHistory();
+    if (history.length === 0) return;
+    const clamped = Math.max(0, Math.min(history.length - 1, index));
+    const match = history[clamped];
+    if (!match) return;
+    restoreBarFocus = focusBar;
+    setSelectedDay(match);
+  };
+
+  const handleChartKeyDown = (event: KeyboardEvent) => {
+    const history = activityHistory();
+    if (history.length === 0) return;
+    const currentDate = selectedDay()?.date ?? history[history.length - 1]?.date;
+    const currentIdx = Math.max(
+      0,
+      history.findIndex((day) => day.date === currentDate),
+    );
+
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      selectDayByIndex(currentIdx - 1, true);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      selectDayByIndex(currentIdx + 1, true);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      selectDayByIndex(0, true);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      selectDayByIndex(history.length - 1, true);
+    }
+  };
+
+  createEffect(() => {
+    const el = chartInnerEl();
+    if (!el) return;
+    el.addEventListener("keydown", handleChartKeyDown);
+    onCleanup(() => el.removeEventListener("keydown", handleChartKeyDown));
+  });
+
+  // Re-apply axis tick thinning, edge alignment, accessible lowercase SVG tabindex (roving focus),
+  // visible zero-bar minimum height, and full-column click hit areas whenever BarChart re-renders.
+  createEffect(() => {
+    const items = activityChartItems();
     const layout = chartLayout();
-    const container = chartInnerRef;
-    if (!container || history.length === 0) return;
+    const activeDate = selectedDay()?.date ?? items[items.length - 1]?.id ?? null;
+    const container = chartInnerEl();
+    if (!container || items.length === 0) return;
+
+    const shouldFocus = restoreBarFocus;
+    restoreBarFocus = false;
 
     queueMicrotask(() => {
-      const axisLabels = container.querySelectorAll<SVGTextElement>("svg > g > text");
-      axisLabels.forEach((el, idx) => {
-        if (layout.tickIndices.has(idx)) {
-          el.removeAttribute("data-axis-hidden");
-        } else {
-          el.setAttribute("data-axis-hidden", "true");
+      const svg = container.querySelector<SVGSVGElement>("svg");
+      if (!svg) return;
+      const groups = Array.from(svg.querySelectorAll<SVGGElement>(":scope > g")).slice(
+        0,
+        items.length,
+      );
+
+      const count = items.length;
+      const plotWidth = layout.viewWidth - BAR_CHART_LEFT_PAD - BAR_CHART_RIGHT_PAD;
+      const groupWidth = plotWidth / Math.max(1, count);
+      const baselineY = layout.height - BAR_CHART_BOTTOM_PAD;
+      const plotHeight = Math.max(1, baselineY - BAR_CHART_TOP_PAD);
+      const minVisibleBarSvgHeight = Math.max(2, Math.round(3 / layout.scale));
+
+      let activeRect: SVGRectElement | null = null;
+
+      groups.forEach((group, idx) => {
+        const item = items[idx];
+        if (!item) return;
+        const isSelected = item.id === activeDate;
+
+        // 1. Axis tick visibility + outer edge alignment to prevent clipping on long ranges
+        const axisText = group.querySelector<SVGTextElement>(":scope > text");
+        if (axisText) {
+          if (layout.tickIndices.has(idx)) {
+            axisText.removeAttribute("data-axis-hidden");
+            if (count > 14) {
+              if (idx === 0) {
+                axisText.setAttribute("text-anchor", "start");
+              } else if (idx === count - 1) {
+                axisText.setAttribute("text-anchor", "end");
+              } else {
+                axisText.setAttribute("text-anchor", "middle");
+              }
+            } else {
+              axisText.setAttribute("text-anchor", "middle");
+            }
+          } else {
+            axisText.setAttribute("data-axis-hidden", "true");
+          }
         }
+
+        // 2. Keyboard accessibility (lowercase tabindex + roving focus) & zero-bar visibility
+        const barRect = group.querySelector<SVGRectElement>('rect[role="button"]');
+        if (barRect) {
+          barRect.removeAttribute("tabIndex");
+          barRect.setAttribute("tabindex", isSelected ? "0" : "-1");
+          barRect.setAttribute("aria-pressed", isSelected ? "true" : "false");
+          barRect.setAttribute("data-bar-date", item.id);
+
+          const rawHeight = Number(barRect.getAttribute("height") ?? "0");
+          if (Number.isFinite(rawHeight) && rawHeight < minVisibleBarSvgHeight) {
+            barRect.setAttribute("height", String(minVisibleBarSvgHeight));
+            barRect.setAttribute("y", String(baselineY - minVisibleBarSvgHeight));
+          }
+
+          if (isSelected) {
+            activeRect = barRect;
+          }
+        }
+
+        // 3. Full-column transparent hit area so short or 0-review bars stay easy to click/tap
+        let hitRect = group.querySelector<SVGRectElement>('rect[data-voka-bar-hit="true"]');
+        if (!hitRect) {
+          hitRect = document.createElementNS(SVG_NS, "rect");
+          hitRect.setAttribute("data-voka-bar-hit", "true");
+          hitRect.setAttribute("fill", "transparent");
+          hitRect.setAttribute("class", "cursor-pointer");
+          hitRect.setAttribute("aria-hidden", "true");
+          hitRect.addEventListener("click", () => {
+            selectDayByIndex(idx, false);
+          });
+          group.insertBefore(hitRect, group.firstChild);
+        }
+        hitRect.setAttribute("x", String(BAR_CHART_LEFT_PAD + idx * groupWidth));
+        hitRect.setAttribute("y", String(BAR_CHART_TOP_PAD));
+        hitRect.setAttribute("width", String(groupWidth));
+        hitRect.setAttribute("height", String(plotHeight));
       });
+
+      if (shouldFocus && activeRect) {
+        (activeRect as SVGRectElement).focus();
+        (activeRect as SVGRectElement).scrollIntoView({
+          block: "nearest",
+          inline: "nearest",
+        });
+      }
     });
   });
 
-  createEffect(() => {
+  // Auto-scroll horizontally-scrollable chart to the latest day ONLY when the date range changes
+  // (primitive key prevents jumping when paginating curation runs or refreshing).
+  const activityRangeKey = createMemo(() => {
     const range = stats()?.activityRange;
+    return range ? `${range.from}:${range.to}:${isRolling24hActive() ? "24h" : "cal"}` : "";
+  });
+
+  createEffect(() => {
+    const key = activityRangeKey();
     const scroller = chartScrollerRef;
-    if (!range || !scroller) return;
+    if (!key || !scroller) return;
     queueMicrotask(() => {
       if (scroller.scrollWidth > scroller.clientWidth) {
         scroller.scrollLeft = scroller.scrollWidth;
@@ -302,6 +447,15 @@ export function StatsView(props: StatsViewProps): JSX.Element {
         scroller.scrollLeft = 0;
       }
     });
+  });
+
+  // Reset the bounded Curation Runs ScrollArea to top whenever the displayed page changes.
+  const curationRunsPageKey = createMemo(() => stats()?.curationRunsPagination.page ?? 1);
+  createEffect(() => {
+    const page = curationRunsPageKey();
+    if (page > 0 && runsScrollRef) {
+      runsScrollRef.scrollTop = 0;
+    }
   });
 
   const reviewOnlyCount = createMemo(() => {
@@ -324,9 +478,13 @@ export function StatsView(props: StatsViewProps): JSX.Element {
   const activeRangeDescription = createMemo(() => {
     const range = stats()?.activityRange;
     if (!range) return "Daily review volume across all domains.";
-    const label = getPeriodLabel(periodPreset(), range.days);
+    const committed = activeRangeQuery();
+    const label = getCommittedRangeLabel(committed, range.days);
     const total = totalRangeReviews();
-    const dateSpan = formatDateRangeSummary(range.from, range.to);
+    const dateSpan =
+      committed.mode === "days" && committed.days === 1
+        ? "rolling 24h"
+        : formatDateRangeSummary(range.from, range.to);
     return `${label} (${dateSpan}) - ${total} ${total === 1 ? "review" : "reviews"}`;
   });
 
@@ -522,6 +680,9 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                             type="date"
                             value={customFromDraft()}
                             invalid={!customValidation().valid}
+                            aria-describedby={
+                              !customValidation().valid ? "stats-custom-range-error" : undefined
+                            }
                             onInput={(e) => setCustomFromDraft(e.currentTarget.value)}
                             class="min-h-11 text-base [color-scheme:inherit] sm:min-h-9 sm:text-sm"
                           />
@@ -536,6 +697,9 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                             type="date"
                             value={customToDraft()}
                             invalid={!customValidation().valid}
+                            aria-describedby={
+                              !customValidation().valid ? "stats-custom-range-error" : undefined
+                            }
                             onInput={(e) => setCustomToDraft(e.currentTarget.value)}
                             class="min-h-11 text-base [color-scheme:inherit] sm:min-h-9 sm:text-sm"
                           />
@@ -566,6 +730,7 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                         }
                       >
                         <p
+                          id="stats-custom-range-error"
                           role="alert"
                           data-testid="stats-custom-range-error"
                           class="text-xs font-medium text-destructive"
@@ -585,7 +750,9 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                         data-testid="stats-selected-day-breakdown"
                         class="flex flex-wrap items-center gap-1.5 text-xs tabular-nums"
                       >
-                        <Badge variant="outline">{day().date}</Badge>
+                        <Badge variant="outline">
+                          {isRolling24hActive() ? "Last 24 hours" : day().date}
+                        </Badge>
                         <Badge variant="secondary">
                           {day().reviews} {day().reviews === 1 ? "review" : "reviews"}
                         </Badge>
@@ -593,7 +760,7 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                           when={day().reviews > 0}
                           fallback={
                             <span class="text-muted-foreground">
-                              Click any bar to inspect a day
+                              Click any bar or use arrow keys to inspect a day
                             </span>
                           }
                         >
@@ -609,11 +776,12 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                 <CardContent class="pt-1 pb-5">
                   <div
                     ref={chartScrollerRef}
+                    data-testid="stats-chart-scroller"
                     class="no-scrollbar -mx-2 overflow-x-auto px-2 sm:mx-0 sm:px-0"
                   >
                     <div
-                      ref={chartInnerRef}
-                      class="voka-activity-chart pb-3"
+                      ref={setChartInnerEl}
+                      class="voka-activity-chart px-5 pb-7"
                       classList={{
                         "mx-auto": chartLayout().maxWidthPx !== null,
                       }}
@@ -738,6 +906,7 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                     }
                   >
                     <ScrollArea
+                      ref={runsScrollRef}
                       data-testid="curation-runs-scroll-area"
                       class="max-h-[420px] pr-1"
                       role="region"

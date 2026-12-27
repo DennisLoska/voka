@@ -232,13 +232,20 @@ aside[aria-label="Recent chats"] .voka-chat-sessions [data-slot="bulk-delete-bar
   min-width: var(--voka-chart-min-w, 0px);
 }
 
-@media (min-width: 640px) {
+@media (min-width: 1024px) {
   .voka-activity-chart[data-desktop-auto-width="true"] {
     min-width: 0px;
   }
 }
 
 .voka-activity-chart svg > line {
+  vector-effect: non-scaling-stroke;
+}
+
+.voka-activity-chart svg rect[role="button"]:focus-visible {
+  outline: none;
+  stroke: var(--ring);
+  stroke-width: 2;
   vector-effect: non-scaling-stroke;
 }
 

@@ -273,13 +273,14 @@ function parseStrictOptionalInt(
   min: number,
   max: number,
 ): number {
-  if (raw === undefined || raw === "") {
+  if (raw === undefined) {
     return defaultValue;
   }
-  if (!/^-?\d+$/.test(raw)) {
+  const trimmed = raw.trim();
+  if (trimmed === "" || !/^-?\d+$/.test(trimmed)) {
     throw new ValidationError(`${name} must be an integer`);
   }
-  const value = Number(raw);
+  const value = Number(trimmed);
   if (!Number.isSafeInteger(value) || value < min || value > max) {
     throw new ValidationError(`${name} must be between ${min} and ${max}`);
   }
@@ -349,6 +350,43 @@ function fetchDailyReviewHistory(db: Database, startDate: Date, days: number): H
       easy: match?.easy ?? 0,
     };
   });
+}
+
+function fetchRolling24HourHistory(db: Database, now: Date): HistoryDayDTO[] {
+  const endIso = now.toISOString();
+  const startIso = new Date(now.getTime() - MS_PER_UTC_DAY).toISOString();
+  const row = db
+    .query<
+      {
+        reviews: number;
+        again: number;
+        hard: number;
+        good: number;
+        easy: number;
+      },
+      [string, string]
+    >(`
+      SELECT
+        COUNT(*) AS reviews,
+        COALESCE(SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END), 0) AS again,
+        COALESCE(SUM(CASE WHEN rating = 2 THEN 1 ELSE 0 END), 0) AS hard,
+        COALESCE(SUM(CASE WHEN rating = 3 THEN 1 ELSE 0 END), 0) AS good,
+        COALESCE(SUM(CASE WHEN rating = 4 THEN 1 ELSE 0 END), 0) AS easy
+      FROM review_logs
+      WHERE reviewed_at >= ? AND reviewed_at <= ?
+    `)
+    .get(startIso, endIso);
+
+  return [
+    {
+      date: toUtcDay(now),
+      reviews: row?.reviews ?? 0,
+      again: row?.again ?? 0,
+      hard: row?.hard ?? 0,
+      good: row?.good ?? 0,
+      easy: row?.easy ?? 0,
+    },
+  ];
 }
 
 function parseOptionalFloat(
@@ -1118,14 +1156,18 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
     const now = getNow();
     const nowIso = now.toISOString();
 
-    const daysRaw = c.req.query("days")?.trim();
-    const fromRaw = c.req.query("from")?.trim();
-    const toRaw = c.req.query("to")?.trim();
+    const daysParam = c.req.query("days");
+    const fromParam = c.req.query("from");
+    const toParam = c.req.query("to");
 
-    if (daysRaw && (fromRaw || toRaw)) {
+    const hasDays = daysParam !== undefined;
+    const hasFrom = fromParam !== undefined;
+    const hasTo = toParam !== undefined;
+
+    if (hasDays && (hasFrom || hasTo)) {
       throw new ValidationError("Specify either days or from/to, not both");
     }
-    if (Boolean(fromRaw) !== Boolean(toRaw)) {
+    if (hasFrom !== hasTo) {
       throw new ValidationError("Both from and to are required for a custom range");
     }
 
@@ -1133,10 +1175,11 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
     let activityStartDate: Date;
     let activityEndDate: Date;
     let activityDays: number;
+    let isRolling24Hours = false;
 
-    if (fromRaw && toRaw) {
-      activityStartDate = parseStrictIsoDate(fromRaw, "from");
-      activityEndDate = parseStrictIsoDate(toRaw, "to");
+    if (hasFrom && hasTo) {
+      activityStartDate = parseStrictIsoDate(fromParam.trim(), "from");
+      activityEndDate = parseStrictIsoDate(toParam.trim(), "to");
       if (activityStartDate.getTime() > activityEndDate.getTime()) {
         throw new ValidationError("from must be on or before to");
       }
@@ -1147,7 +1190,7 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
       }
     } else {
       activityDays = parseStrictOptionalInt(
-        daysRaw,
+        daysParam,
         "days",
         DEFAULT_STATS_DAYS,
         1,
@@ -1155,17 +1198,18 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
       );
       activityEndDate = todayUtc;
       activityStartDate = addUtcDays(todayUtc, -(activityDays - 1));
+      isRolling24Hours = activityDays === 1;
     }
 
     const runsPage = parseStrictOptionalInt(
-      c.req.query("runsPage")?.trim(),
+      c.req.query("runsPage"),
       "runsPage",
       1,
       1,
       MAX_RUNS_PAGE,
     );
     const runsPageSize = parseStrictOptionalInt(
-      c.req.query("runsPageSize")?.trim(),
+      c.req.query("runsPageSize"),
       "runsPageSize",
       DEFAULT_RUNS_PAGE_SIZE,
       1,
@@ -1248,9 +1292,12 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
       masteryPercent: row.total_cards > 0 ? Math.round((row.mastered_cards / row.total_cards) * 100) : 0,
     }));
 
-    const activityHistory = fetchDailyReviewHistory(db, activityStartDate, activityDays);
+    const activityHistory = isRolling24Hours
+      ? fetchRolling24HourHistory(db, now)
+      : fetchDailyReviewHistory(db, activityStartDate, activityDays);
     const defaultStartDate = addUtcDays(todayUtc, -(DEFAULT_STATS_DAYS - 1));
     const isDefault14DayWindow =
+      !isRolling24Hours &&
       activityDays === DEFAULT_STATS_DAYS &&
       toUtcDay(activityStartDate) === toUtcDay(defaultStartDate) &&
       toUtcDay(activityEndDate) === toUtcDay(todayUtc);

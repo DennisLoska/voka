@@ -26,7 +26,9 @@ export interface ActivityChartLayout {
   minWidthPx: number;
   maxWidthPx: number | null;
   desktopAutoWidth: boolean;
+  viewWidth: number;
   height: number;
+  scale: number;
   axisFontPx: number;
   axisOffsetYPx: number;
   valueFontPx: number;
@@ -175,10 +177,10 @@ export function computeActivityChartLayout(daysCount: number): ActivityChartLayo
     minWidthPx = 920;
     refWidth = 920;
   } else if (count <= 95) {
-    minWidthPx = 1280;
-    refWidth = 1280;
+    minWidthPx = 1560;
+    refWidth = 1560;
   } else {
-    minWidthPx = Math.min(2600, Math.max(1400, count * 8));
+    minWidthPx = Math.min(4400, Math.max(1680, count * 12));
     refWidth = minWidthPx;
   }
 
@@ -195,9 +197,9 @@ export function computeActivityChartLayout(daysCount: number): ActivityChartLayo
   const valueOffsetYPx = Math.max(0, Math.round(6 / scale - 6));
   const hideValues = count > 14;
 
-  // Compute minimum tick step so adjacent visible x-axis labels keep >= 68px clearance.
+  // Compute minimum tick step so adjacent visible x-axis labels keep >= 84px clearance.
   const barPitchPx = refWidth / count;
-  const minLabelSpacingPx = count <= 14 ? 46 : 78;
+  const minLabelSpacingPx = count <= 14 ? 46 : 84;
   const minStep = count <= 14 ? 1 : Math.max(2, Math.ceil(minLabelSpacingPx / barPitchPx));
   const tickIndices = computeVisibleTickIndices(count, minStep);
 
@@ -205,7 +207,9 @@ export function computeActivityChartLayout(daysCount: number): ActivityChartLayo
     minWidthPx,
     maxWidthPx,
     desktopAutoWidth,
+    viewWidth,
     height,
+    scale,
     axisFontPx,
     axisOffsetYPx,
     valueFontPx,
