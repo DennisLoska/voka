@@ -498,6 +498,19 @@ async function runSingleMotionScenario(options: {
         `Expanding to /chat did not preserve card tutor conversation (preservedReply=${expandedPreservedReply}, cardContextVisible=${expandedCardContextVisible})`,
       );
     }
+    if (viewport.isMobile) {
+      const dismissBtnBox = await page
+        .locator(
+          '[data-testid="chat-page-view"] button[aria-label="Switch to general Voka chat"]',
+        )
+        .first()
+        .boundingBox();
+      if (!dismissBtnBox || dismissBtnBox.width < 44 || dismissBtnBox.height < 44) {
+        failures.push(
+          `Mobile expanded card-context dismiss button touch target < 44x44px: ${JSON.stringify(dismissBtnBox)}`,
+        );
+      }
+    }
 
     const layoutExpandedChat = await measureLayoutMetrics(page);
     if (

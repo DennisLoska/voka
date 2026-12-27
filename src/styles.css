@@ -203,6 +203,30 @@ body,
   stroke-width: 4px;
 }
 
+/* Prevent text-selection bleed while dragging the desktop chat history sidebar splitter */
+html[data-voka-sidebar-resizing="true"],
+html[data-voka-sidebar-resizing="true"] * {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: col-resize;
+}
+
+/* Keep bulk-delete confirmation legible at any desktop chat sidebar width (200px..460px) */
+aside[aria-label="Recent chats"] .voka-chat-sessions [data-slot="bulk-delete-bar"] > div {
+  flex-wrap: wrap;
+  row-gap: 0.5rem;
+}
+
+aside[aria-label="Recent chats"] .voka-chat-sessions [data-slot="bulk-delete-bar"] > div > span {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+aside[aria-label="Recent chats"] .voka-chat-sessions [data-slot="bulk-delete-bar"] > div > div {
+  margin-left: auto;
+}
+
 /* Mobile-first ergonomics for @pelen/kit/ui ChatSidebar + ChatPanel + ChatComposer + ChatSessionList */
 @media (max-width: 767px) {
   .voka-tutor-composer {
