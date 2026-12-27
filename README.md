@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/DennisLoska/voka/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DennisLoska/voka/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Bun-runtime-black?style=flat-square&logo=bun&logoColor=white" alt="Bun runtime" />
   <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript strict" />
   <img src="https://img.shields.io/badge/SolidJS-1.9-2C4F7C?style=flat-square&logo=solid&logoColor=white" alt="SolidJS 1.9" />
@@ -26,14 +27,15 @@
   <a href="#showcase">Showcase</a> &middot;
   <a href="#quick-install--run">Quick Install</a> &middot;
   <a href="#architecture">Architecture</a> &middot;
-  <a href="docs/curation-workflow.md">Daily Curation</a>
+  <a href="docs/curation-workflow.md">Daily Curation</a> &middot;
+  <a href="#license">License</a>
 </p>
 
 ---
 
 ## Why Voka
 
-Stop paraphrasing half-remembered technical concepts to AI agents by mining your real coding sessions into FSRS-5 flashcards with paraphrase triggers, concrete examples, and inline diagrams you actually internalize.
+Stop paraphrasing half-remembered technical concepts to AI agents by mining your real coding sessions into FSRS-5 flashcards with paraphrase triggers, concrete examples, inline diagrams, AI-graded active recall, and a semantic concept graph you actually internalize.
 
 ---
 
@@ -43,7 +45,7 @@ Stop paraphrasing half-remembered technical concepts to AI agents by mining your
 flowchart LR
   S1["1. Capture<br/>T3 Code, Claude Code,<br/>Codex, Antigravity,<br/>Cursor, or JSON"]
   S2["2. Curate<br/>Extract paraphrased gaps,<br/>examples, and diagrams<br/>into SQLite"]
-  S3["3. Master<br/>3D card flips + FSRS-5<br/>on mobile or desktop"]
+  S3["3. Master<br/>3D card flips, AI recall,<br/>concept graph + FSRS-5"]
 
   S1 -->|"Session transcripts<br/>or manual batches"| S2
   S2 -->|"Idempotent upsert<br/>(preserves FSRS state)"| S3
@@ -52,7 +54,7 @@ flowchart LR
 
 1. **Capture:** Point any AI session source (T3 Code, Claude Code, Codex, Antigravity, Cursor, or hand-authored JSON) at Voka.
 2. **Curate:** Extract paraphrased gaps, newly encountered concepts, and crisp visual SVG/ASCII diagrams into SQLite without resetting existing study progress.
-3. **Master:** Review anywhere on mobile or desktop with snappy 3D card flips, recall-direction toggles (`Term -> Def` or `Trigger -> Term`), and FSRS-5 spaced-repetition intervals.
+3. **Master:** Review anywhere on mobile or desktop with distraction-free 3D card flips, a bottom-docked AI-graded active recall composer, recall history tracking, a semantic concept graph, and FSRS-5 spaced-repetition intervals.
 
 ---
 
@@ -77,39 +79,53 @@ Set up Voka for me and build my personal spaced-repetition deck from my coding h
 
 All screenshots below are captured directly against the clean 15-card public sample deck (`seed/initial-deck.json`).
 
-### 3D Card-Flip Study Loop
+### Distraction-Free 3D Review Loop & AI-Graded Active Recall
 
-Tap a card (or press `Space`) to flip in 3D, check the definition, paraphrase trigger, real-world example, and diagram, then rate with keys `1`-`4` (`Again`, `Hard`, `Good`, `Easy`) backed by live FSRS-5 interval previews.
+Tap a card (or press `Space`) to flip in 3D, switch recall direction (`Term -> Def` or `Trigger -> Term`) directly from the header toggle, or type your explanation into the bottom-docked **Active Recall** composer for structured AI grading (`matched` vs `missing` points), celebratory **Auto-Easy** on nailed answers, and live FSRS-5 rating previews (`1`-`4` for `Again`, `Hard`, `Good`, `Easy`).
 
 ![Voka 3D card-flip review demo](docs/assets/review-flip.gif)
 
-### Concept Cards with Inline Diagrams & FSRS-5 Ratings
-
-Every card pairs a concise definition with a **"When you reach for this word"** trigger cue, a concrete example, and an inline SVG or compact ASCII diagram.
-
 ![Voka desktop review view in dark mode](docs/assets/review-desktop-dark.png)
 
-### Card-Aware AI Tutor & Multi-Provider Routing
+### Per-Card Active Recall History
 
-Open the card-anchored **Ask AI** drawer from either the Review or Glossary views to stream explanations, analogies, and quick scenarios grounded in the active card's definition, paraphrase trigger, example, and diagram. Powered by SQLite-persisted multi-provider routing across **Anthropic**, **OpenCode Go**, **OpenAI**, **LM Studio**, and deterministic **Offline Mode** when no provider is configured.
+Every graded recall attempt is persisted in SQLite and surfaced in the slide-over **RecallHistorySidebar** from both the Review and Glossary views, showing overall accuracy, recurring missing points, and timestamped attempt logs. Both the general Chat view and the Card-Aware AI Tutor can query this history on demand via the `get_card_recall_history` tool.
+
+![Voka desktop per-card active recall history sidebar in dark mode](docs/assets/recall-history-desktop-dark.png)
+
+### Semantic Concept Graph & Cross-Domain Bridges
+
+Explore how your concepts cluster and connect across domains using LM Studio `/v1/embeddings` with an automatic local semantic TF-IDF fallback. Inspect similarity edges, highlight cross-domain bridges, jump directly from related cards into the graph, or reindex embeddings on demand.
+
+![Voka desktop semantic concept graph in dark mode](docs/assets/concept-graph-desktop-dark.png)
+
+### Dedicated AI Chat & Card-Aware AI Tutor
+
+Study with a full-screen **Chat** view featuring a resizable session history sidebar, or use the floating **ChatLauncher** on other views (Review, Glossary, Concept Graph, Stats, and Settings; hidden on `/chat`) to open the slide-over AI drawer without leaving your current screen. From Review or Glossary, you can also open the card-anchored **Ask AI** drawer to stream explanations, analogies, and scenarios grounded in the active card. Powered by SQLite-persisted multi-provider routing across **Anthropic**, **OpenCode Go**, **OpenAI**, **LM Studio**, and deterministic **Offline Mode** when no provider is configured.
+
+![Voka desktop dedicated chat view in dark mode](docs/assets/chat-desktop-dark.png)
 
 ![Voka desktop Card-Aware AI Tutor drawer in dark mode](docs/assets/ai-tutor-desktop-dark.png)
 
 ### Glossary & Deck Browser
 
-Filter by domain, state (`New`, `Learning`, `Review`, `Relearning`), or full-text search across terms, triggers, definitions, and tags, with built-in light and dark themes powered by `@pelen/kit`.
+Filter by domain, FSRS state (`New`, `Learning`, `Review`, `Relearning`), or full-text search across terms, triggers, definitions, and tags, with related-card discovery, recall history access, and light/dark themes powered by `@pelen/kit`.
 
 ![Voka desktop glossary view in light mode](docs/assets/glossary-desktop-light.png)
 
-### Retention Stats, Deck Maturity & Daily Streaks
+### Retention Stats, Custom Date Ranges & Paginated Curation Runs
 
-Track your daily streak, 14-day review activity, deck maturity distribution, per-domain progress, and recent curation runs.
+Track your daily streak, review activity across selectable presets or custom date ranges, deck maturity distribution, per-domain mastery progress, and paginated curation run history.
 
 ![Voka desktop stats view in dark mode](docs/assets/stats-desktop-dark.png)
 
+### Ordered Settings & Multi-Provider AI Control
+
+Manage study behavior and AI routing from the structured **Settings** view: **Study Preferences** (default card flip direction), **Deck & Database Summary**, **Active AI Model**, **AI Providers** (with a SQLite-persisted local LM Studio endpoint form), **Model Override**, **Fallback Ladder**, and **Model Manager**. Light and dark themes are controlled solely via the `<ThemeSwitcher>` in the header.
+
 ### Mobile-First Study Experience
 
-Designed for thumb-friendly review on your phone over your LAN or Tailscale, complete with sticky bottom navigation, 44px touch targets, and responsive diagrams.
+Designed for thumb-friendly review on your phone over your LAN or Tailscale, complete with `@pelen/kit/ui` `AppShell` sticky bottom navigation, 44px touch targets, 16px zoom-safe inputs, and responsive diagrams.
 
 <p align="center">
   <img src="docs/assets/mobile-review-dark.png" alt="Voka mobile review view in dark mode" width="360" />
@@ -141,7 +157,7 @@ bun run start        # Serves http://0.0.0.0:3010
 
 ### Configuration (12-Factor Environment Variables)
 
-Keep personal decks and live databases inside the gitignored `data/` directory so tracked files stay 100% clean.
+Keep personal decks and live databases inside the gitignored `data/` directory so tracked files stay 100% clean. See [.env.example](.env.example) for the complete annotated template including optional provider keys and LM Studio settings.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -149,6 +165,9 @@ Keep personal decks and live databases inside the gitignored `data/` directory s
 | `VOKA_SEED_PATH` | `seed/initial-deck.json` | JSON deck auto-seeded when the `cards` table is empty (set `none` to start empty) |
 | `VOKA_PORT` / `PORT` | `3010` | HTTP listen port for `server/main.ts` and `scripts/deploy-local.sh` |
 | `VOKA_HOST` / `HOST` | `0.0.0.0` | HTTP bind address (`127.0.0.1` for local-only, `0.0.0.0` for LAN/Tailscale) |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENCODE_API_KEY` | *(unset)* | Optional server-side AI provider keys (app runs in Offline Mode when none are set) |
+| `LMSTUDIO_BASE_URL` / `LMSTUDIO_MODEL` | `http://127.0.0.1:1234/v1` / `local-model` | Optional local LM Studio endpoint and model (also configurable in Settings) |
+| `VOKA_LMSTUDIO_ALLOW_REMOTE` | `0` | Set to `1` to allow non-loopback LM Studio hosts (loopback-only by default) |
 
 To bring your own deck or upsert a freshly curated batch without losing any FSRS review history:
 
@@ -169,8 +188,8 @@ Voka is completely provider-agnostic: any tool or script that can emit JSON can 
 flowchart LR
   Sources["Any AI Session Source<br/>(T3 Code, Claude Code, Codex,<br/>Antigravity, Cursor, JSON)"]
   Ingest["Upsert CLI / REST API<br/>(scripts/upsert-cards.ts<br/>POST /api/curate/upsert)"]
-  Core["SQLite (bun:sqlite)<br/>+ FSRS-5 Scheduler<br/>(server/db.ts, server/fsrs.ts)"]
-  API["Hono REST API<br/>(server/routes/voka.ts)"]
+  Core["SQLite (bun:sqlite)<br/>FSRS-5 + Recall History<br/>+ Semantic Embeddings"]
+  API["Hono REST & SSE API<br/>(server/app.ts,<br/>server/routes/voka.ts)"]
   UI["SolidJS + @pelen/kit<br/>Mobile / Desktop UI<br/>(src/)"]
 
   Sources --> Ingest
@@ -183,14 +202,20 @@ flowchart LR
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /api/health` | Service health and runtime mode |
+| `GET /api/health` | Service health and runtime mode (`live` or `offline`) |
 | `GET /api/domains` | List domains with total, due, and mastered card counts |
 | `GET /api/cards` | Search and filter cards (`domain`, `q`, `state`, `limit`, `offset`) |
 | `POST /api/cards` / `PATCH /api/cards/:id` / `DELETE /api/cards/:id` | Create, edit, and delete cards |
+| `GET /api/cards/:id/related` | Fetch semantically related cards and cross-domain bridge scores |
+| `GET /api/cards/:id/recall-history` | Fetch paginated active recall attempts, accuracy metrics, and recurring gaps |
 | `GET /api/review/due` | Fetch due review queue with FSRS-5 interval previews |
+| `POST /api/review/grade` | Grade a free-text active recall explanation and persist the attempt in SQLite |
 | `POST /api/review/answer` | Submit FSRS rating (`1` Again, `2` Hard, `3` Good, `4` Easy) |
-| `GET /api/stats` | Due counts, reviewed today, daily streak, per-domain mastery, curation runs |
+| `GET /api/stats` | Due counts, reviewed today, daily streak, custom-range activity, domain mastery, paginated curation runs |
+| `GET /api/graph` | Fetch semantic concept graph nodes, similarity edges, and domain clusters |
+| `POST /api/graph/reindex` | Recompute cached card embeddings via LM Studio or local semantic TF-IDF fallback |
 | `POST /api/curate/upsert` | Idempotent batch upsert of domains and cards (preserves FSRS state) |
+| `POST /api/chat` / `GET /api/chat/sessions` | Stream general AI Chat SSE replies with session management and `get_card_recall_history` tool support |
 | `POST /api/tutor/chat?cardId=<id>` | Stream card-anchored AI Tutor SSE replies bound to the specified card |
 | `GET /api/ai/runtime` / `PUT /api/ai/runtime` | Read multi-provider status and persist validated LM Studio endpoint config in SQLite |
 | `GET /api/ai/settings` / `PUT /api/ai/settings` (+ `/ladder`, `/models`) | Read and update SQLite-persisted fallback ladder, disabled models, and model override |
@@ -205,7 +230,7 @@ flowchart LR
 | `bun run check:emdash` | Fail if any non-ignored text file contains U+2014 emdash |
 | `bun run check:hygiene` | Fail if any tracked file leaks personal paths, private IPs, secrets, or PII |
 | `bun run typecheck` | Strict TypeScript check (`tsc --noEmit`) |
-| `bun run test` | Unit, FSRS-5, API, seed-deck, hygiene, and offline smoke tests |
+| `bun run test` | Unit, FSRS-5, API, recall-history, embeddings, seed-deck, hygiene, and offline smoke tests |
 | `bun run verify:full` | Run all checks (`check:emdash`, `check:hygiene`, `lint`, `typecheck`, `test`, `build`) |
 | `bun run verify:visual` | Playwright screenshot verification on desktop (`1280x800`) and mobile (`390x844`) in light and dark themes |
 | `bun run verify:motion` | Playwright WebM recordings and keyframes for 3D card-flip, AI Tutor drawer, and `prefers-reduced-motion` |
@@ -218,3 +243,9 @@ To run Voka as a background Linux user service from your primary checkout:
 ```
 
 `scripts/deploy-local.sh` builds `dist/`, renders `deploy/voka.service` into `~/.config/systemd/user/voka.service`, restarts the service, and verifies `/api/health`. See [AGENTS.md](AGENTS.md) for the full project layout and verification matrix.
+
+---
+
+## License
+
+Voka is released under the [MIT License](LICENSE).
