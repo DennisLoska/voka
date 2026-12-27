@@ -203,6 +203,14 @@ body,
   stroke-width: 4px;
 }
 
+/* Prevent text-selection bleed while dragging the desktop chat history sidebar splitter */
+html[data-voka-sidebar-resizing="true"],
+html[data-voka-sidebar-resizing="true"] * {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: col-resize;
+}
+
 /* Mobile-first ergonomics for @pelen/kit/ui ChatSidebar + ChatPanel + ChatComposer + ChatSessionList */
 @media (max-width: 767px) {
   .voka-tutor-composer {

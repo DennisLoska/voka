@@ -1835,9 +1835,57 @@ export async function runVisualVerification(
           const desktopSessionsVisible = !viewport.isMobile
             ? await page.locator('aside[aria-label="Recent chats"]').isVisible()
             : false;
+          const mobileActionsVisible = await page
+            .locator('[data-testid="chat-mobile-actions"]')
+            .isVisible();
           const mobileChatsBtnBox = viewport.isMobile
             ? await getBoundingBoxSummary(page, 'button[aria-label="Open recent chats"]')
             : null;
+          const mobileNewChatBtnBox = viewport.isMobile
+            ? await getBoundingBoxSummary(
+                page,
+                '[data-testid="chat-mobile-actions"] button[aria-label="New chat"]',
+              )
+            : null;
+
+          const chatHeaderAudit = await page.evaluate(() => {
+            const view = document.querySelector<HTMLElement>('[data-testid="chat-page-view"]');
+            const panel = view?.querySelector<HTMLElement>(".voka-chat-panel");
+            const mobileActions = view?.querySelector<HTMLElement>(
+              '[data-testid="chat-mobile-actions"]',
+            );
+            const h1Headings = Array.from(view?.querySelectorAll("h1") ?? []).map((el) =>
+              (el.textContent ?? "").trim(),
+            );
+            const panelChildrenBeforeLog: Array<{
+              tag: string;
+              borderBottomPx: number;
+              text: string;
+            }> = [];
+            if (panel) {
+              for (const child of Array.from(panel.children)) {
+                if (child.getAttribute("role") === "log" || child.querySelector('[role="log"]')) {
+                  break;
+                }
+                const borderBottomPx =
+                  Number.parseFloat(window.getComputedStyle(child).borderBottomWidth) || 0;
+                panelChildrenBeforeLog.push({
+                  tag: child.tagName,
+                  borderBottomPx,
+                  text: (child.textContent ?? "").trim(),
+                });
+              }
+            }
+            const mobileActionsBorderBottomPx = mobileActions
+              ? Number.parseFloat(window.getComputedStyle(mobileActions).borderBottomWidth) || 0
+              : 0;
+            return {
+              h1Headings,
+              panelChildrenBeforeLog,
+              mobileActionsBorderBottomPx,
+            };
+          });
+
           const chatLayout = await measureLayoutMetrics(page);
           const chatDiag = diagnostics.snapshot();
           const chatFailures = evaluateBaseFailures(chatLayout, theme, chatDiag);
@@ -1848,7 +1896,34 @@ export async function runVisualVerification(
           if (!launcherHiddenOnChat) {
             chatFailures.push("Floating ChatLauncher must be hidden on /chat route");
           }
+          if (chatHeaderAudit.h1Headings.length > 0) {
+            chatFailures.push(
+              `Expected zero inner h1 headers inside /chat, found: ${JSON.stringify(chatHeaderAudit.h1Headings)}`,
+            );
+          }
+          if (chatHeaderAudit.panelChildrenBeforeLog.length > 0) {
+            chatFailures.push(
+              `Expected zero inner header/divider elements before ChatThread on /chat, found: ${JSON.stringify(chatHeaderAudit.panelChildrenBeforeLog)}`,
+            );
+          }
+          if (chatHeaderAudit.mobileActionsBorderBottomPx > 0) {
+            chatFailures.push(
+              `Expected zero horizontal divider on mobile chat actions strip, got borderBottom=${chatHeaderAudit.mobileActionsBorderBottomPx}px`,
+            );
+          }
+
+          let desktopInitialWidth = 0;
+          let desktopDraggedWidth = 0;
+          let desktopReloadedWidth = 0;
+          let desktopResetWidth = 0;
+          let desktopCollapsedWidth = 0;
+          let desktopExpandedWidth = 0;
+          let desktopKeyboardResizedOk = false;
+
           if (viewport.isMobile) {
+            if (!mobileActionsVisible) {
+              chatFailures.push("Mobile /chat compact action triggers must be visible");
+            }
             if (chatComposerFontPx < 16) {
               chatFailures.push(
                 `Mobile /chat composer font-size (${chatComposerFontPx}px) must be >= 16px`,
@@ -1864,16 +1939,31 @@ export async function runVisualVerification(
                 `Mobile /chat starter prompts height < 44px (count=${chatSuggestions.count}, minHeight=${chatSuggestions.minHeight}px)`,
               );
             }
-            if (!mobileChatsBtnBox || mobileChatsBtnBox.height < 44) {
+            if (!mobileChatsBtnBox || mobileChatsBtnBox.height < 44 || mobileChatsBtnBox.width < 44) {
               chatFailures.push(
-                `Mobile /chat recent chats trigger height < 44px: ${JSON.stringify(mobileChatsBtnBox)}`,
+                `Mobile /chat recent chats trigger < 44px: ${JSON.stringify(mobileChatsBtnBox)}`,
+              );
+            }
+            if (
+              !mobileNewChatBtnBox ||
+              mobileNewChatBtnBox.height < 44 ||
+              mobileNewChatBtnBox.width < 44
+            ) {
+              chatFailures.push(
+                `Mobile /chat new chat trigger < 44px: ${JSON.stringify(mobileNewChatBtnBox)}`,
               );
             }
           } else {
             if (!desktopSessionsVisible) {
               chatFailures.push("Desktop /chat ChatSessionList rail was not visible");
             }
+            if (mobileActionsVisible) {
+              chatFailures.push("Mobile /chat action triggers must stay hidden on desktop");
+            }
           }
+
+          const chatShotPath = join(outDir, `chat-${viewport.name}-${theme.name}.png`);
+          await page.screenshot({ path: chatShotPath });
 
           if (viewport.isMobile) {
             // Verify mobile Recent chats Sheet header clears ChatSessionList's New chat button.
@@ -1899,10 +1989,187 @@ export async function runVisualVerification(
             await page.keyboard.press("Escape");
             await sessionsDialog.waitFor({ state: "hidden" });
             await waitForStableFrame(page);
+          } else {
+            const sidebarLocator = page.locator('aside[aria-label="Recent chats"]');
+            const handleLocator = page.locator('[data-testid="chat-sidebar-resize-handle"]');
+            await handleLocator.waitFor({ state: "visible" });
+
+            const handleMeta = await handleLocator.evaluate((el) => ({
+              role: el.getAttribute("role"),
+              orientation: el.getAttribute("aria-orientation"),
+              min: Number(el.getAttribute("aria-valuemin")),
+              max: Number(el.getAttribute("aria-valuemax")),
+              now: Number(el.getAttribute("aria-valuenow")),
+              cursor: window.getComputedStyle(el).cursor,
+            }));
+            const initialSidebarBox = await sidebarLocator.boundingBox();
+            desktopInitialWidth = Math.round(initialSidebarBox?.width ?? 0);
+
+            if (
+              handleMeta.role !== "separator" ||
+              handleMeta.orientation !== "vertical" ||
+              handleMeta.min !== 200 ||
+              handleMeta.max !== 460 ||
+              handleMeta.cursor !== "col-resize"
+            ) {
+              chatFailures.push(
+                `Invalid desktop sidebar resize handle attributes/cursor: ${JSON.stringify(handleMeta)}`,
+              );
+            }
+
+            // Drag handle +110px to the right and verify width + localStorage + zero overflow
+            const handleBox = await handleLocator.boundingBox();
+            if (!handleBox) {
+              chatFailures.push("Desktop sidebar resize handle had no bounding box");
+            } else {
+              const startX = handleBox.x + handleBox.width / 2;
+              const startY = handleBox.y + handleBox.height / 2;
+              await page.mouse.move(startX, startY);
+              await page.mouse.down();
+              await page.mouse.move(startX + 110, startY, { steps: 8 });
+              await page.mouse.up();
+              await waitForStableFrame(page);
+
+              desktopDraggedWidth = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              const expectedDraggedWidth = Math.min(460, desktopInitialWidth + 110);
+              const persistedRaw = await page.evaluate(() =>
+                window.localStorage.getItem("voka-chat-sidebar-width"),
+              );
+              const resizingAttrCleared = await page.evaluate(
+                () => document.documentElement.dataset.vokaSidebarResizing === undefined,
+              );
+              const resizedLayout = await measureLayoutMetrics(page);
+              if (Math.abs(desktopDraggedWidth - expectedDraggedWidth) > 4) {
+                chatFailures.push(
+                  `Desktop sidebar drag width mismatch: expected ~${expectedDraggedWidth}px, got ${desktopDraggedWidth}px`,
+                );
+              }
+              if (Number(persistedRaw) !== desktopDraggedWidth) {
+                chatFailures.push(
+                  `Desktop sidebar width was not persisted to localStorage (got "${persistedRaw}", expected "${desktopDraggedWidth}")`,
+                );
+              }
+              if (!resizingAttrCleared) {
+                chatFailures.push(
+                  "data-voka-sidebar-resizing attribute remained set after pointerup",
+                );
+              }
+              if (resizedLayout.scrollWidth > resizedLayout.innerWidth) {
+                chatFailures.push(
+                  `Horizontal overflow after desktop sidebar resize: scrollWidth=${resizedLayout.scrollWidth} innerWidth=${resizedLayout.innerWidth}`,
+                );
+              }
+
+              if (theme.name === "dark") {
+                await page.screenshot({
+                  path: join(outDir, `chat-desktop-resized-${theme.name}.png`),
+                });
+              }
+
+              // Reload /chat and verify persisted width survives full reload
+              await page.reload({ waitUntil: "networkidle" });
+              await page.locator('[data-testid="chat-page-view"]').waitFor({ state: "visible" });
+              await waitForStableFrame(page);
+              desktopReloadedWidth = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              if (Math.abs(desktopReloadedWidth - desktopDraggedWidth) > 4) {
+                chatFailures.push(
+                  `Desktop sidebar width did not persist across reload: before=${desktopDraggedWidth}px after=${desktopReloadedWidth}px`,
+                );
+              }
+
+              // Verify keyboard resizing (ArrowLeft / Shift+ArrowRight) and double-click reset
+              await handleLocator.focus();
+              await page.keyboard.press("ArrowLeft");
+              await waitForStableFrame(page);
+              const afterArrowLeft = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              await page.keyboard.press("Shift+ArrowRight");
+              await waitForStableFrame(page);
+              const afterShiftArrowRight = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              desktopKeyboardResizedOk =
+                afterArrowLeft < desktopReloadedWidth && afterShiftArrowRight > afterArrowLeft;
+              if (!desktopKeyboardResizedOk) {
+                chatFailures.push(
+                  `Keyboard resize on sidebar separator failed: start=${desktopReloadedWidth} left=${afterArrowLeft} shiftRight=${afterShiftArrowRight}`,
+                );
+              }
+
+              await handleLocator.dblclick();
+              await waitForStableFrame(page);
+              desktopResetWidth = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              if (Math.abs(desktopResetWidth - 272) > 4) {
+                chatFailures.push(
+                  `Double-click reset failed to restore default 272px width: got ${desktopResetWidth}px`,
+                );
+              }
+
+              // Verify collapse/expand coexistence (handle hidden while collapsed, restored on expand)
+              await sidebarLocator.locator('button[aria-label="Collapse sessions"]').click();
+              await waitForStableFrame(page);
+              desktopCollapsedWidth = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              const handleHiddenCollapsed = (await handleLocator.count()) === 0;
+              const expandBtnVisible = await sidebarLocator
+                .locator('button[aria-label="Expand sessions"]')
+                .isVisible();
+              const collapsedLayout = await measureLayoutMetrics(page);
+              if (desktopCollapsedWidth > 56 || !handleHiddenCollapsed || !expandBtnVisible) {
+                chatFailures.push(
+                  `Collapsed desktop sidebar state invalid: width=${desktopCollapsedWidth}px handleHidden=${handleHiddenCollapsed} expandBtnVisible=${expandBtnVisible}`,
+                );
+              }
+              if (collapsedLayout.scrollWidth > collapsedLayout.innerWidth) {
+                chatFailures.push(
+                  `Horizontal overflow with collapsed desktop sidebar: scrollWidth=${collapsedLayout.scrollWidth}`,
+                );
+              }
+
+              if (theme.name === "dark") {
+                await page.screenshot({
+                  path: join(outDir, `chat-desktop-collapsed-${theme.name}.png`),
+                });
+              }
+
+              await sidebarLocator.locator('button[aria-label="Expand sessions"]').click();
+              await handleLocator.waitFor({ state: "visible" });
+              await waitForStableFrame(page);
+              desktopExpandedWidth = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              if (Math.abs(desktopExpandedWidth - desktopResetWidth) > 4) {
+                chatFailures.push(
+                  `Re-expanded desktop sidebar did not restore width: expected ~${desktopResetWidth}px, got ${desktopExpandedWidth}px`,
+                );
+              }
+            }
           }
 
-          const chatShotPath = join(outDir, `chat-${viewport.name}-${theme.name}.png`);
-          await page.screenshot({ path: chatShotPath });
+          const finalChatDiag = diagnostics.snapshot();
+          if (finalChatDiag.consoleErrors.length > chatDiag.consoleErrors.length) {
+            chatFailures.push(
+              `Console errors during /chat interactions: ${finalChatDiag.consoleErrors.join(" | ")}`,
+            );
+          }
+          if (finalChatDiag.pageErrors.length > chatDiag.pageErrors.length) {
+            chatFailures.push(
+              `Page errors during /chat interactions: ${finalChatDiag.pageErrors.join(" | ")}`,
+            );
+          }
+          if (finalChatDiag.failedApiRequests.length > chatDiag.failedApiRequests.length) {
+            chatFailures.push(
+              `Failed /api/* requests during /chat interactions: ${finalChatDiag.failedApiRequests.join(" | ")}`,
+            );
+          }
 
           checks.push({
             id: `chat-${viewport.name}-${theme.name}`,
@@ -1911,15 +2178,30 @@ export async function runVisualVerification(
             view: "chat",
             screenshot: toRepoRelativePath(chatShotPath, repoRoot),
             layout: chatLayout,
-            ...chatDiag,
+            ...finalChatDiag,
             assertions: {
               launcherHiddenOnChat,
+              innerHeaderRemoved:
+                chatHeaderAudit.h1Headings.length === 0 &&
+                chatHeaderAudit.panelChildrenBeforeLog.length === 0,
               composerFontPx: chatComposerFontPx,
               sendButtonHeight: chatSendBox?.height ?? 0,
               minSuggestionHeight: chatSuggestions.minHeight,
               ...(viewport.isMobile
-                ? { mobileChatsButtonHeight: mobileChatsBtnBox?.height ?? 0 }
-                : { desktopSessionsVisible }),
+                ? {
+                    mobileChatsButtonHeight: mobileChatsBtnBox?.height ?? 0,
+                    mobileNewChatButtonHeight: mobileNewChatBtnBox?.height ?? 0,
+                  }
+                : {
+                    desktopSessionsVisible,
+                    desktopInitialWidth,
+                    desktopDraggedWidth,
+                    desktopReloadedWidth,
+                    desktopResetWidth,
+                    desktopCollapsedWidth,
+                    desktopExpandedWidth,
+                    desktopKeyboardResizedOk,
+                  }),
             },
             failures: chatFailures,
             passed: chatFailures.length === 0,
