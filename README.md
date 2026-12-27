@@ -101,7 +101,7 @@ Explore how your concepts cluster and connect across domains using LM Studio `/v
 
 ### Dedicated AI Chat & Card-Aware AI Tutor
 
-Study with a full-screen **Chat** view featuring a resizable session history sidebar and the floating **ChatLauncher**, or open the card-anchored **Ask AI** drawer from Review or Glossary to stream explanations, analogies, and scenarios grounded in the active card. Powered by SQLite-persisted multi-provider routing across **Anthropic**, **OpenCode Go**, **OpenAI**, **LM Studio**, and deterministic **Offline Mode** when no provider is configured.
+Study with a full-screen **Chat** view featuring a resizable session history sidebar, or use the floating **ChatLauncher** on other views (Review, Glossary, Concept Graph, Stats, and Settings; hidden on `/chat`) to open the slide-over AI drawer without leaving your current screen. From Review or Glossary, you can also open the card-anchored **Ask AI** drawer to stream explanations, analogies, and scenarios grounded in the active card. Powered by SQLite-persisted multi-provider routing across **Anthropic**, **OpenCode Go**, **OpenAI**, **LM Studio**, and deterministic **Offline Mode** when no provider is configured.
 
 ![Voka desktop dedicated chat view in dark mode](docs/assets/chat-desktop-dark.png)
 
@@ -118,6 +118,10 @@ Filter by domain, FSRS state (`New`, `Learning`, `Review`, `Relearning`), or ful
 Track your daily streak, review activity across selectable presets or custom date ranges, deck maturity distribution, per-domain mastery progress, and paginated curation run history.
 
 ![Voka desktop stats view in dark mode](docs/assets/stats-desktop-dark.png)
+
+### Ordered Settings & Multi-Provider AI Control
+
+Manage study behavior and AI routing from the structured **Settings** view: **Study Preferences** (default card flip direction), **Deck & Database Summary**, **Active AI Model**, **AI Providers** (with a SQLite-persisted local LM Studio endpoint form), **Model Override**, **Fallback Ladder**, and **Model Manager**. Light and dark themes are controlled solely via the `<ThemeSwitcher>` in the header.
 
 ### Mobile-First Study Experience
 
