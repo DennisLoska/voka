@@ -529,12 +529,12 @@ async function runSingleMotionScenario(options: {
     // 4. Verify general-chat continuity across ChatSidebar -> expandHref="/chat" -> follow-up -> Stats reopen
     if (viewport.isMobile) {
       await page
-        .locator('nav[aria-label="Mobile navigation"] button', { hasText: "Stats" })
+        .locator('nav[aria-label="Mobile navigation"] a', { hasText: "Stats" })
         .first()
         .click();
     } else {
       await page
-        .locator('[aria-label="Primary navigation"] [role="tab"]', { hasText: "Stats" })
+        .locator('header nav[aria-label="Main"] a', { hasText: "Stats" })
         .first()
         .click();
     }
@@ -567,12 +567,12 @@ async function runSingleMotionScenario(options: {
     // Return to Stats and reopen drawer: verify both turns stay synchronized (no stale sidebar state).
     if (viewport.isMobile) {
       await page
-        .locator('nav[aria-label="Mobile navigation"] button', { hasText: "Stats" })
+        .locator('nav[aria-label="Mobile navigation"] a', { hasText: "Stats" })
         .first()
         .click();
     } else {
       await page
-        .locator('[aria-label="Primary navigation"] [role="tab"]', { hasText: "Stats" })
+        .locator('header nav[aria-label="Main"] a', { hasText: "Stats" })
         .first()
         .click();
     }
@@ -597,12 +597,12 @@ async function runSingleMotionScenario(options: {
 
     if (viewport.isMobile) {
       await page
-        .locator('nav[aria-label="Mobile navigation"] button', { hasText: "Review" })
+        .locator('nav[aria-label="Mobile navigation"] a', { hasText: "Review" })
         .first()
         .click();
     } else {
       await page
-        .locator('[aria-label="Primary navigation"] [role="tab"]', { hasText: "Review" })
+        .locator('header nav[aria-label="Main"] a', { hasText: "Review" })
         .first()
         .click();
     }
@@ -672,7 +672,18 @@ async function runSingleMotionScenario(options: {
     await page.screenshot({ path: recallIncorrectShot });
     screenshots.recallIncorrect = toRepoRelativePath(recallIncorrectShot, repoRoot);
 
-    // Rate manually with Good (3) to advance to the next card
+    // Rate manually with Good (3) to advance to the next card and verify live nav due badge update
+    const reviewNavLinkSelector = viewport.isMobile
+      ? 'nav[aria-label="Mobile navigation"] a[href="/"]'
+      : 'header nav[aria-label="Main"] a[href="/"]';
+    const activePage = page;
+    const readReviewNavDueCount = async (): Promise<number | null> => {
+      const text = (await activePage.locator(reviewNavLinkSelector).first().textContent()) ?? "";
+      const match = text.match(/\d+/);
+      return match ? Number(match[0]) : null;
+    };
+    const dueBadgeBeforeRate = await readReviewNavDueCount();
+
     const goodButton = page.locator('[aria-label="Rate your recall"] button', {
       hasText: "Good",
     });
@@ -687,6 +698,17 @@ async function runSingleMotionScenario(options: {
       displayedTerm,
     );
     await waitForStableFrame(page);
+
+    const dueBadgeAfterRate = await readReviewNavDueCount();
+    const liveDueBadgeUpdated =
+      dueBadgeBeforeRate !== null &&
+      dueBadgeAfterRate !== null &&
+      dueBadgeAfterRate === dueBadgeBeforeRate - 1;
+    if (!liveDueBadgeUpdated) {
+      failures.push(
+        `Review nav due badge did not decrement live after rating without reload (before=${dueBadgeBeforeRate}, after=${dueBadgeAfterRate})`,
+      );
+    }
 
     // 3b. Celebratory correct flip + Auto-Easy (rating 4) auto-advance
     const card2Term =
@@ -821,12 +843,12 @@ async function runSingleMotionScenario(options: {
     // 5. Verify Glossary-card tutor expand preserves transcript and card context on /chat
     if (viewport.isMobile) {
       await page
-        .locator('nav[aria-label="Mobile navigation"] button', { hasText: "Glossary" })
+        .locator('nav[aria-label="Mobile navigation"] a', { hasText: "Glossary" })
         .first()
         .click();
     } else {
       await page
-        .locator('[aria-label="Primary navigation"] [role="tab"]', { hasText: "Glossary" })
+        .locator('header nav[aria-label="Main"] a', { hasText: "Glossary" })
         .first()
         .click();
     }
@@ -885,6 +907,7 @@ async function runSingleMotionScenario(options: {
       imeCompositionIgnored,
       stayedUnflippedWhileTyping,
       autoEasyAbsentOnIncorrect: !autoEasyShownOnIncorrect,
+      liveDueBadgeUpdated,
       celebrateClassApplied: celebrateState.hasCelebrateClass,
       autoEasySubmittedRating4,
       cancelKeptCardOpen,

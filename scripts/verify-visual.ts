@@ -920,12 +920,12 @@ async function navigateToRoute(
 ): Promise<void> {
   if (viewport.isMobile) {
     await page
-      .locator('nav[aria-label="Mobile navigation"] button', { hasText: label })
+      .locator('nav[aria-label="Mobile navigation"] a', { hasText: label })
       .first()
       .click();
   } else {
     await page
-      .locator('[aria-label="Primary navigation"] [role="tab"]', { hasText: label })
+      .locator('header nav[aria-label="Main"] a', { hasText: label })
       .first()
       .click();
   }
@@ -1087,15 +1087,13 @@ export async function runVisualVerification(
           });
           const navLabels = viewport.isMobile
             ? await page
-                .locator('nav[aria-label="Mobile navigation"] button [data-slot="nav-label"]')
+                .locator('nav[aria-label="Mobile navigation"] a > span:last-of-type')
                 .evaluateAll((els) => els.map((el) => (el.textContent ?? "").trim()))
             : await page
-                .locator('[aria-label="Primary navigation"] [role="tab"]')
-                .evaluateAll((els) =>
-                  els.map((el) => (el.textContent ?? "").replace(/\d+$/, "").trim()),
-                );
+                .locator('header nav[aria-label="Main"] a > span:first-of-type')
+                .evaluateAll((els) => els.map((el) => (el.textContent ?? "").trim()));
           const mobileNav = viewport.isMobile
-            ? await getMinControlHeightPx(page, 'nav[aria-label="Mobile navigation"] button')
+            ? await getMinControlHeightPx(page, 'nav[aria-label="Mobile navigation"] a')
             : { count: 0, minHeight: 0, anyClippedRight: false };
           const mobileNavBox = viewport.isMobile
             ? await getBoundingBoxSummary(page, 'nav[aria-label="Mobile navigation"]')
@@ -1966,6 +1964,14 @@ export async function runVisualVerification(
             '[data-testid="graph-node-hit"]',
           );
 
+          const graphGlossaryNavActive = viewport.isMobile
+            ? ((await page
+                .locator('nav[aria-label="Mobile navigation"] a[aria-current="page"]')
+                .textContent())?.includes("Glossary") ?? false)
+            : ((await page
+                .locator('header nav[aria-label="Main"] a[aria-current="page"]')
+                .textContent())?.includes("Glossary") ?? false);
+
           const graphInspectorText =
             (await page.locator('[data-testid="graph-inspector-panel"]').textContent())?.trim() ??
             "";
@@ -2051,6 +2057,9 @@ export async function runVisualVerification(
               `Double-clicking neighbor in Focus mode broke focus, identity, or anchor (keptFocus=${focusDblClickKeptFocus}, zoomed=${focusDblClickZoomed}, driftPx=${focusDblAnchorDriftPx.toFixed(1)}, before="${focusFocalTermBefore}", after="${focusFocalTermAfter}")`,
             );
           }
+          if (!graphGlossaryNavActive) {
+            graphFailures.push("Glossary navigation item must remain active on /graph");
+          }
           if (graphNodeCount < 15) {
             graphFailures.push(`Expected >= 15 concept graph nodes, got ${graphNodeCount}`);
           }
@@ -2128,7 +2137,35 @@ export async function runVisualVerification(
           const graphShotPath = join(outDir, `graph-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: graphShotPath });
 
-          // Verify Graph inspector "Study Domain" enters Review with ONLY a dismissible domain chip and restores All Cards on dismiss.
+          // Verify clicking the active Glossary nav link from /graph returns cleanly to /glossary.
+          await navigateToRoute(page, viewport, "Glossary");
+          await page.locator("article button").first().waitFor({ state: "visible" });
+          await waitForStableFrame(page);
+          const graphReturnPath = new URL(page.url()).pathname;
+          const graphReturnNavActive = viewport.isMobile
+            ? ((await page
+                .locator('nav[aria-label="Mobile navigation"] a[aria-current="page"]')
+                .textContent())?.includes("Glossary") ?? false)
+            : ((await page
+                .locator('header nav[aria-label="Main"] a[aria-current="page"]')
+                .textContent())?.includes("Glossary") ?? false);
+          const glossaryReturnNavOk = graphReturnPath === "/glossary" && graphReturnNavActive;
+          if (!glossaryReturnNavOk) {
+            graphFailures.push(
+              `Clicking active Glossary nav item from /graph did not return to /glossary (path="${graphReturnPath}", active=${graphReturnNavActive})`,
+            );
+          }
+
+          // Re-enter Concept Graph, select a node, and verify "Study Domain" enters Review with ONLY a dismissible domain chip.
+          await page
+            .locator('[aria-label="Glossary and Concept Graph switch"] button', {
+              hasText: "Concept Graph",
+            })
+            .click();
+          await page.locator('[data-testid="graph-node"]').first().waitFor({ state: "visible" });
+          await page.locator('[data-testid="graph-node"]').first().click();
+          await waitForStableFrame(page);
+
           const graphStudyBtn = page
             .locator('[data-testid="graph-inspector-panel"] button:has-text("Study Domain")')
             .first();
@@ -2189,6 +2226,8 @@ export async function runVisualVerification(
               toolbarButtonCount: graphZoomButtons.count,
               dblClickZoomRatio: Math.round(dblZoomRatio * 100) / 100,
               dblClickAnchorDriftPx: Math.round(dblAnchorDriftPx * 10) / 10,
+              glossaryNavHighlighted: graphGlossaryNavActive,
+              glossaryReturnNavOk,
               nodeCount: graphNodeCount,
               edgeCount: graphEdgeCount,
               crossDomainBridgeCount: graphBridgeCount,
@@ -2419,11 +2458,34 @@ export async function runVisualVerification(
 
           const chatNavActive = viewport.isMobile
             ? ((await page
-                .locator('nav[aria-label="Mobile navigation"] button[aria-current="page"]')
+                .locator('nav[aria-label="Mobile navigation"] a[aria-current="page"]')
                 .textContent())?.includes("Chat") ?? false)
             : ((await page
-                .locator('[aria-label="Primary navigation"] [role="tab"][aria-selected="true"]')
+                .locator('header nav[aria-label="Main"] a[aria-current="page"]')
                 .textContent())?.includes("Chat") ?? false);
+
+          const chatPageBox = await getBoundingBoxSummary(page, '[data-testid="chat-page-view"]');
+          const chatHeaderBox = await getBoundingBoxSummary(page, "header");
+          const chatBottomNavBox = viewport.isMobile
+            ? await getBoundingBoxSummary(page, 'nav[aria-label="Mobile navigation"]')
+            : null;
+          const expectedChatTop = chatHeaderBox ? chatHeaderBox.y + chatHeaderBox.height : -1;
+          const expectedChatBottom = viewport.isMobile
+            ? (chatBottomNavBox?.y ?? -1)
+            : viewport.height;
+          const expectedChatHeight =
+            expectedChatTop >= 0 && expectedChatBottom >= 0
+              ? expectedChatBottom - expectedChatTop
+              : -1;
+          const chatFillsViewport =
+            Boolean(chatPageBox) &&
+            Boolean(chatHeaderBox) &&
+            (!viewport.isMobile || Boolean(chatBottomNavBox)) &&
+            Math.abs((chatPageBox?.y ?? -999) - expectedChatTop) <= 2 &&
+            Math.abs(
+              (chatPageBox ? chatPageBox.y + chatPageBox.height : -999) - expectedChatBottom,
+            ) <= 2 &&
+            Math.abs((chatPageBox?.height ?? 0) - expectedChatHeight) <= 2;
 
           const launcherHiddenOnChat =
             (await page.locator(CHAT_LAUNCHER_SELECTOR).count()) === 0;
@@ -2490,6 +2552,11 @@ export async function runVisualVerification(
 
           if (!chatNavActive) {
             chatFailures.push("Chat navigation tab did not reflect active state on /chat");
+          }
+          if (!chatFillsViewport) {
+            chatFailures.push(
+              `/chat view did not fill viewport cleanly between header and bottom nav (box=${JSON.stringify(chatPageBox)}, expectedTop=${expectedChatTop}px, expectedBottom=${expectedChatBottom}px, expectedHeight=${expectedChatHeight}px)`,
+            );
           }
           if (!launcherHiddenOnChat) {
             chatFailures.push("Floating ChatLauncher must be hidden on /chat route");
@@ -3080,6 +3147,9 @@ export async function runVisualVerification(
               innerHeaderRemoved:
                 chatHeaderAudit.h1Headings.length === 0 &&
                 chatHeaderAudit.panelChildrenBeforeLog.length === 0,
+              chatFillsViewport,
+              chatPageHeight: chatPageBox?.height ?? 0,
+              expectedChatHeight,
               composerFontPx: chatComposerFontPx,
               sendButtonHeight: chatSendBox?.height ?? 0,
               minSuggestionHeight: chatSuggestions.minHeight,
