@@ -835,7 +835,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
         ref={(el) => {
           stageEl = el;
         }}
-        class="voka-stage-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 pt-3 pb-[calc(var(--pelen-launcher-inset,0px)+1rem)] sm:px-6 sm:pt-5 sm:pb-5"
+        class="voka-stage-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 pt-3 pb-20 sm:px-6 sm:pt-5 sm:pb-5"
       >
         <div class="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center">
           <Show when={error()}>
