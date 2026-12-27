@@ -30,8 +30,9 @@ import {
   ActiveRecallPrompt,
   type ActiveRecallGradeState,
 } from "../components/ActiveRecall.tsx";
-import { CardTutorDrawer } from "../components/CardTutorDrawer.tsx";
+import type { TutorCardContext } from "../components/CardTutorDrawer.tsx";
 import { DiagramView } from "../components/DiagramView.tsx";
+import { DomainFilterBar } from "../components/DomainFilterBar.tsx";
 import { RelatedCardsSection } from "../components/RelatedCardsSection.tsx";
 import {
   fetchCards,
@@ -61,6 +62,8 @@ export interface ReviewViewProps {
   onDueCountChange: (dueNow: number) => void;
   onOpenGlossary: () => void;
   onOpenGraphForCard?: (cardId: number) => void;
+  tutorOpen?: boolean;
+  onActiveCardChange?: (card: TutorCardContext | null) => void;
 }
 
 interface RatingButtonSpec {
@@ -147,7 +150,6 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
 
   const [cramMode, setCramMode] = createSignal(false);
   const [cramLoading, setCramLoading] = createSignal(false);
-  const [tutorOpen, setTutorOpen] = createSignal(false);
 
   // Active recall AI grading & celebratory Auto-Easy state
   const [recallInput, setRecallInput] = createSignal("");
@@ -288,13 +290,18 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
 
   createEffect(() => {
     const domain = props.selectedDomain;
-    setTutorOpen(false);
     void loadQueue(domain, true);
   });
 
   createEffect(() => {
-    if (!activeCard()) {
-      setTutorOpen(false);
+    const card = !loading() && !error() ? activeCard() : null;
+    props.onActiveCardChange?.(card);
+  });
+
+  createEffect(() => {
+    if (props.tutorOpen) {
+      abortInFlightGrading();
+      cancelAutoEasy();
     }
   });
 
@@ -303,6 +310,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
     loadAbort?.abort();
     clearPendingAdvance();
     resetRecallState();
+    props.onActiveCardChange?.(null);
   });
 
   const handleFlip = () => {
@@ -317,12 +325,6 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
       return;
     }
     setFlipped((prev) => !prev);
-  };
-
-  const handleOpenTutor = () => {
-    abortInFlightGrading();
-    cancelAutoEasy();
-    setTutorOpen(true);
   };
 
   const handleToggleFlipDirection = () => {
@@ -341,7 +343,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
       flipped() ||
       grading() ||
       submitting() ||
-      tutorOpen() ||
+      props.tutorOpen ||
       exitDirection() !== "none"
     ) {
       return;
@@ -376,7 +378,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
         controller.signal.aborted ||
         epoch !== sessionEpoch ||
         reqId !== gradeRequestId ||
-        tutorOpen() ||
+        props.tutorOpen ||
         activeCard()?.id !== targetCardId
       ) {
         return;
@@ -406,7 +408,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
             activeCard()?.id !== targetCardId ||
             !flipped() ||
             submitting() ||
-            tutorOpen() ||
+            props.tutorOpen ||
             exitDirection() !== "none"
           ) {
             return;
@@ -624,7 +626,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (tutorOpen() || isOverlayOrTypingTarget(event.target)) return;
+      if (props.tutorOpen || isOverlayOrTypingTarget(event.target)) return;
       if (loading() || error() || !activeCard()) return;
 
       if (event.key === "Escape") {
@@ -727,78 +729,18 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
       {/* Top Domain Filter Strip + Session Progress Bar */}
       <div class="shrink-0 border-b border-border/70 bg-background/95">
         <div class="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 pt-2 pb-2 sm:gap-2.5 sm:px-6 sm:pt-3 sm:pb-2.5">
-          {/* Horizontally scrollable domain pills */}
-          <div
-            class="no-scrollbar -mx-3 flex items-center gap-1.5 overflow-x-auto px-3 sm:mx-0 sm:px-0"
-            role="group"
-            aria-label="Filter review queue by domain"
-          >
-            <button
-              type="button"
-              onClick={() => props.onSelectDomain("")}
-              aria-pressed={props.selectedDomain === ""}
-              class={cn(
-                "inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[36px] md:px-3",
-                props.selectedDomain === ""
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-card text-foreground hover:bg-accent",
-              )}
-            >
-              <span>All</span>
-              <span
-                class={cn(
-                  "rounded-full px-1.5 py-0.5 text-[11px] leading-none tabular-nums",
-                  props.selectedDomain === ""
-                    ? "bg-primary-foreground/20 text-primary-foreground"
-                    : "bg-muted text-muted-foreground",
-                )}
-              >
-                {totalDueAllDomains()}
-              </span>
-            </button>
+          {/* Responsive wrapping domain filter pills (no horizontal clipping) */}
+          <DomainFilterBar
+            domains={domains()}
+            selectedDomain={props.selectedDomain}
+            onSelectDomain={props.onSelectDomain}
+            ariaLabel="Filter review queue by domain"
+            allLabel="All"
+            allCount={totalDueAllDomains()}
+            getCount={(domain) => domain.dueCards}
+          />
 
-            <For each={domains()}>
-              {(domain) => {
-                const isSelected = () => props.selectedDomain === domain.slug;
-                return (
-                  <button
-                    type="button"
-                    onClick={() => props.onSelectDomain(domain.slug)}
-                    aria-pressed={isSelected()}
-                    class={cn(
-                      "inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[36px] md:px-3",
-                      isSelected()
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border bg-card text-foreground hover:bg-accent",
-                    )}
-                  >
-                    <span
-                      class="size-2 shrink-0 rounded-full"
-                      style={{
-                        "background-color": isSelected()
-                          ? "currentColor"
-                          : getDomainAccentColor(domain.color),
-                      }}
-                      aria-hidden="true"
-                    />
-                    <span class="whitespace-nowrap">{shortenDomainName(domain.name)}</span>
-                    <span
-                      class={cn(
-                        "rounded-full px-1.5 py-0.5 text-[11px] leading-none tabular-nums",
-                        isSelected()
-                          ? "bg-primary-foreground/20 text-primary-foreground"
-                          : "bg-muted text-muted-foreground",
-                      )}
-                    >
-                      {domain.dueCards}
-                    </span>
-                  </button>
-                );
-              }}
-            </For>
-          </div>
-
-          {/* Progress bar + flip direction toggle + Ask AI trigger */}
+          {/* Progress bar + flip direction toggle */}
           <div class="flex items-center justify-between gap-2">
             <div class="flex min-w-0 flex-1 items-center gap-2">
               <div class="min-w-0 flex-1">
@@ -836,19 +778,6 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                   {flipDirection() === "term-first" ? "Term" : "Trigger"}
                 </span>
               </Button>
-
-              <Show when={!loading() && !error() && activeCard()}>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  data-testid="ask-ai-trigger"
-                  onClick={handleOpenTutor}
-                  class="shrink-0 gap-1.5 border-primary/40 bg-primary/10 px-2.5 text-xs font-semibold text-primary hover:bg-primary/20 hover:text-primary md:h-[34px]"
-                >
-                  <IconSparkles size={13} />
-                  <span class="whitespace-nowrap">Ask AI</span>
-                </Button>
-              </Show>
             </div>
           </div>
         </div>
@@ -859,7 +788,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
         ref={(el) => {
           stageEl = el;
         }}
-        class="voka-stage-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 sm:px-6 sm:py-5"
+        class="voka-stage-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 pt-3 pb-[calc(var(--pelen-launcher-inset,0px)+1rem)] sm:px-6 sm:pt-5 sm:pb-5"
       >
         <div class="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center">
           <Show when={error()}>
@@ -1319,12 +1248,6 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
           </div>
         )}
       </Show>
-      {/* Card-Aware AI Tutor Drawer */}
-      <CardTutorDrawer
-        open={tutorOpen()}
-        onOpenChange={setTutorOpen}
-        card={activeCard()}
-      />
     </div>
   );
 }

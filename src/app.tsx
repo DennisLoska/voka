@@ -1,17 +1,23 @@
 import {
   createEffect,
+  createMemo,
   createSignal,
   For,
+  onCleanup,
   onMount,
   Show,
   type Component,
   type JSX,
 } from "solid-js";
+import { sseTransport } from "@pelen/kit/chat";
 import {
   Badge,
   Button,
+  ChatLauncher,
   cn,
+  createPelenChat,
   EmptyState,
+  IconMessage,
   IconMonitor,
   IconSliders,
   PelenApiProvider,
@@ -23,10 +29,12 @@ import {
   Toaster,
   type IconProps,
 } from "@pelen/kit/ui";
+import { CardTutorDrawer, type TutorCardContext } from "./components/CardTutorDrawer.tsx";
 import { VokaLogo } from "./components/VokaBrand.tsx";
 import { fetchStats } from "./lib/api.ts";
 import { IconBarChart, IconBookOpen, IconLayers } from "./lib/domain-style.tsx";
 import { currentPath, navigate, useHistorySync } from "./lib/router.ts";
+import { ChatView } from "./views/ChatView.tsx";
 import { GlossaryView } from "./views/GlossaryView.tsx";
 import { GraphView } from "./views/GraphView.tsx";
 import { ReviewView } from "./views/ReviewView.tsx";
@@ -42,6 +50,7 @@ interface NavDestination {
 const NAV_ITEMS: readonly NavDestination[] = [
   { path: "/", label: "Review", icon: IconLayers },
   { path: "/glossary", label: "Glossary", icon: IconBookOpen },
+  { path: "/chat", label: "Chat", icon: IconMessage },
   { path: "/stats", label: "Stats", icon: IconBarChart },
   { path: "/settings", label: "Settings", icon: IconSliders },
 ];
@@ -56,6 +65,8 @@ function titleForPath(path: string): string {
       return "Glossary - Voka";
     case "/graph":
       return "Concept Graph - Voka";
+    case "/chat":
+      return "Chat - Voka";
     case "/stats":
       return "Stats - Voka";
     case "/settings":
@@ -72,6 +83,80 @@ function AppContent(): JSX.Element {
   const [reviewDomain, setReviewDomain] = createSignal<string>("");
   const [graphFocusCardId, setGraphFocusCardId] = createSignal<number | null>(null);
 
+  const [chatOpen, setChatOpen] = createSignal(false);
+  const [generalDraft, setGeneralDraft] = createSignal("");
+  const [tutorDraft, setTutorDraft] = createSignal("");
+  const [reviewActiveCard, setReviewActiveCard] = createSignal<TutorCardContext | null>(null);
+  const [glossaryInspectedCard, setGlossaryInspectedCard] = createSignal<TutorCardContext | null>(
+    null,
+  );
+  const [pinnedGlossaryCard, setPinnedGlossaryCard] = createSignal<TutorCardContext | null>(null);
+  const [expandedCard, setExpandedCard] = createSignal<TutorCardContext | null>(null);
+  const [focusComposerToken, setFocusComposerToken] = createSignal(0);
+  const deletingSessionIds = new Set<string>();
+  const [isMobileViewport, setIsMobileViewport] = createSignal(
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 767px)").matches : false,
+  );
+
+  const isKnownRoute = () => KNOWN_PATHS.has(currentPath());
+  const isFullChatRoute = () => currentPath() === "/chat";
+  // Keep Glossary highlighted in the primary/mobile nav bar when viewing /graph
+  // so mobile bottom nav stays cleanly bounded at 5 tabs with Chat centered.
+  const activeTabValue = () => {
+    if (currentPath() === "/graph") return "/glossary";
+    return isKnownRoute() ? currentPath() : "";
+  };
+
+  // Active card context for the current route (null = general Voka chat).
+  const activeChatCard = createMemo<TutorCardContext | null>(() => {
+    const path = currentPath();
+    if (path === "/chat") return expandedCard();
+    if (path === "/") return reviewActiveCard();
+    if (path === "/glossary" || path === "/graph") return pinnedGlossaryCard();
+    return null;
+  });
+
+  // Dedicated general-chat controller shared between ChatSidebar (when no card is active)
+  // and /chat so visiting Review or Glossary never wipes general chat history or unsent drafts.
+  const generalChat = createPelenChat({
+    transport: sseTransport({ url: "/api/chat" }),
+  });
+
+  // Dedicated card-tutor controller shared between ChatSidebar (when a card is active)
+  // and /chat (when expanded from a card) so mid-stream expansion stays uninterrupted.
+  const tutorChat = createPelenChat({
+    get transport() {
+      const card = activeChatCard();
+      if (card) {
+        return sseTransport({
+          url: `/api/tutor/chat?cardId=${encodeURIComponent(String(card.id))}`,
+        });
+      }
+      return sseTransport({ url: "/api/chat" });
+    },
+  });
+
+  // Reset the card tutor only when its active card ID changes (never touching generalChat).
+  let boundTutorCardId: number | null = null;
+  createEffect(() => {
+    const nextCardId = activeChatCard()?.id ?? null;
+    if (nextCardId !== boundTutorCardId) {
+      boundTutorCardId = nextCardId;
+      setTutorDraft("");
+      tutorChat.reset();
+    }
+  });
+
+  const activeChat = () => (activeChatCard() ? tutorChat : generalChat);
+  const activeDraft = () => (activeChatCard() ? tutorDraft() : generalDraft());
+  const setActiveDraft = (value: string) => {
+    if (activeChatCard()) {
+      setTutorDraft(value);
+    } else {
+      setGeneralDraft(value);
+    }
+  };
+
   const refreshDueCount = async () => {
     try {
       const stats = await fetchStats();
@@ -83,21 +168,37 @@ function AppContent(): JSX.Element {
 
   onMount(() => {
     void refreshDueCount();
-  });
-
-  createEffect(() => {
-    if (typeof document !== "undefined") {
-      document.title = titleForPath(currentPath());
+    if (typeof window !== "undefined") {
+      const media = window.matchMedia("(max-width: 767px)");
+      setIsMobileViewport(media.matches);
+      const onChange = (event: MediaQueryListEvent) => setIsMobileViewport(event.matches);
+      media.addEventListener("change", onChange);
+      onCleanup(() => media.removeEventListener("change", onChange));
     }
   });
 
-  const isKnownRoute = () => KNOWN_PATHS.has(currentPath());
-  // Keep Glossary highlighted in the primary/mobile nav bar when viewing /graph
-  // so mobile bottom nav stays cleanly bounded without adding an extra tab.
-  const activeTabValue = () => {
-    if (currentPath() === "/graph") return "/glossary";
-    return isKnownRoute() ? currentPath() : "";
-  };
+  createEffect(() => {
+    const path = currentPath();
+    if (typeof document !== "undefined") {
+      document.title = titleForPath(path);
+    }
+    if (path === "/chat") {
+      setChatOpen(false);
+    } else {
+      setExpandedCard(null);
+      setFocusComposerToken(0);
+    }
+    if (path !== "/") {
+      setReviewActiveCard(null);
+    }
+    if (path !== "/glossary" && path !== "/graph") {
+      setGlossaryInspectedCard(null);
+      setPinnedGlossaryCard(null);
+    }
+  });
+
+  const hasReviewBottomBar = () => currentPath() === "/" && Boolean(reviewActiveCard());
+  const backgroundInert = () => chatOpen() && isMobileViewport();
 
   const handleStudyDomain = (domainSlug: string) => {
     setReviewDomain(domainSlug);
@@ -109,6 +210,72 @@ function AppContent(): JSX.Element {
     navigate("/graph");
   };
 
+  const handleOpenGlossaryTutor = (card: TutorCardContext) => {
+    setPinnedGlossaryCard(card);
+    setChatOpen(true);
+  };
+
+  const handleCardUpdated = (updated: TutorCardContext) => {
+    if (pinnedGlossaryCard()?.id === updated.id) {
+      setPinnedGlossaryCard(updated);
+    }
+    if (expandedCard()?.id === updated.id) {
+      setExpandedCard(updated);
+    }
+    if (glossaryInspectedCard()?.id === updated.id) {
+      setGlossaryInspectedCard(updated);
+    }
+    if (reviewActiveCard()?.id === updated.id) {
+      setReviewActiveCard(updated);
+    }
+  };
+
+  const handleCardDeleted = (deletedId: number) => {
+    if (pinnedGlossaryCard()?.id === deletedId) {
+      setPinnedGlossaryCard(null);
+    }
+    if (expandedCard()?.id === deletedId) {
+      setExpandedCard(null);
+    }
+    if (glossaryInspectedCard()?.id === deletedId) {
+      setGlossaryInspectedCard(null);
+    }
+    if (reviewActiveCard()?.id === deletedId) {
+      setReviewActiveCard(null);
+    }
+  };
+
+  const handleDrawerOpenChange = (open: boolean) => {
+    setChatOpen(open);
+    if (!open) {
+      setPinnedGlossaryCard(null);
+    }
+  };
+
+  // Preserve pinnedGlossaryCard until AppLink transitions currentPath() to "/chat"
+  // so activeChatCard() stays continuous across the route change without resetting tutorChat.
+  const handleExpandToFullPage = () => {
+    setExpandedCard(activeChatCard());
+    setChatOpen(false);
+    setFocusComposerToken((n) => n + 1);
+  };
+
+  const handleNewDrawerChat = () => {
+    if (activeChatCard()) {
+      setTutorDraft("");
+      tutorChat.reset();
+    } else {
+      setGeneralDraft("");
+      generalChat.reset();
+    }
+  };
+
+  const handleNewFullPageChat = () => {
+    setExpandedCard(null);
+    setGeneralDraft("");
+    generalChat.reset();
+  };
+
   return (
     <Tabs
       value={activeTabValue()}
@@ -118,7 +285,10 @@ function AppContent(): JSX.Element {
       class="flex h-dvh w-full flex-col gap-0 overflow-hidden bg-background text-foreground"
     >
       {/* Sticky Top Header (Desktop + Compact Mobile) */}
-      <header class="shrink-0 border-b border-border bg-card/90 backdrop-blur-md">
+      <header
+        inert={backgroundInert()}
+        class="shrink-0 border-b border-border bg-card/90 backdrop-blur-md"
+      >
         <div class="mx-auto flex h-14 w-full max-w-5xl items-center justify-between gap-3 px-3 sm:px-6">
           <button
             type="button"
@@ -138,7 +308,7 @@ function AppContent(): JSX.Element {
             </Show>
           </button>
 
-          {/* Desktop Navigation Tabs */}
+          {/* Desktop Navigation Tabs (Chat centered) */}
           <div class="hidden md:flex md:items-center">
             <TabsList aria-label="Primary navigation">
               <For each={NAV_ITEMS}>
@@ -180,7 +350,10 @@ function AppContent(): JSX.Element {
       </header>
 
       {/* Active View Container (views manage their own internal scroll region) */}
-      <main class="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <main
+        inert={backgroundInert()}
+        class="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
         <Show
           when={isKnownRoute()}
           fallback={
@@ -206,6 +379,8 @@ function AppContent(): JSX.Element {
               onDueCountChange={(count) => setDueNow(count)}
               onOpenGlossary={() => navigate("/glossary")}
               onOpenGraphForCard={(cardId) => handleOpenGraph(cardId)}
+              tutorOpen={chatOpen()}
+              onActiveCardChange={setReviewActiveCard}
             />
           </TabsContent>
           <TabsContent
@@ -218,6 +393,10 @@ function AppContent(): JSX.Element {
                 <GlossaryView
                   onCardsChanged={() => void refreshDueCount()}
                   onOpenGraph={handleOpenGraph}
+                  onActiveCardChange={setGlossaryInspectedCard}
+                  onOpenTutorForCard={handleOpenGlossaryTutor}
+                  onCardUpdated={handleCardUpdated}
+                  onCardDeleted={handleCardDeleted}
                 />
               }
             >
@@ -226,8 +405,33 @@ function AppContent(): JSX.Element {
                 onClearInitialFocus={() => setGraphFocusCardId(null)}
                 onOpenGlossary={() => navigate("/glossary")}
                 onStudyDomain={handleStudyDomain}
+                onOpenTutorForCard={handleOpenGlossaryTutor}
               />
             </Show>
+          </TabsContent>
+          <TabsContent
+            value="/chat"
+            class="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden focus-visible:outline-none"
+          >
+            <ChatView
+              chat={expandedCard() ? tutorChat : generalChat}
+              generalChat={generalChat}
+              draft={expandedCard() ? tutorDraft() : generalDraft()}
+              onDraftChange={(val) => {
+                if (expandedCard()) {
+                  setTutorDraft(val);
+                } else {
+                  setGeneralDraft(val);
+                }
+              }}
+              attachedCard={expandedCard()}
+              onClearAttachedCard={() => setExpandedCard(null)}
+              onClearGeneralDraft={() => setGeneralDraft("")}
+              deletingSessionIds={deletingSessionIds}
+              onNewChat={handleNewFullPageChat}
+              focusComposerToken={focusComposerToken()}
+              onConsumeFocusToken={() => setFocusComposerToken(0)}
+            />
           </TabsContent>
           <TabsContent
             value="/stats"
@@ -248,12 +452,13 @@ function AppContent(): JSX.Element {
         </Show>
       </main>
 
-      {/* Mobile Sticky Bottom Tab Bar */}
+      {/* Mobile Sticky Bottom Tab Bar (5 balanced tabs with Chat centered) */}
       <nav
+        inert={backgroundInert()}
         aria-label="Mobile navigation"
         class="pb-safe shrink-0 border-t border-border bg-card/95 backdrop-blur-md md:hidden"
       >
-        <div class="grid grid-cols-4 px-1 pt-1">
+        <div class="grid grid-cols-5 px-0.5 pt-1">
           <For each={NAV_ITEMS}>
             {(item) => {
               const Icon = item.icon;
@@ -266,7 +471,7 @@ function AppContent(): JSX.Element {
                   onClick={() => navigate(item.path)}
                   aria-current={isActive() ? "page" : undefined}
                   class={cn(
-                    "relative flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-lg px-1 pt-2 pb-1.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+                    "relative flex min-h-[50px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-0.5 pt-2 pb-1.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
                     isActive()
                       ? "text-primary"
                       : "text-muted-foreground hover:text-foreground",
@@ -276,17 +481,19 @@ function AppContent(): JSX.Element {
                     <Icon size={19} strokeWidth={isActive() ? 2.1 : 1.75} />
                     <Show when={item.path === "/" && dueNow() > 0}>
                       <span
-                        class="absolute -top-1 -right-4 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-none text-primary-foreground tabular-nums"
+                        class="absolute -top-1 -right-3.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold leading-none text-primary-foreground tabular-nums"
                         aria-hidden="true"
                       >
                         {dueNow() > 99 ? "99+" : dueNow()}
                       </span>
                     </Show>
                   </span>
-                  <span class="truncate">{item.label}</span>
+                  <span data-slot="nav-label" class="max-w-full truncate">
+                    {item.label}
+                  </span>
                   <Show when={isActive()}>
                     <span
-                      class="absolute top-0 left-1/2 h-0.5 w-8 -translate-x-1/2 rounded-full bg-primary"
+                      class="absolute top-0 left-1/2 h-0.5 w-7 -translate-x-1/2 rounded-full bg-primary"
                       aria-hidden="true"
                     />
                   </Show>
@@ -296,6 +503,36 @@ function AppContent(): JSX.Element {
           </For>
         </div>
       </nav>
+
+      {/* Global Floating Chat Launcher (hidden on /chat and while a Glossary detail Sheet renders its own card launcher) */}
+      <ChatLauncher
+        open={chatOpen()}
+        hidden={isFullChatRoute() || Boolean(glossaryInspectedCard())}
+        onOpen={() => setChatOpen(true)}
+        label={
+          activeChatCard()
+            ? `Ask AI Tutor: ${activeChatCard()!.term}`
+            : "Ask AI Tutor"
+        }
+        class={cn(
+          "right-4 z-30 md:right-6",
+          hasReviewBottomBar()
+            ? "bottom-[calc(8.75rem+env(safe-area-inset-bottom))] md:bottom-24 lg:bottom-6"
+            : "bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-6",
+        )}
+      />
+
+      {/* Global Card-Aware AI Tutor / General Chat Sidebar */}
+      <CardTutorDrawer
+        open={chatOpen()}
+        onOpenChange={handleDrawerOpenChange}
+        card={activeChatCard()}
+        chat={activeChat()}
+        draft={activeDraft()}
+        onDraftChange={setActiveDraft}
+        onNewChat={handleNewDrawerChat}
+        onExpandToFullPage={handleExpandToFullPage}
+      />
 
       <Toaster placement="top-right" />
     </Tabs>

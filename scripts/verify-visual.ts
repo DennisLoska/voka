@@ -43,8 +43,10 @@ export interface VisualCheckRecord {
     | "tutor-drawer"
     | "glossary"
     | "graph"
+    | "chat"
     | "stats"
     | "settings"
+    | "multi-domain"
     | "setup";
   screenshot: string;
   layout: LayoutMetrics;
@@ -81,13 +83,66 @@ export const VISUAL_THEMES: readonly VisualThemeSpec[] = [
   { name: "dark", themeId: "matte-black", colorScheme: "dark", expectDarkClass: true },
 ];
 
+const CHAT_LAUNCHER_SELECTOR = 'button[aria-label^="Ask AI Tutor"]';
+const TUTOR_SIDEBAR_SELECTOR = "aside.voka-tutor-sidebar";
+
+const EXTRA_MULTI_DOMAIN_BATCH = {
+  source: "verify-visual-multi-domain",
+  domains: [
+    { slug: "databases", name: "Databases & Storage", color: "emerald", icon: "database" },
+    { slug: "compilers", name: "Compilers & Runtimes", color: "violet", icon: "code" },
+    { slug: "networking", name: "Networking & Protocols", color: "cyan", icon: "server" },
+    { slug: "security", name: "Security & Cryptography", color: "rose", icon: "shield" },
+    { slug: "observability", name: "Observability & SRE", color: "amber", icon: "monitor" },
+    { slug: "design-systems", name: "Design Systems & UI Craft", color: "orange", icon: "layout" },
+    { slug: "algorithms", name: "Algorithms & Data Structures", color: "teal", icon: "cpu" },
+  ],
+  cards: [
+    {
+      domain_slug: "databases",
+      term: "Write-Ahead Log",
+      short_definition: "Append-only durability log written before mutating data pages.",
+    },
+    {
+      domain_slug: "compilers",
+      term: "Static Single Assignment",
+      short_definition: "IR form where every variable is assigned exactly once.",
+    },
+    {
+      domain_slug: "networking",
+      term: "Head-of-Line Blocking",
+      short_definition: "One stalled packet delaying subsequent independent messages.",
+    },
+    {
+      domain_slug: "security",
+      term: "Constant-Time Comparison",
+      short_definition: "Byte comparison running in fixed time to prevent timing leaks.",
+    },
+    {
+      domain_slug: "observability",
+      term: "Cardinality Explosion",
+      short_definition: "Unbounded metric label combinations exhausting time-series storage.",
+    },
+    {
+      domain_slug: "design-systems",
+      term: "Semantic Design Token",
+      short_definition: "Intent-named visual token decoupling components from raw palettes.",
+    },
+    {
+      domain_slug: "algorithms",
+      term: "Amortized Complexity",
+      short_definition: "Average cost per operation across a worst-case sequence.",
+    },
+  ],
+};
+
 function printUsage(): void {
   console.log(
     [
       "Usage: bun scripts/verify-visual.ts [--out <dir>] [--build] [--timeout <ms>]",
       "",
       "Captures desktop (1280x800) and mobile (390x844) screenshots in light and dark themes",
-      "across Review, AI Tutor Drawer, Glossary, Concept Graph, Stats, and Settings, asserting layout and runtime invariants.",
+      "across Review, AI Tutor Drawer, Glossary, Concept Graph, Chat, Stats, Settings, and multi-domain pills.",
     ].join("\n"),
   );
 }
@@ -106,19 +161,28 @@ async function getBoundingBoxSummary(
   };
 }
 
-async function getMinControlHeightPx(page: Page, selector: string): Promise<{ count: number; minHeight: number }> {
+async function getMinControlHeightPx(
+  page: Page,
+  selector: string,
+): Promise<{ count: number; minHeight: number; anyClippedRight: boolean }> {
   const locator = page.locator(selector);
   const count = await locator.count();
+  const viewportWidth = await page.evaluate(() => window.innerWidth);
   let minHeight = Number.POSITIVE_INFINITY;
+  let anyClippedRight = false;
   for (let i = 0; i < count; i += 1) {
     const box = await locator.nth(i).boundingBox();
     if (box) {
       minHeight = Math.min(minHeight, Math.round(box.height));
+      if (box.x < -1 || box.x + box.width > viewportWidth + 1) {
+        anyClippedRight = true;
+      }
     }
   }
   return {
     count,
     minHeight: Number.isFinite(minHeight) ? minHeight : 0,
+    anyClippedRight,
   };
 }
 
@@ -168,10 +232,14 @@ function evaluateBaseFailures(
     );
   }
   if (diag.consoleErrors.length > 0) {
-    failures.push(`Console errors (${diag.consoleErrors.length}): ${diag.consoleErrors.join(" | ")}`);
+    failures.push(
+      `Console errors (${diag.consoleErrors.length}): ${diag.consoleErrors.join(" | ")}`,
+    );
   }
   if (diag.pageErrors.length > 0) {
-    failures.push(`Uncaught page errors (${diag.pageErrors.length}): ${diag.pageErrors.join(" | ")}`);
+    failures.push(
+      `Uncaught page errors (${diag.pageErrors.length}): ${diag.pageErrors.join(" | ")}`,
+    );
   }
   if (diag.failedApiRequests.length > 0) {
     failures.push(
@@ -184,7 +252,7 @@ function evaluateBaseFailures(
 async function navigateToRoute(
   page: Page,
   viewport: VisualViewportSpec,
-  label: "Review" | "Glossary" | "Stats" | "Settings",
+  label: "Review" | "Glossary" | "Chat" | "Stats" | "Settings",
 ): Promise<void> {
   if (viewport.isMobile) {
     await page
@@ -210,12 +278,14 @@ async function fetchCardDefinitionByTerm(baseUrl: string, term: string): Promise
   return `${match.shortDefinition} ${match.paraphraseTrigger}`.trim();
 }
 
-export async function runVisualVerification(options: {
-  repoRoot?: string;
-  outDir?: string;
-  forceBuild?: boolean;
-  timeoutMs?: number;
-} = {}): Promise<VisualReport> {
+export async function runVisualVerification(
+  options: {
+    repoRoot?: string;
+    outDir?: string;
+    forceBuild?: boolean;
+    timeoutMs?: number;
+  } = {},
+): Promise<VisualReport> {
   const repoRoot = resolve(options.repoRoot ?? getRepoRoot());
   const outDir = prepareOutputDir(repoRoot, options.outDir, ".verify/visual");
   const timeoutMs = options.timeoutMs ?? 15_000;
@@ -262,23 +332,28 @@ export async function runVisualVerification(options: {
           page.setDefaultTimeout(timeoutMs);
           diagnostics = attachPageDiagnostics(page);
 
-          // 1. Review view
+          // 1. Review view + centered Chat nav + floating ChatLauncher
           currentView = "review";
           diagnostics.reset();
           await page.goto(`${server.baseUrl}/`, { waitUntil: "networkidle" });
           await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
-          await page.locator('[data-testid="ask-ai-trigger"]').waitFor({ state: "visible" });
+          await page.locator(CHAT_LAUNCHER_SELECTOR).waitFor({ state: "visible" });
           await waitForStableFrame(page);
 
           const reviewCardTerm =
-            (await page.locator('[data-testid="review-flashcard"] h1').first().textContent())?.trim() ??
-            "";
-          const reviewCardBox = await getBoundingBoxSummary(page, '[data-testid="review-flashcard"]');
+            (
+              await page.locator('[data-testid="review-flashcard"] h1').first().textContent()
+            )?.trim() ?? "";
+          const reviewCardBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="review-flashcard"]',
+          );
           const showAnswerBox = await getBoundingBoxSummary(
             page,
             'button:has-text("Show Answer")',
           );
-          const askAiBox = await getBoundingBoxSummary(page, '[data-testid="ask-ai-trigger"]');
+          const launcherBox = await getBoundingBoxSummary(page, CHAT_LAUNCHER_SELECTOR);
+          const inlineAskAiCount = await page.locator('[data-testid="ask-ai-trigger"]').count();
           const recallInputBox = await getBoundingBoxSummary(
             page,
             '[data-testid="active-recall-input"]',
@@ -299,14 +374,45 @@ export async function runVisualVerification(options: {
             page,
             '[aria-label="Filter review queue by domain"] button',
           );
+          const navLabels = viewport.isMobile
+            ? await page
+                .locator('nav[aria-label="Mobile navigation"] button [data-slot="nav-label"]')
+                .evaluateAll((els) => els.map((el) => (el.textContent ?? "").trim()))
+            : await page
+                .locator('[aria-label="Primary navigation"] [role="tab"]')
+                .evaluateAll((els) =>
+                  els.map((el) => (el.textContent ?? "").replace(/\d+$/, "").trim()),
+                );
           const mobileNav = viewport.isMobile
             ? await getMinControlHeightPx(page, 'nav[aria-label="Mobile navigation"] button')
-            : { count: 0, minHeight: 0 };
+            : { count: 0, minHeight: 0, anyClippedRight: false };
+          const mobileNavBox = viewport.isMobile
+            ? await getBoundingBoxSummary(page, 'nav[aria-label="Mobile navigation"]')
+            : null;
 
           const reviewLayout = await measureLayoutMetrics(page);
           const reviewDiag = diagnostics.snapshot();
           const reviewFailures = evaluateBaseFailures(reviewLayout, theme, reviewDiag);
 
+          const expectedNav = ["Review", "Glossary", "Chat", "Stats", "Settings"];
+          const navOrderValid =
+            navLabels.length === expectedNav.length &&
+            expectedNav.every((label, idx) => navLabels[idx] === label);
+          if (!navOrderValid) {
+            reviewFailures.push(
+              `Expected centered Chat nav order ${JSON.stringify(expectedNav)}, got ${JSON.stringify(navLabels)}`,
+            );
+          }
+          if (inlineAskAiCount !== 0) {
+            reviewFailures.push(
+              `Expected inline Ask AI button to be replaced by floating ChatLauncher, found ${inlineAskAiCount}`,
+            );
+          }
+          if (!launcherBox || launcherBox.width < 44 || launcherBox.height < 44) {
+            reviewFailures.push(
+              `Floating ChatLauncher touch target < 44px: ${JSON.stringify(launcherBox)}`,
+            );
+          }
           if (!reviewCardTerm) {
             reviewFailures.push("Active review card term heading was empty");
           }
@@ -339,15 +445,13 @@ export async function runVisualVerification(options: {
               `Active recall input is clipped below Show Answer bar (submit bottom=${recallSubmitBox.y + recallSubmitBox.height}px, showAnswer top=${showAnswerBox.y}px)`,
             );
           }
+          if (domainPills.anyClippedRight) {
+            reviewFailures.push("One or more review domain filter pills clipped outside viewport");
+          }
           if (viewport.isMobile) {
             if (recallInputFontPx < 16) {
               reviewFailures.push(
                 `Mobile active recall input font-size (${recallInputFontPx}px) must be >= 16px`,
-              );
-            }
-            if (!askAiBox || askAiBox.height < 44) {
-              reviewFailures.push(
-                `Mobile Ask AI trigger height < 44px: ${JSON.stringify(askAiBox)}`,
               );
             }
             if (!flipSurfaceBox || flipSurfaceBox.height < 44) {
@@ -360,9 +464,27 @@ export async function runVisualVerification(options: {
                 `Mobile domain filter pills height < 44px (count=${domainPills.count}, minHeight=${domainPills.minHeight}px)`,
               );
             }
-            if (mobileNav.count !== 4 || mobileNav.minHeight < 44) {
+            if (mobileNav.count !== 5 || mobileNav.minHeight < 44) {
               reviewFailures.push(
-                `Mobile bottom nav tabs height < 44px (count=${mobileNav.count}, minHeight=${mobileNav.minHeight}px)`,
+                `Mobile bottom nav 5 tabs height < 44px (count=${mobileNav.count}, minHeight=${mobileNav.minHeight}px)`,
+              );
+            }
+            if (
+              launcherBox &&
+              mobileNavBox &&
+              launcherBox.y + launcherBox.height > mobileNavBox.y
+            ) {
+              reviewFailures.push(
+                `Mobile ChatLauncher overlaps bottom nav: launcher=${JSON.stringify(launcherBox)}, nav=${JSON.stringify(mobileNavBox)}`,
+              );
+            }
+            if (
+              launcherBox &&
+              showAnswerBox &&
+              launcherBox.y + launcherBox.height > showAnswerBox.y + 4
+            ) {
+              reviewFailures.push(
+                `Mobile ChatLauncher overlaps Review Show Answer bar: launcher=${JSON.stringify(launcherBox)}, showAnswer=${JSON.stringify(showAnswerBox)}`,
               );
             }
           }
@@ -380,39 +502,45 @@ export async function runVisualVerification(options: {
             ...reviewDiag,
             assertions: {
               activeTerm: reviewCardTerm,
+              navOrderCenteredChat: navOrderValid,
+              inlineAskAiRemoved: inlineAskAiCount === 0,
+              launcherSize: launcherBox ? `${launcherBox.width}x${launcherBox.height}` : "none",
               cardWidth: reviewCardBox?.width ?? 0,
               cardHeight: reviewCardBox?.height ?? 0,
               showAnswerHeight: showAnswerBox?.height ?? 0,
-              askAiHeight: askAiBox?.height ?? 0,
               recallInputFontPx,
               recallSubmitHeight: recallSubmitBox?.height ?? 0,
               minDomainPillHeight: domainPills.minHeight,
-              ...(viewport.isMobile ? { minMobileNavHeight: mobileNav.minHeight } : {}),
+              domainPillsUnclipped: !domainPills.anyClippedRight,
+              ...(viewport.isMobile
+                ? { mobileNavCount: mobileNav.count, minMobileNavHeight: mobileNav.minHeight }
+                : {}),
             },
             failures: reviewFailures,
             passed: reviewFailures.length === 0,
           });
 
-          // 2. Card-Aware AI Tutor Sidebar (@pelen/kit/ui ChatSidebar + ChatPanel + ChatComposer)
+          // 2. Card-Aware AI Tutor Sidebar opened from floating ChatLauncher
           currentView = "tutor-drawer";
           diagnostics.reset();
-          const tutorSidebarSelector = 'aside[aria-label="Ask AI Tutor"]';
-          const tutorInputSelector = `${tutorSidebarSelector} textarea`;
-          const tutorSendSelector = `${tutorSidebarSelector} button[aria-label="Send message"]`;
-          const tutorSuggestionsSelector = `${tutorSidebarSelector} ul[aria-label="Suggestions"] button`;
+          const tutorInputSelector = `${TUTOR_SIDEBAR_SELECTOR} textarea`;
+          const tutorSendSelector = `${TUTOR_SIDEBAR_SELECTOR} button[aria-label="Send message"]`;
+          const tutorSuggestionsSelector = `${TUTOR_SIDEBAR_SELECTOR} ul[aria-label="Suggestions"] button`;
+          const tutorExpandSelector = `${TUTOR_SIDEBAR_SELECTOR} a[href="/chat"]`;
 
-          await page.locator('[data-testid="ask-ai-trigger"]').click();
-          await page.locator(tutorSidebarSelector).waitFor({ state: "visible" });
+          await page.locator(CHAT_LAUNCHER_SELECTOR).click();
+          await page.locator(TUTOR_SIDEBAR_SELECTOR).waitFor({ state: "visible" });
           await page.locator('[data-testid="ai-tutor-card-context"]').waitFor({ state: "visible" });
           await page.locator(tutorInputSelector).waitFor({ state: "visible" });
-          await waitForFiniteAnimations(page, tutorSidebarSelector);
+          await waitForFiniteAnimations(page, TUTOR_SIDEBAR_SELECTOR);
 
-          const drawerBox = await getBoundingBoxSummary(page, tutorSidebarSelector);
+          const drawerBox = await getBoundingBoxSummary(page, TUTOR_SIDEBAR_SELECTOR);
           const sendBox = await getBoundingBoxSummary(page, tutorSendSelector);
           const starterPrompts = await getMinControlHeightPx(page, tutorSuggestionsSelector);
           const composerFontPx = await getComputedFontSizePx(page, tutorInputSelector);
+          const expandLinkVisible = await page.locator(tutorExpandSelector).isVisible();
           const resizeHandleVisible = await page
-            .locator(`${tutorSidebarSelector} [role="separator"]`)
+            .locator(`${TUTOR_SIDEBAR_SELECTOR} [role="separator"]`)
             .isVisible();
           const cardContextText =
             (await page.locator('[data-testid="ai-tutor-card-context"]').textContent())?.trim() ??
@@ -422,7 +550,12 @@ export async function runVisualVerification(options: {
           const tutorFailures = evaluateBaseFailures(tutorLayout, theme, tutorDiag);
 
           if (!drawerBox || drawerBox.width < 280 || drawerBox.height < 300) {
-            tutorFailures.push(`Invalid AI tutor sidebar bounding box: ${JSON.stringify(drawerBox)}`);
+            tutorFailures.push(
+              `Invalid AI tutor sidebar bounding box: ${JSON.stringify(drawerBox)}`,
+            );
+          }
+          if (!expandLinkVisible) {
+            tutorFailures.push('ChatSidebar expandHref="/chat" link was not visible');
           }
           if (!cardContextText.includes(reviewCardTerm)) {
             tutorFailures.push(
@@ -447,7 +580,9 @@ export async function runVisualVerification(options: {
             }
           } else {
             if (!resizeHandleVisible) {
-              tutorFailures.push("Desktop ChatSidebar resize handle ([role='separator']) was not visible");
+              tutorFailures.push(
+                "Desktop ChatSidebar resize handle ([role='separator']) was not visible",
+              );
             }
             if (!sendBox || sendBox.height < 32 || sendBox.width < 32) {
               tutorFailures.push(
@@ -478,6 +613,7 @@ export async function runVisualVerification(options: {
               composerFontPx,
               sendButtonHeight: sendBox?.height ?? 0,
               minStarterPromptHeight: starterPrompts.minHeight,
+              expandLinkVisible,
               resizeHandleVisible,
               cardContextMatchesTerm: cardContextText.includes(reviewCardTerm),
             },
@@ -487,7 +623,7 @@ export async function runVisualVerification(options: {
 
           // Close drawer cleanly before Active Recall checks.
           await page.keyboard.press("Escape");
-          await page.locator(tutorSidebarSelector).waitFor({ state: "hidden" });
+          await page.locator(TUTOR_SIDEBAR_SELECTOR).waitFor({ state: "hidden" });
 
           // 2b. Active Recall: incorrect explanation feedback flip
           currentView = "recall-incorrect";
@@ -663,16 +799,23 @@ export async function runVisualVerification(options: {
 
           const glossaryCardCount = await page.locator("article").count();
           const glossaryFirstCardBox = await getBoundingBoxSummary(page, "article");
-          const glossarySearchFontPx = await getComputedFontSizePx(
-            page,
-            'input[type="search"]',
-          );
+          const glossarySearchFontPx = await getComputedFontSizePx(page, 'input[type="search"]');
+          const glossaryLauncherVisible = await page.locator(CHAT_LAUNCHER_SELECTOR).isVisible();
+          const glossaryInlineAskAi = await page.locator('[data-testid="ask-ai-trigger"]').count();
           const glossaryLayout = await measureLayoutMetrics(page);
           const glossaryDiag = diagnostics.snapshot();
           const glossaryFailures = evaluateBaseFailures(glossaryLayout, theme, glossaryDiag);
 
           if (glossaryCardCount < 1) {
             glossaryFailures.push("Expected at least 1 card in Glossary");
+          }
+          if (!glossaryLauncherVisible) {
+            glossaryFailures.push("Floating ChatLauncher should be visible on Glossary");
+          }
+          if (glossaryInlineAskAi !== 0) {
+            glossaryFailures.push(
+              `Expected inline Glossary card Ask AI buttons removed, found ${glossaryInlineAskAi}`,
+            );
           }
           if (
             !glossaryFirstCardBox ||
@@ -692,6 +835,44 @@ export async function runVisualVerification(options: {
           const glossaryShotPath = join(outDir, `glossary-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: glossaryShotPath });
 
+          // Verify Glossary card detail Sheet uses floating ChatLauncher (no inline Ask AI button)
+          // and opens ChatSidebar anchored to that inspected card.
+          const firstGlossaryTerm =
+            (await page.locator("article h2").first().textContent())?.trim() ?? "";
+          await page.locator("article button").first().click();
+          const detailDialog = page.locator('[role="dialog"]').first();
+          await detailDialog.waitFor({ state: "visible" });
+          const sheetInlineAskAi = await detailDialog
+            .locator('button:has-text("Ask AI")')
+            .count();
+          const sheetLauncher = detailDialog.locator(CHAT_LAUNCHER_SELECTOR);
+          const sheetLauncherVisible = await sheetLauncher.isVisible();
+          if (sheetInlineAskAi !== 0) {
+            glossaryFailures.push(
+              `Expected no inline Ask AI button inside Glossary detail Sheet, found ${sheetInlineAskAi}`,
+            );
+          }
+          if (!sheetLauncherVisible) {
+            glossaryFailures.push(
+              "Expected floating ChatLauncher inside Glossary card detail Sheet",
+            );
+          } else {
+            await sheetLauncher.click();
+            await detailDialog.waitFor({ state: "hidden" });
+            await page.locator(TUTOR_SIDEBAR_SELECTOR).waitFor({ state: "visible" });
+            const sheetTutorContext =
+              (
+                await page.locator('[data-testid="ai-tutor-card-context"]').textContent()
+              )?.trim() ?? "";
+            if (firstGlossaryTerm && !sheetTutorContext.includes(firstGlossaryTerm)) {
+              glossaryFailures.push(
+                `Glossary Sheet ChatLauncher did not anchor tutor to "${firstGlossaryTerm}"`,
+              );
+            }
+            await page.keyboard.press("Escape");
+            await page.locator(TUTOR_SIDEBAR_SELECTOR).waitFor({ state: "hidden" });
+          }
+
           checks.push({
             id: `glossary-${viewport.name}-${theme.name}`,
             viewport: viewport.name,
@@ -704,6 +885,7 @@ export async function runVisualVerification(options: {
               cardCount: glossaryCardCount,
               firstCardWidth: glossaryFirstCardBox?.width ?? 0,
               searchInputFontPx: glossarySearchFontPx,
+              launcherVisible: glossaryLauncherVisible,
             },
             failures: glossaryFailures,
             passed: glossaryFailures.length === 0,
@@ -862,7 +1044,128 @@ export async function runVisualVerification(options: {
             passed: graphFailures.length === 0,
           });
 
-          // 4. Stats view
+          // 4. Dedicated Full-Page Chat view (/chat) + ChatLauncher hidden
+          currentView = "chat";
+          diagnostics.reset();
+          await navigateToRoute(page, viewport, "Chat");
+          await page.locator('[data-testid="chat-page-view"]').waitFor({ state: "visible" });
+          const chatInputSelector = ".voka-chat-panel textarea";
+          const chatSendSelector = '.voka-chat-panel button[aria-label="Send message"]';
+          const chatSuggestionsSelector = '.voka-chat-panel ul[aria-label="Suggestions"] button';
+          await page.locator(chatInputSelector).waitFor({ state: "visible" });
+          await waitForFiniteAnimations(
+            page,
+            viewport.isMobile ? 'nav[aria-label="Mobile navigation"]' : "header",
+          );
+          await waitForStableFrame(page);
+
+          const chatNavActive = viewport.isMobile
+            ? ((await page
+                .locator('nav[aria-label="Mobile navigation"] button[aria-current="page"]')
+                .textContent())?.includes("Chat") ?? false)
+            : ((await page
+                .locator('[aria-label="Primary navigation"] [role="tab"][aria-selected="true"]')
+                .textContent())?.includes("Chat") ?? false);
+
+          const launcherHiddenOnChat =
+            (await page.locator(CHAT_LAUNCHER_SELECTOR).count()) === 0;
+          const chatComposerFontPx = await getComputedFontSizePx(page, chatInputSelector);
+          const chatSendBox = await getBoundingBoxSummary(page, chatSendSelector);
+          const chatSuggestions = await getMinControlHeightPx(page, chatSuggestionsSelector);
+          const desktopSessionsVisible = !viewport.isMobile
+            ? await page.locator('aside[aria-label="Recent chats"]').isVisible()
+            : false;
+          const mobileChatsBtnBox = viewport.isMobile
+            ? await getBoundingBoxSummary(page, 'button[aria-label="Open recent chats"]')
+            : null;
+          const chatLayout = await measureLayoutMetrics(page);
+          const chatDiag = diagnostics.snapshot();
+          const chatFailures = evaluateBaseFailures(chatLayout, theme, chatDiag);
+
+          if (!chatNavActive) {
+            chatFailures.push("Chat navigation tab did not reflect active state on /chat");
+          }
+          if (!launcherHiddenOnChat) {
+            chatFailures.push("Floating ChatLauncher must be hidden on /chat route");
+          }
+          if (viewport.isMobile) {
+            if (chatComposerFontPx < 16) {
+              chatFailures.push(
+                `Mobile /chat composer font-size (${chatComposerFontPx}px) must be >= 16px`,
+              );
+            }
+            if (!chatSendBox || chatSendBox.height < 44 || chatSendBox.width < 44) {
+              chatFailures.push(
+                `Mobile /chat send button touch target < 44px: ${JSON.stringify(chatSendBox)}`,
+              );
+            }
+            if (chatSuggestions.count < 1 || chatSuggestions.minHeight < 44) {
+              chatFailures.push(
+                `Mobile /chat starter prompts height < 44px (count=${chatSuggestions.count}, minHeight=${chatSuggestions.minHeight}px)`,
+              );
+            }
+            if (!mobileChatsBtnBox || mobileChatsBtnBox.height < 44) {
+              chatFailures.push(
+                `Mobile /chat recent chats trigger height < 44px: ${JSON.stringify(mobileChatsBtnBox)}`,
+              );
+            }
+          } else {
+            if (!desktopSessionsVisible) {
+              chatFailures.push("Desktop /chat ChatSessionList rail was not visible");
+            }
+          }
+
+          if (viewport.isMobile) {
+            // Verify mobile Recent chats Sheet header clears ChatSessionList's New chat button.
+            await page.locator('button[aria-label="Open recent chats"]').click();
+            const sessionsDialog = page.locator('[role="dialog"]').first();
+            await sessionsDialog.waitFor({ state: "visible" });
+            await waitForFiniteAnimations(page, '[role="dialog"]');
+            const newChatBtn = sessionsDialog.locator('button[aria-label="New chat"]').first();
+            await newChatBtn.waitFor({ state: "visible" });
+            const newChatHitOk = await newChatBtn.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                rect.left + rect.width / 2,
+                rect.top + rect.height / 2,
+              );
+              return Boolean(hit && (hit === el || el.contains(hit)));
+            });
+            if (!newChatHitOk) {
+              chatFailures.push(
+                "Mobile Recent chats Sheet close button overlaps ChatSessionList New chat button",
+              );
+            }
+            await page.keyboard.press("Escape");
+            await sessionsDialog.waitFor({ state: "hidden" });
+            await waitForStableFrame(page);
+          }
+
+          const chatShotPath = join(outDir, `chat-${viewport.name}-${theme.name}.png`);
+          await page.screenshot({ path: chatShotPath });
+
+          checks.push({
+            id: `chat-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "chat",
+            screenshot: toRepoRelativePath(chatShotPath, repoRoot),
+            layout: chatLayout,
+            ...chatDiag,
+            assertions: {
+              launcherHiddenOnChat,
+              composerFontPx: chatComposerFontPx,
+              sendButtonHeight: chatSendBox?.height ?? 0,
+              minSuggestionHeight: chatSuggestions.minHeight,
+              ...(viewport.isMobile
+                ? { mobileChatsButtonHeight: mobileChatsBtnBox?.height ?? 0 }
+                : { desktopSessionsVisible }),
+            },
+            failures: chatFailures,
+            passed: chatFailures.length === 0,
+          });
+
+          // 5. Stats view (+ general chat fallback verification via ChatLauncher)
           currentView = "stats";
           diagnostics.reset();
           await navigateToRoute(page, viewport, "Stats");
@@ -871,6 +1174,7 @@ export async function runVisualVerification(options: {
           await page.getByText("Mastery by Domain").waitFor({ state: "visible" });
           await waitForStableFrame(page);
 
+          const statsLauncherVisible = await page.locator(CHAT_LAUNCHER_SELECTOR).isVisible();
           const chartBox = await getBoundingBoxSummary(
             page,
             '[role="img"][aria-label*="14-day review activity"]',
@@ -879,11 +1183,30 @@ export async function runVisualVerification(options: {
           const statsDiag = diagnostics.snapshot();
           const statsFailures = evaluateBaseFailures(statsLayout, theme, statsDiag);
 
+          if (!statsLauncherVisible) {
+            statsFailures.push("Floating ChatLauncher should reappear on Stats view");
+          }
           if (!chartBox || chartBox.width < 200 || chartBox.height < 100) {
             statsFailures.push(
               `Invalid 14-day activity chart bounding box: ${JSON.stringify(chartBox)}`,
             );
           }
+
+          // Verify general chat fallback (no card context banner) when opening ChatLauncher on Stats.
+          await page.locator(CHAT_LAUNCHER_SELECTOR).click();
+          await page.locator(TUTOR_SIDEBAR_SELECTOR).waitFor({ state: "visible" });
+          const generalSidebarLabel =
+            (await page.locator(TUTOR_SIDEBAR_SELECTOR).getAttribute("aria-label")) ?? "";
+          const hasUnexpectedCardContext =
+            (await page.locator('[data-testid="ai-tutor-card-context"]').count()) > 0;
+          if (generalSidebarLabel !== "Voka AI Chat" || hasUnexpectedCardContext) {
+            statsFailures.push(
+              `Expected general Voka chat fallback on Stats (label="Voka AI Chat", no card notice), got label="${generalSidebarLabel}" cardNotice=${hasUnexpectedCardContext}`,
+            );
+          }
+          await page.keyboard.press("Escape");
+          await page.locator(TUTOR_SIDEBAR_SELECTOR).waitFor({ state: "hidden" });
+          await waitForStableFrame(page);
 
           const statsShotPath = join(outDir, `stats-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: statsShotPath });
@@ -899,12 +1222,15 @@ export async function runVisualVerification(options: {
             assertions: {
               chartWidth: chartBox?.width ?? 0,
               chartHeight: chartBox?.height ?? 0,
+              launcherVisible: statsLauncherVisible,
+              generalChatFallbackVerified:
+                generalSidebarLabel === "Voka AI Chat" && !hasUnexpectedCardContext,
             },
             failures: statsFailures,
             passed: statsFailures.length === 0,
           });
 
-          // 5. Settings view
+          // 6. Settings view
           currentView = "settings";
           diagnostics.reset();
           await navigateToRoute(page, viewport, "Settings");
@@ -927,18 +1253,13 @@ export async function runVisualVerification(options: {
             settingsText.includes("LM Studio");
           const lmUrlFontPx = await getComputedFontSizePx(page, "#lmstudio-base-url");
           const lmModelFontPx = await getComputedFontSizePx(page, "#lmstudio-default-model");
-          const aiSectionBox = await getBoundingBoxSummary(
-            page,
-            "form:has(#lmstudio-base-url)",
-          );
+          const aiSectionBox = await getBoundingBoxSummary(page, "form:has(#lmstudio-base-url)");
           const settingsLayout = await measureLayoutMetrics(page);
           const settingsDiag = diagnostics.snapshot();
           const settingsFailures = evaluateBaseFailures(settingsLayout, theme, settingsDiag);
 
           if (hasAppearanceThemeCard) {
-            settingsFailures.push(
-              "Settings view unexpectedly rendered an Appearance Theme card",
-            );
+            settingsFailures.push("Settings view unexpectedly rendered an Appearance Theme card");
           }
           if (!hasAllProviders) {
             settingsFailures.push(
@@ -1011,6 +1332,226 @@ export async function runVisualVerification(options: {
         } finally {
           await context.close();
         }
+      }
+    }
+
+    // 7. Multi-domain (10-domain) pill wrapping & expandable overflow checks on desktop & mobile.
+    const upsertRes = await fetch(`${server.baseUrl}/api/curate/upsert`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(EXTRA_MULTI_DOMAIN_BATCH),
+    });
+    if (!upsertRes.ok) {
+      throw new Error(`Failed to seed multi-domain verify batch (HTTP ${upsertRes.status})`);
+    }
+
+    const darkTheme = VISUAL_THEMES[1]!;
+    for (const viewport of VISUAL_VIEWPORTS) {
+      const context = await browser.newContext({
+        viewport: { width: viewport.width, height: viewport.height },
+        isMobile: viewport.isMobile,
+        hasTouch: viewport.hasTouch,
+        colorScheme: darkTheme.colorScheme,
+      });
+      let page: Page | null = null;
+      let diagnostics: ReturnType<typeof attachPageDiagnostics> | null = null;
+
+      try {
+        await context.addInitScript((themeId: string) => {
+          window.localStorage.setItem("pelen-theme", themeId);
+        }, darkTheme.themeId);
+
+        page = await context.newPage();
+        page.setDefaultTimeout(timeoutMs);
+        diagnostics = attachPageDiagnostics(page);
+
+        await page.goto(`${server.baseUrl}/`, { waitUntil: "networkidle" });
+        await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
+        await page.locator('[data-testid="domain-filter-toggle"]').waitFor({ state: "visible" });
+        await waitForStableFrame(page);
+
+        const collapsedPills = await getMinControlHeightPx(
+          page,
+          '[aria-label="Filter review queue by domain"] button',
+        );
+        const collapsedExpandedAttr = await page
+          .locator('[data-testid="domain-filter-toggle"]')
+          .getAttribute("aria-expanded");
+        const collapsedLayout = await measureLayoutMetrics(page);
+        const collapsedDiag = diagnostics.snapshot();
+        const collapsedFailures = evaluateBaseFailures(
+          collapsedLayout,
+          darkTheme,
+          collapsedDiag,
+        );
+
+        if (collapsedExpandedAttr !== "false") {
+          collapsedFailures.push(
+            `Expected collapsed multi-domain toggle aria-expanded="false", got "${collapsedExpandedAttr}"`,
+          );
+        }
+        if (collapsedPills.anyClippedRight) {
+          collapsedFailures.push(
+            "Multi-domain collapsed pills clipped horizontally outside viewport",
+          );
+        }
+        if (viewport.isMobile && collapsedPills.minHeight < 44) {
+          collapsedFailures.push(
+            `Mobile multi-domain collapsed pills height < 44px (${collapsedPills.minHeight}px)`,
+          );
+        }
+
+        const collapsedShot = join(outDir, `multi-domain-collapsed-${viewport.name}-dark.png`);
+        await page.screenshot({ path: collapsedShot });
+
+        checks.push({
+          id: `multi-domain-collapsed-${viewport.name}-dark`,
+          viewport: viewport.name,
+          theme: darkTheme.name,
+          view: "multi-domain",
+          screenshot: toRepoRelativePath(collapsedShot, repoRoot),
+          layout: collapsedLayout,
+          ...collapsedDiag,
+          assertions: {
+            visibleButtons: collapsedPills.count,
+            anyClippedRight: collapsedPills.anyClippedRight,
+            minPillHeight: collapsedPills.minHeight,
+          },
+          failures: collapsedFailures,
+          passed: collapsedFailures.length === 0,
+        });
+
+        // Expand all 10 domains and verify zero clipping, bounded height, and overflow selection.
+        diagnostics.reset();
+        await page.locator('[data-testid="domain-filter-toggle"]').click();
+        await waitForStableFrame(page);
+
+        const expandedPills = await getMinControlHeightPx(
+          page,
+          '[aria-label="Filter review queue by domain"] button',
+        );
+        const expandedAttr = await page
+          .locator('[data-testid="domain-filter-toggle"]')
+          .getAttribute("aria-expanded");
+        const expandedLayout = await measureLayoutMetrics(page);
+        const expandedDiag = diagnostics.snapshot();
+        const expandedFailures = evaluateBaseFailures(expandedLayout, darkTheme, expandedDiag);
+
+        if (expandedAttr !== "true") {
+          expandedFailures.push(
+            `Expected expanded multi-domain toggle aria-expanded="true", got "${expandedAttr}"`,
+          );
+        }
+        // 10 domains + "All" + "Show less" = 12 buttons
+        if (expandedPills.count !== 12) {
+          expandedFailures.push(
+            `Expected 12 visible domain buttons when expanded (All + 10 domains + Show less), got ${expandedPills.count}`,
+          );
+        }
+        if (expandedPills.anyClippedRight) {
+          expandedFailures.push(
+            "Multi-domain expanded pills clipped horizontally outside viewport",
+          );
+        }
+        if (viewport.isMobile && expandedPills.minHeight < 44) {
+          expandedFailures.push(
+            `Mobile multi-domain expanded pills height < 44px (${expandedPills.minHeight}px)`,
+          );
+        }
+        const filterBarBox = await getBoundingBoxSummary(
+          page,
+          '[data-testid="domain-filter-bar"]',
+        );
+        if (!filterBarBox || filterBarBox.height > 200) {
+          expandedFailures.push(
+            `Expanded domain filter bar grew too tall and crowded the flashcard: ${JSON.stringify(filterBarBox)}`,
+          );
+        }
+        const showAnswerBoxMulti = await getBoundingBoxSummary(
+          page,
+          'button:has-text("Show Answer")',
+        );
+        if (
+          !showAnswerBoxMulti ||
+          showAnswerBoxMulti.y + showAnswerBoxMulti.height > viewport.height
+        ) {
+          expandedFailures.push(
+            `Show Answer pushed off viewport when 10 domains expanded: ${JSON.stringify(showAnswerBoxMulti)}`,
+          );
+        }
+
+        const expandedShot = join(outDir, `multi-domain-expanded-${viewport.name}-dark.png`);
+        await page.screenshot({ path: expandedShot });
+
+        // Select an overflow domain, collapse, and verify the active domain remains pinned & visible.
+        const overflowBtn = page
+          .locator('[aria-label="Filter review queue by domain"] button', {
+            hasText: "Web Engineering",
+          })
+          .first();
+        await overflowBtn.scrollIntoViewIfNeeded();
+        await overflowBtn.click();
+        const toggleBtn = page.locator('[data-testid="domain-filter-toggle"]');
+        await toggleBtn.scrollIntoViewIfNeeded();
+        await toggleBtn.click();
+        await waitForStableFrame(page);
+        const pinnedSelectedVisible = await page
+          .locator('[aria-label="Filter review queue by domain"] button[aria-pressed="true"]', {
+            hasText: "Web Engineering",
+          })
+          .isVisible();
+        if (!pinnedSelectedVisible) {
+          expandedFailures.push(
+            "Selected overflow domain did not stay visible after collapsing DomainFilterBar",
+          );
+        }
+
+        // Also verify Glossary handles 10 domains without horizontal clipping.
+        await navigateToRoute(page, viewport, "Glossary");
+        await page.locator('[data-testid="domain-filter-toggle"]').waitFor({ state: "visible" });
+        await waitForStableFrame(page);
+        const glossaryMultiLayout = await measureLayoutMetrics(page);
+        if (glossaryMultiLayout.scrollWidth > glossaryMultiLayout.innerWidth) {
+          expandedFailures.push(
+            `Glossary multi-domain horizontal overflow: ${glossaryMultiLayout.scrollWidth} > ${glossaryMultiLayout.innerWidth}`,
+          );
+        }
+
+        checks.push({
+          id: `multi-domain-expanded-${viewport.name}-dark`,
+          viewport: viewport.name,
+          theme: darkTheme.name,
+          view: "multi-domain",
+          screenshot: toRepoRelativePath(expandedShot, repoRoot),
+          layout: expandedLayout,
+          ...expandedDiag,
+          assertions: {
+            visibleButtons: expandedPills.count,
+            anyClippedRight: expandedPills.anyClippedRight,
+            minPillHeight: expandedPills.minHeight,
+            filterBarHeight: filterBarBox?.height ?? 0,
+            pinnedSelectedVisible,
+          },
+          failures: expandedFailures,
+          passed: expandedFailures.length === 0,
+        });
+      } catch (err) {
+        checks.push({
+          id: `multi-domain-${viewport.name}-dark`,
+          viewport: viewport.name,
+          theme: darkTheme.name,
+          view: "multi-domain",
+          screenshot: "",
+          layout: emptyLayout(viewport),
+          consoleErrors: [],
+          pageErrors: [],
+          failedApiRequests: [],
+          assertions: {},
+          failures: [err instanceof Error ? err.message : String(err)],
+          passed: false,
+        });
+      } finally {
+        await context.close();
       }
     }
   } finally {
