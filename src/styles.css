@@ -188,27 +188,44 @@ body,
   stroke-linejoin: round;
 }
 
-/* Mobile-first ergonomics for @pelen/kit/ui ChatSidebar + ChatPanel + ChatComposer */
+/* Mobile-first ergonomics for @pelen/kit/ui ChatSidebar + ChatPanel + ChatComposer + ChatSessionList */
 @media (max-width: 767px) {
   .voka-tutor-composer {
     padding-bottom: env(safe-area-inset-bottom);
   }
 
-  .voka-tutor-composer textarea {
+  .voka-tutor-composer textarea,
+  .voka-chat-composer textarea {
     font-size: 1rem;
     line-height: 1.375rem;
     min-height: 2.75rem;
   }
 
-  .voka-tutor-composer button {
+  .voka-tutor-composer button,
+  .voka-chat-composer button,
+  .voka-chat-sessions button {
     min-width: 2.75rem;
     min-height: 2.75rem;
   }
 
-  .voka-tutor-panel [role="log"] ul button {
+  .voka-tutor-panel [role="log"] ul button,
+  .voka-chat-panel [role="log"] ul button {
     min-height: 2.75rem;
     padding-top: 0.625rem;
     padding-bottom: 0.625rem;
+  }
+
+  .voka-tutor-sidebar > div:nth-of-type(2) button,
+  .voka-tutor-sidebar > div:nth-of-type(2) a {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .voka-chat-sessions input[data-slot="session-rename-input"],
+  .voka-chat-sessions input[type="text"] {
+    font-size: 1rem;
+    line-height: 1.375rem;
+    min-height: 2.75rem;
   }
 }
 

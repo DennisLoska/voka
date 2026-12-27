@@ -65,7 +65,7 @@ export function SettingsView(): JSX.Element {
 
   return (
     <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-      <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-3 py-4 sm:px-6 sm:py-6">
+      <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-3 pt-4 pb-[calc(var(--pelen-launcher-inset,0px)+1.5rem)] sm:px-6 sm:pt-6">
         <PageHeader
           title="Settings"
           description="Customize flashcard direction, deck status, and AI routing."

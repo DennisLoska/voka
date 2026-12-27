@@ -1,14 +1,17 @@
-import { createEffect, createSignal, onCleanup, Show, type JSX } from "solid-js";
-import { scriptedReply, scriptedTransport, sseTransport } from "@pelen/kit/chat";
+import { createEffect, onCleanup, Show, type JSX } from "solid-js";
 import {
   Badge,
   ChatPanel,
   ChatSidebar,
-  createPelenChat,
+  cn,
+  IconMessage,
   IconSparkles,
+  type PelenChat,
+  type ShellLink,
 } from "@pelen/kit/ui";
 import type { DiagramType } from "../lib/api.ts";
 import { getDomainAccentColor, shortenDomainName } from "../lib/domain-style.tsx";
+import { AppLink } from "../lib/router.ts";
 
 export interface TutorCardContext {
   id: number;
@@ -28,106 +31,123 @@ export interface CardTutorDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   card: TutorCardContext | null;
+  chat: PelenChat;
+  draft: string;
+  onDraftChange: (value: string) => void;
+  onNewChat: () => void;
+  onExpandToFullPage?: () => void;
 }
 
-const STARTER_PROMPTS = [
+export const CARD_STARTER_PROMPTS = [
   "Explain with an analogy",
   "Contrast with related concepts",
   "Give me a quick scenario",
 ] as const;
 
+export const GENERAL_CHAT_STARTER_PROMPTS = [
+  "Help me compare two concepts",
+  "Quiz me with a quick scenario",
+  "Explain a hard idea with an analogy",
+] as const;
+
 export function CardTutorDrawer(props: CardTutorDrawerProps): JSX.Element {
-  const [draft, setDraft] = createSignal("");
-
-  const chat = createPelenChat({
-    get transport() {
-      const card = props.card;
-      if (!card) {
-        return scriptedTransport({
-          script: scriptedReply("Select a flashcard first to start a tutor session."),
-        });
-      }
-      return sseTransport({
-        url: `/api/tutor/chat?cardId=${encodeURIComponent(String(card.id))}`,
-      });
-    },
-  });
-
-  let boundCardId: number | null = null;
   let suppressEscapeClose = false;
+  let suppressResetTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Reset conversation and composer draft whenever the active card changes so context never bleeds across cards.
-  createEffect(() => {
-    const nextId = props.card?.id ?? null;
-    if (nextId !== boundCardId) {
-      boundCardId = nextId;
-      setDraft("");
-      chat.reset();
+  const clearSuppressTimer = () => {
+    if (suppressResetTimer !== null) {
+      clearTimeout(suppressResetTimer);
+      suppressResetTimer = null;
     }
-  });
+  };
 
   // Ensure Escape only dismisses the topmost modal/menu overlay when one is open above the non-modal ChatSidebar.
   createEffect(() => {
-    if (!props.open || !props.card || typeof document === "undefined") {
+    if (!props.open || typeof document === "undefined") {
       suppressEscapeClose = false;
+      clearSuppressTimer();
       return;
     }
     const onKeyDownCapture = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       const hasTopmostOverlay = Boolean(
-        document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'),
+        document.querySelector(
+          '[role="dialog"]:not([data-closed]), [role="menu"]:not([data-closed]), [role="listbox"]:not([data-closed])',
+        ),
       );
       if (hasTopmostOverlay) {
         suppressEscapeClose = true;
-        queueMicrotask(() => {
+        clearSuppressTimer();
+        // Hold suppression through the entire synchronous keydown dispatch (capture -> target -> bubble).
+        suppressResetTimer = setTimeout(() => {
+          suppressResetTimer = null;
           suppressEscapeClose = false;
-        });
+        }, 0);
       }
     };
     document.addEventListener("keydown", onKeyDownCapture, true);
     onCleanup(() => {
       suppressEscapeClose = false;
+      clearSuppressTimer();
       document.removeEventListener("keydown", onKeyDownCapture, true);
     });
   });
 
   const handleClose = () => {
     if (suppressEscapeClose) {
-      suppressEscapeClose = false;
       return;
     }
     props.onOpenChange(false);
   };
 
-  const handleNewChat = () => {
-    setDraft("");
-    chat.reset();
-  };
+  const ExpandLink: ShellLink = (linkProps) => (
+    <AppLink
+      {...linkProps}
+      class={cn(linkProps.class, "max-md:size-11")}
+      onClick={(event) => {
+        const isPlainPrimaryClick =
+          !event.defaultPrevented &&
+          event.button === 0 &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.shiftKey &&
+          !event.altKey;
+        if (isPlainPrimaryClick && props.onExpandToFullPage) {
+          props.onExpandToFullPage();
+        }
+        linkProps.onClick?.(event);
+      }}
+    />
+  );
+
+  const sidebarTitle = () => (props.card ? "Ask AI Tutor" : "Voka AI Chat");
 
   return (
     <ChatSidebar
-      open={props.open && Boolean(props.card)}
+      open={props.open}
       mode="overlay"
       onClose={handleClose}
-      title="Ask AI Tutor"
+      title={sidebarTitle()}
+      expandHref="/chat"
+      link={ExpandLink}
       storageKey="voka-tutor-width"
       defaultWidth={420}
       minWidth={340}
       maxWidth={760}
-      onNewChat={handleNewChat}
+      onNewChat={props.onNewChat}
       class="voka-tutor-sidebar"
     >
-      <Show when={props.card}>
-        {(card) => (
-          <ChatPanel
-            variant="drawer"
-            chat={chat}
-            class="voka-tutor-panel min-w-0"
-            onSend={(text, attachments) => {
-              setDraft("");
-              return chat.send(text, attachments);
-            }}
-            notice={
+      <ChatPanel
+        variant="drawer"
+        chat={props.chat}
+        class="voka-tutor-panel min-w-0"
+        onSend={(text, attachments) => {
+          props.onDraftChange("");
+          return props.chat.send(text, attachments);
+        }}
+        notice={
+          <Show when={props.card}>
+            {(card) => (
               <div
                 data-testid="ai-tutor-card-context"
                 class="shrink-0 border-b border-border/80 bg-muted/35 px-3.5 py-2.5"
@@ -151,8 +171,24 @@ export function CardTutorDrawer(props: CardTutorDrawerProps): JSX.Element {
                   {card().shortDefinition}
                 </p>
               </div>
+            )}
+          </Show>
+        }
+        emptyState={
+          <Show
+            when={props.card}
+            fallback={
+              <div class="flex flex-col items-center gap-2 text-center">
+                <span class="grid size-9 place-items-center rounded-xl bg-primary/15 text-primary">
+                  <IconMessage size={18} />
+                </span>
+                <p class="max-w-xs text-xs leading-relaxed text-muted-foreground">
+                  Ask Voka AI to explain a concept, compare adjacent terms, or test your recall.
+                </p>
+              </div>
             }
-            emptyState={
+          >
+            {(card) => (
               <div class="flex flex-col items-center gap-2 text-center">
                 <span class="grid size-9 place-items-center rounded-xl bg-primary/15 text-primary">
                   <IconSparkles size={18} />
@@ -163,18 +199,21 @@ export function CardTutorDrawer(props: CardTutorDrawerProps): JSX.Element {
                   starter below.
                 </p>
               </div>
-            }
-            suggestions={[...STARTER_PROMPTS]}
-            composer={{
-              value: draft(),
-              onInput: setDraft,
-              placeholder: `Ask about ${card().term}...`,
-              disabled: !props.card,
-              class: "voka-tutor-composer",
-            }}
-          />
-        )}
-      </Show>
+            )}
+          </Show>
+        }
+        suggestions={
+          props.card ? [...CARD_STARTER_PROMPTS] : [...GENERAL_CHAT_STARTER_PROMPTS]
+        }
+        composer={{
+          value: props.draft,
+          onInput: props.onDraftChange,
+          placeholder: props.card
+            ? `Ask about ${props.card.term}...`
+            : "Ask Voka AI anything...",
+          class: "voka-tutor-composer",
+        }}
+      />
     </ChatSidebar>
   );
 }

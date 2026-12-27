@@ -17,14 +17,13 @@ import {
   Button,
   Card,
   CardContent,
-  cn,
+  ChatLauncher,
   EmptyState,
   IconAlert,
   IconButton,
   IconPlus,
   IconRefresh,
   IconSearch,
-  IconSparkles,
   IconTrash,
   IconX,
   Input,
@@ -37,8 +36,9 @@ import {
   type SelectOption,
 } from "@pelen/kit/ui";
 import { CardFormDialog } from "../components/CardFormDialog.tsx";
-import { CardTutorDrawer } from "../components/CardTutorDrawer.tsx";
+import type { TutorCardContext } from "../components/CardTutorDrawer.tsx";
 import { DiagramView } from "../components/DiagramView.tsx";
+import { DomainFilterBar } from "../components/DomainFilterBar.tsx";
 import { RelatedCardsSection } from "../components/RelatedCardsSection.tsx";
 import {
   deleteCard,
@@ -65,6 +65,10 @@ import {
 export interface GlossaryViewProps {
   onCardsChanged?: () => void;
   onOpenGraph?: (cardId?: number) => void;
+  onActiveCardChange?: (card: TutorCardContext | null) => void;
+  onOpenTutorForCard?: (card: TutorCardContext) => void;
+  onCardUpdated?: (card: TutorCardContext) => void;
+  onCardDeleted?: (cardId: number) => void;
 }
 
 const STATE_FILTER_OPTIONS: SelectOption[] = [
@@ -95,7 +99,6 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
 
   const [formOpen, setFormOpen] = createSignal(false);
   const [editingCard, setEditingCard] = createSignal<CardDTO | null>(null);
-  const [tutorCard, setTutorCard] = createSignal<CardDTO | null>(null);
 
   let cardsAbort: AbortController | null = null;
   let loadMoreAbort: AbortController | null = null;
@@ -207,11 +210,16 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
     void loadCards({ q, domain, state });
   });
 
+  createEffect(() => {
+    props.onActiveCardChange?.(selectedCard());
+  });
+
   onCleanup(() => {
     cardsAbort?.abort();
     loadMoreAbort?.abort();
     jumpAbort?.abort();
     if (debounceTimer !== null) clearTimeout(debounceTimer);
+    props.onActiveCardChange?.(null);
   });
 
   const refreshAll = () => {
@@ -225,13 +233,11 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
   };
 
   const handleOpenAdd = () => {
-    setTutorCard(null);
     setEditingCard(null);
     setFormOpen(true);
   };
 
   const handleOpenEdit = (card: CardDTO) => {
-    setTutorCard(null);
     setEditingCard(card);
     setFormOpen(true);
   };
@@ -239,7 +245,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
   const handleOpenTutor = (card: CardDTO) => {
     setSelectedCard(null);
     setConfirmDeleteId(null);
-    setTutorCard(card);
+    props.onOpenTutorForCard?.(card);
   };
 
   const handleJumpToRelatedCard = async (cardId: number) => {
@@ -275,9 +281,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
     if (selectedCard()?.id === saved.id) {
       setSelectedCard(saved);
     }
-    if (tutorCard()?.id === saved.id) {
-      setTutorCard(saved);
-    }
+    props.onCardUpdated?.(saved);
     refreshAll();
   };
 
@@ -285,6 +289,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
     setDeleting(true);
     try {
       await deleteCard(card.id);
+      props.onCardDeleted?.(card.id);
       toast({
         title: "Card deleted",
         description: card.term,
@@ -317,7 +322,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
 
   return (
     <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-      <div class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 py-4 sm:px-6 sm:py-6">
+      <div class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 pt-4 pb-[calc(var(--pelen-launcher-inset,0px)+1.5rem)] sm:px-6 sm:pt-6">
         {/* Header Row */}
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-2.5">
@@ -404,66 +409,15 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
           </div>
         </div>
 
-        {/* Domain Filter Pills */}
-        <div
-          class="no-scrollbar -mx-3 flex items-center gap-1.5 overflow-x-auto px-3 sm:mx-0 sm:px-0"
-          role="group"
-          aria-label="Filter glossary by domain"
-        >
-          <button
-            type="button"
-            onClick={() => setSelectedDomain("")}
-            aria-pressed={selectedDomain() === ""}
-            class={cn(
-              "inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[36px] md:px-3",
-              selectedDomain() === ""
-                ? "border-primary bg-primary text-primary-foreground"
-                : "border-border bg-card text-foreground hover:bg-accent",
-            )}
-          >
-            <span>All Domains</span>
-          </button>
-
-          <For each={domains()}>
-            {(domain) => {
-              const active = () => selectedDomain() === domain.slug;
-              return (
-                <button
-                  type="button"
-                  onClick={() => setSelectedDomain(domain.slug)}
-                  aria-pressed={active()}
-                  class={cn(
-                    "inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[36px] md:px-3",
-                    active()
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border bg-card text-foreground hover:bg-accent",
-                  )}
-                >
-                  <span
-                    class="size-2 shrink-0 rounded-full"
-                    style={{
-                      "background-color": active()
-                        ? "currentColor"
-                        : getDomainAccentColor(domain.color),
-                    }}
-                    aria-hidden="true"
-                  />
-                  <span class="whitespace-nowrap">{shortenDomainName(domain.name)}</span>
-                  <span
-                    class={cn(
-                      "rounded-full px-1.5 py-0.5 text-[11px] leading-none tabular-nums",
-                      active()
-                        ? "bg-primary-foreground/20 text-primary-foreground"
-                        : "bg-muted text-muted-foreground",
-                    )}
-                  >
-                    {domain.totalCards}
-                  </span>
-                </button>
-              );
-            }}
-          </For>
-        </div>
+        {/* Domain Filter Pills (responsive wrapping, no horizontal clipping) */}
+        <DomainFilterBar
+          domains={domains()}
+          selectedDomain={selectedDomain()}
+          onSelectDomain={setSelectedDomain}
+          ariaLabel="Filter glossary by domain"
+          allLabel="All Domains"
+          getCount={(domain) => domain.totalCards}
+        />
 
         {/* Error */}
         <Show when={error()}>
@@ -540,7 +494,6 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
                     <button
                       type="button"
                       onClick={() => {
-                        setTutorCard(null);
                         setConfirmDeleteId(null);
                         setSelectedCard(card);
                       }}
@@ -581,29 +534,17 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
 
                     <div class="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-4 py-2 text-[11px] text-muted-foreground tabular-nums">
                       <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <For each={card.tags.slice(0, 2)}>
+                        <For each={card.tags.slice(0, 3)}>
                           {(tag) => (
                             <span class="rounded bg-muted px-1.5 py-0.5 text-[10px]">
                               #{tag}
                             </span>
                           )}
                         </For>
-                        <span class="shrink-0">
-                          {formatRelativeDue(card.dueAt, card.state)} · {card.reps} reps
-                        </span>
                       </div>
-
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        data-testid="ask-ai-trigger"
-                        aria-label={`Ask AI about ${card.term}`}
-                        onClick={() => handleOpenTutor(card)}
-                        class="shrink-0 gap-1 border-primary/35 bg-primary/10 px-2.5 text-xs font-semibold text-primary hover:bg-primary/20 hover:text-primary md:h-[30px]"
-                      >
-                        <IconSparkles size={12} />
-                        <span>Ask AI</span>
-                      </Button>
+                      <span class="shrink-0">
+                        {formatRelativeDue(card.dueAt, card.state)} · {card.reps} reps
+                      </span>
                     </div>
                   </article>
                 );
@@ -636,7 +577,10 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
           }
         }}
       >
-        <SheetContent side="right" class="flex w-[min(94vw,30rem)] flex-col overflow-hidden p-0">
+        <SheetContent
+          side="right"
+          class="flex w-[min(94vw,30rem)] flex-col overflow-hidden p-0"
+        >
           <Show when={selectedCard()}>
             {(card) => (
               <>
@@ -660,7 +604,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
                   </SheetTitle>
                 </div>
 
-                  <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                  <div class="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-20">
                     <div class="flex flex-col gap-4">
                       <div>
                         <h3 class="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
@@ -779,33 +723,30 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
                     </div>
                   </div>
 
+                  {/* Card-aware floating ChatLauncher inside detail Sheet (hidden during delete confirm) */}
+                  <ChatLauncher
+                    open={false}
+                    hidden={confirmDeleteId() === card().id}
+                    onOpen={() => handleOpenTutor(card())}
+                    label={`Ask AI Tutor: ${card().term}`}
+                    class="absolute right-4 bottom-[4.75rem] z-10"
+                  />
+
                   {/* Drawer Footer Actions */}
                   <div class="shrink-0 border-t border-border bg-card px-5 py-3">
                     <Show
                       when={confirmDeleteId() === card().id}
                       fallback={
                         <div class="flex flex-wrap items-center justify-between gap-2">
-                          <div class="flex items-center gap-2">
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => handleOpenTutor(card())}
-                              class="gap-1.5"
-                            >
-                              <IconSparkles size={14} />
-                              <span>Ask AI</span>
-                            </Button>
-
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => handleOpenEdit(card())}
-                              class="gap-1.5"
-                            >
-                              <IconPencil size={14} />
-                              <span>Edit Card</span>
-                            </Button>
-                          </div>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleOpenEdit(card())}
+                            class="gap-1.5"
+                          >
+                            <IconPencil size={14} />
+                            <span>Edit Card</span>
+                          </Button>
 
                           <Button
                             variant="destructive"
@@ -858,15 +799,6 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
         initialCard={editingCard()}
         defaultDomainSlug={selectedDomain()}
         onSaved={handleSavedCard}
-      />
-
-      {/* Card-Aware AI Tutor Drawer */}
-      <CardTutorDrawer
-        open={Boolean(tutorCard())}
-        onOpenChange={(open) => {
-          if (!open) setTutorCard(null);
-        }}
-        card={tutorCard()}
       />
     </div>
   );

@@ -223,9 +223,11 @@ async function runSingleMotionScenario(options: {
     diagnostics = attachPageDiagnostics(page);
     videoHandle = recordVideo ? page.video() : null;
 
+    const chatLauncherSelector = 'button[aria-label^="Ask AI Tutor"]';
+
     await page.goto(`${baseUrl}/`, { waitUntil: "networkidle" });
     await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
-    await page.locator('[data-testid="ask-ai-trigger"]').waitFor({ state: "visible" });
+    await page.locator(chatLauncherSelector).waitFor({ state: "visible" });
     await waitForStableFrame(page);
 
     const mediaMatchesReduced = await page.evaluate(
@@ -347,18 +349,35 @@ async function runSingleMotionScenario(options: {
     if (!Number.isFinite(minRatingHeight) || minRatingHeight < 44) {
       failures.push(`FSRS rating button height < 44px (min=${minRatingHeight}px)`);
     }
+    if (viewport.isMobile) {
+      const launcherBoxFlipped = await page.locator(chatLauncherSelector).first().boundingBox();
+      const ratingBarBox = await page
+        .locator('[aria-label="Rate your recall"]')
+        .first()
+        .boundingBox();
+      if (
+        launcherBoxFlipped &&
+        ratingBarBox &&
+        launcherBoxFlipped.y + launcherBoxFlipped.height > ratingBarBox.y + 4
+      ) {
+        failures.push(
+          `Mobile ChatLauncher overlaps flipped FSRS rating bar: launcher=${JSON.stringify(launcherBoxFlipped)} ratingBar=${JSON.stringify(ratingBarBox)}`,
+        );
+      }
+    }
 
     const backShot = join(outDir, `${prefix}-flip-back.png`);
     await page.screenshot({ path: backShot });
     screenshots.flipBack = toRepoRelativePath(backShot, repoRoot);
 
-    // 2. Card-Aware AI Tutor sidebar interaction (@pelen/kit/ui ChatSidebar + ChatPanel + ChatComposer)
-    const tutorSidebarSelector = 'aside[aria-label="Ask AI Tutor"]';
+    // 2. Card-Aware AI Tutor sidebar interaction opened via floating ChatLauncher
+    const tutorSidebarSelector = "aside.voka-tutor-sidebar";
     const tutorInputSelector = `${tutorSidebarSelector} textarea`;
     const tutorSendSelector = `${tutorSidebarSelector} button[aria-label="Send message"]`;
     const tutorMessagesSelector = `${tutorSidebarSelector} [role="log"]`;
+    const tutorExpandSelector = `${tutorSidebarSelector} a[href="/chat"]`;
 
-    await page.locator('[data-testid="ask-ai-trigger"]').click();
+    await page.locator(chatLauncherSelector).click();
     await page.locator(tutorSidebarSelector).waitFor({ state: "visible" });
     await page.locator('[data-testid="ai-tutor-card-context"]').waitFor({ state: "visible" });
     await page.locator(tutorInputSelector).waitFor({ state: "visible" });
@@ -425,19 +444,136 @@ async function runSingleMotionScenario(options: {
     await page.screenshot({ path: tutorShot });
     screenshots.tutorStreamed = toRepoRelativePath(tutorShot, repoRoot);
 
-    // Close drawer cleanly
+    // 3. Expand sidebar conversation directly into full /chat view via expandHref="/chat"
+    await page.locator(tutorExpandSelector).click();
+    await page.locator('[data-testid="chat-page-view"]').waitFor({ state: "visible" });
+    await page.locator(tutorSidebarSelector).waitFor({ state: "hidden" });
+    await waitForFiniteAnimations(
+      page,
+      viewport.isMobile ? 'nav[aria-label="Mobile navigation"]' : "header",
+    );
+    await waitForStableFrame(page);
+
+    const expandedPath = new URL(page.url()).pathname;
+    const launcherHiddenOnChat = (await page.locator(chatLauncherSelector).count()) === 0;
+    const expandedMessagesText =
+      (await page.locator('.voka-chat-panel [role="log"]').textContent()) ?? "";
+    const expandedPreservedReply =
+      expandedMessagesText.includes("Offline Tutor Mode for") &&
+      expandedMessagesText.includes(displayedTerm);
+    const expandedCardContextVisible = await page
+      .locator('[data-testid="chat-page-view"] [data-testid="ai-tutor-card-context"]')
+      .isVisible();
+
+    if (expandedPath !== "/chat") {
+      failures.push(`Expected expandHref to navigate to /chat, got "${expandedPath}"`);
+    }
+    if (!launcherHiddenOnChat) {
+      failures.push("Floating ChatLauncher remained visible after expanding to /chat");
+    }
+    if (!expandedPreservedReply || !expandedCardContextVisible) {
+      failures.push(
+        `Expanding to /chat did not preserve card tutor conversation (preservedReply=${expandedPreservedReply}, cardContextVisible=${expandedCardContextVisible})`,
+      );
+    }
+
+    const layoutExpandedChat = await measureLayoutMetrics(page);
+    if (
+      layoutExpandedChat.scrollWidth > layoutExpandedChat.innerWidth ||
+      layoutExpandedChat.overflowContainers.length > 0
+    ) {
+      failures.push(
+        `Horizontal overflow on expanded /chat view: scrollWidth=${layoutExpandedChat.scrollWidth} innerWidth=${layoutExpandedChat.innerWidth} containers=${layoutExpandedChat.overflowContainers.join(",")}`,
+      );
+    }
+
+    const expandedShot = join(outDir, `${prefix}-chat-expanded.png`);
+    await page.screenshot({ path: expandedShot });
+    screenshots.chatExpanded = toRepoRelativePath(expandedShot, repoRoot);
+
+    // 4. Verify general-chat continuity across ChatSidebar -> expandHref="/chat" -> follow-up -> Stats reopen
+    if (viewport.isMobile) {
+      await page
+        .locator('nav[aria-label="Mobile navigation"] button', { hasText: "Stats" })
+        .first()
+        .click();
+    } else {
+      await page
+        .locator('[aria-label="Primary navigation"] [role="tab"]', { hasText: "Stats" })
+        .first()
+        .click();
+    }
+    await page.locator('h1:has-text("Stats")').waitFor({ state: "visible" });
+    await page.locator(chatLauncherSelector).click();
+    await page.locator(tutorSidebarSelector).waitFor({ state: "visible" });
+    await page.locator(tutorInputSelector).fill("First general question");
+    await page.locator(tutorSendSelector).click();
+    await page
+      .locator(tutorMessagesSelector)
+      .getByText('You said: "First general question"', { exact: false })
+      .waitFor({ state: "visible" });
+    await page.waitForFunction(
+      (sel: string) => document.querySelector(sel)?.getAttribute("aria-busy") !== "true",
+      tutorMessagesSelector,
+    );
+    await page.locator(tutorExpandSelector).click();
+    await page.locator('[data-testid="chat-page-view"]').waitFor({ state: "visible" });
+    await page.locator(".voka-chat-panel textarea").fill("Second general follow-up");
+    await page.locator('.voka-chat-panel button[aria-label="Send message"]').click();
+    await page
+      .locator('.voka-chat-panel [role="log"]')
+      .getByText('You said: "Second general follow-up"', { exact: false })
+      .waitFor({ state: "visible" });
+    await page.waitForFunction(
+      () =>
+        document.querySelector('.voka-chat-panel [role="log"]')?.getAttribute("aria-busy") !==
+        "true",
+    );
+    // Return to Stats and reopen drawer: verify both turns stay synchronized (no stale sidebar state).
+    if (viewport.isMobile) {
+      await page
+        .locator('nav[aria-label="Mobile navigation"] button', { hasText: "Stats" })
+        .first()
+        .click();
+    } else {
+      await page
+        .locator('[aria-label="Primary navigation"] [role="tab"]', { hasText: "Stats" })
+        .first()
+        .click();
+    }
+    await page.locator(chatLauncherSelector).click();
+    await page.locator(tutorSidebarSelector).waitFor({ state: "visible" });
+    const syncedSidebarText = (await page.locator(tutorMessagesSelector).textContent()) ?? "";
+    const generalSyncOk =
+      syncedSidebarText.includes('You said: "First general question"') &&
+      syncedSidebarText.includes('You said: "Second general follow-up"');
+    if (!generalSyncOk) {
+      failures.push("General chat sidebar was stale after continuing conversation on /chat");
+    }
     await page.keyboard.press("Escape");
     await page.locator(tutorSidebarSelector).waitFor({ state: "hidden" });
 
     // 3. Active Recall AI Grading Motion Verification:
+    //    Navigate back to Review (card 1 is still unrated at top of due queue) and verify:
     //    (a) Incorrect explanation -> flip open without Auto-Easy, then manual Good advance
     //    (b) Accurate explanation -> celebratory flip + Auto-Easy (rating 4) auto-advance
     //    (c) Accurate explanation + Stay & inspect -> cancels Auto-Easy (no stale rating)
     const cardMap = await fetchCardMapByTerm(baseUrl);
 
-    // Flip current card back to front face via the semantic back-flip button
-    await page.locator('[data-testid="flashcard-flip-back"]').click();
-    await waitForFiniteAnimations(page, '[data-testid="review-flashcard"]');
+    if (viewport.isMobile) {
+      await page
+        .locator('nav[aria-label="Mobile navigation"] button', { hasText: "Review" })
+        .first()
+        .click();
+    } else {
+      await page
+        .locator('[aria-label="Primary navigation"] [role="tab"]', { hasText: "Review" })
+        .first()
+        .click();
+    }
+    await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
+    await page.locator('[data-testid="active-recall-input"]').waitFor({ state: "visible" });
+    await waitForStableFrame(page);
 
     // 3a. Typing spaces, rating keys (1-4), and IME composition Enter inside explain input must NEVER flip or submit
     const recallInput = page.locator('[data-testid="active-recall-input"]');
@@ -647,6 +783,50 @@ async function runSingleMotionScenario(options: {
       );
     }
 
+    // 5. Verify Glossary-card tutor expand preserves transcript and card context on /chat
+    if (viewport.isMobile) {
+      await page
+        .locator('nav[aria-label="Mobile navigation"] button', { hasText: "Glossary" })
+        .first()
+        .click();
+    } else {
+      await page
+        .locator('[aria-label="Primary navigation"] [role="tab"]', { hasText: "Glossary" })
+        .first()
+        .click();
+    }
+    await page.locator("article button").first().waitFor({ state: "visible" });
+    const glossaryTerm = (await page.locator("article h2").first().textContent())?.trim() ?? "";
+    await page.locator("article button").first().click();
+    const detailDialog = page.locator('[role="dialog"]').first();
+    await detailDialog.waitFor({ state: "visible" });
+    await detailDialog.locator(chatLauncherSelector).click();
+    await detailDialog.waitFor({ state: "hidden" });
+    await page.locator(tutorSidebarSelector).waitFor({ state: "visible" });
+    await page.locator(tutorInputSelector).fill("Explain with an analogy");
+    await page.locator(tutorSendSelector).click();
+    await page
+      .locator(tutorMessagesSelector)
+      .getByText("Offline Tutor Mode for", { exact: false })
+      .waitFor({ state: "visible" });
+    await page.waitForFunction(
+      (sel: string) => document.querySelector(sel)?.getAttribute("aria-busy") !== "true",
+      tutorMessagesSelector,
+    );
+    await page.locator(tutorExpandSelector).click();
+    await page.locator('[data-testid="chat-page-view"]').waitFor({ state: "visible" });
+    await page.locator(tutorSidebarSelector).waitFor({ state: "hidden" });
+    const glossaryExpandedLog =
+      (await page.locator('.voka-chat-panel [role="log"]').textContent()) ?? "";
+    const glossaryExpandPreserved =
+      glossaryExpandedLog.includes("Offline Tutor Mode for") &&
+      (glossaryTerm ? glossaryExpandedLog.includes(glossaryTerm) : true);
+    if (!glossaryExpandPreserved) {
+      failures.push(
+        `Expanding Glossary card tutor for "${glossaryTerm}" to /chat lost transcript`,
+      );
+    }
+
     if (recordVideo) {
       await waitMs(180);
     }
@@ -670,6 +850,11 @@ async function runSingleMotionScenario(options: {
       autoEasySubmittedRating4,
       cancelKeptCardOpen,
       answerRequestsAfterCancel,
+      expandedToFullChat: expandedPath === "/chat",
+      launcherHiddenOnChat,
+      expandedPreservedReply,
+      generalSyncOk,
+      glossaryExpandPreserved,
     };
   } catch (err) {
     if (page) {

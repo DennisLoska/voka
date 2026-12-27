@@ -42,7 +42,7 @@ import {
   Switch,
   toast,
 } from "@pelen/kit/ui";
-import { CardTutorDrawer } from "../components/CardTutorDrawer.tsx";
+import type { TutorCardContext } from "../components/CardTutorDrawer.tsx";
 import { DiagramView } from "../components/DiagramView.tsx";
 import { RelatedCardsSection } from "../components/RelatedCardsSection.tsx";
 import {
@@ -72,6 +72,7 @@ export interface GraphViewProps {
   onClearInitialFocus?: () => void;
   onOpenGlossary: () => void;
   onStudyDomain: (domainSlug: string) => void;
+  onOpenTutorForCard?: (card: TutorCardContext) => void;
 }
 
 const CANVAS_W = 960;
@@ -108,10 +109,9 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   const [dragging, setDragging] = createSignal(false);
   const [canvasSize, setCanvasSize] = createSignal({ width: CANVAS_W, height: CANVAS_H });
 
-  // Full Card Detail Sheet + AI Tutor
+  // Full Card Detail Sheet
   const [inspectCard, setInspectCard] = createSignal<CardWithPreviewsDTO | null>(null);
   const [inspectLoading, setInspectLoading] = createSignal(false);
-  const [tutorCard, setTutorCard] = createSignal<CardWithPreviewsDTO | null>(null);
 
   let loadAbort: AbortController | null = null;
   let inspectAbort: AbortController | null = null;
@@ -270,7 +270,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       const full = cachedCard ?? (await fetchCardById(cardId, controller.signal));
       if (disposed || controller.signal.aborted) return;
       closeInspectSheet();
-      setTutorCard(full);
+      props.onOpenTutorForCard?.(full);
     } catch (err) {
       if (disposed || controller.signal.aborted) return;
       toast({
@@ -1648,15 +1648,6 @@ export function GraphView(props: GraphViewProps): JSX.Element {
           </Show>
         </SheetContent>
       </Sheet>
-
-      {/* Card-Aware AI Tutor Drawer */}
-      <CardTutorDrawer
-        open={Boolean(tutorCard())}
-        onOpenChange={(open) => {
-          if (!open) setTutorCard(null);
-        }}
-        card={tutorCard()}
-      />
     </div>
   );
 }

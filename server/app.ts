@@ -333,7 +333,8 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       },
     },
     chat: chatFeature({
-      system: "You are a concise, helpful assistant.",
+      system:
+        "You are Voka's concise, helpful vocabulary and concept mastery assistant. Help the learner understand concepts, compare adjacent terms, and build durable mental models. Do not use the emdash character.",
       attachments: {
         principal: () => "default",
         store: memoryAttachmentStore(),
