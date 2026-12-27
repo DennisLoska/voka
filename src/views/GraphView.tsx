@@ -2085,62 +2085,65 @@ export function GraphView(props: GraphViewProps): JSX.Element {
         class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 pt-4 pb-[calc(var(--pelen-launcher-inset,0px)+1.5rem)] sm:px-6 sm:pt-6"
       >
         {/* Header + Glossary / Concept Graph Segmented Switch */}
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex flex-wrap items-center gap-2.5">
-            <div
-              role="group"
-              aria-label="Glossary and Concept Graph switch"
-              class="inline-flex items-center rounded-lg border border-border bg-muted/50 p-0.5"
-            >
-              <button
-                type="button"
-                onClick={props.onOpenGlossary}
-                class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
-              >
-                <IconBookOpen size={14} />
-                <span>Glossary</span>
-              </button>
-              <button
-                type="button"
-                aria-current="page"
-                class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md bg-card px-3 text-xs font-semibold text-foreground shadow-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
-              >
-                <IconNetwork size={14} class="text-primary" />
-                <span>Concept Graph</span>
-              </button>
-            </div>
+        <div
+          data-testid="graph-header-row"
+          class="flex flex-wrap items-center justify-between gap-3"
+        >
+          <h1 class="sr-only">Concept Graph</h1>
 
-            <div class="flex items-center gap-2">
-              <h1 class="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
-                Concept Graph
-              </h1>
-              <Show when={graph()}>
-                {(g) => (
-                  <Badge
-                    variant={g().status.backend === "lmstudio" ? "success" : "secondary"}
-                    class="text-[11px]"
-                    data-testid="embedding-backend-badge"
-                  >
-                    {backendLabel()}
-                  </Badge>
-                )}
-              </Show>
-            </div>
+          <div
+            role="group"
+            aria-label="Glossary and Concept Graph switch"
+            class="inline-flex items-center rounded-lg border border-border bg-muted/50 p-0.5"
+          >
+            <button
+              type="button"
+              onClick={props.onOpenGlossary}
+              class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
+            >
+              <IconBookOpen size={14} />
+              <span>Glossary</span>
+            </button>
+            <button
+              type="button"
+              aria-current="page"
+              class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md bg-card px-3 text-xs font-semibold text-foreground shadow-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
+            >
+              <IconNetwork size={14} class="text-primary" />
+              <span>Concept Graph</span>
+            </button>
           </div>
 
-          <Button
-            variant="outline"
-            size="sm"
-            loading={reindexing()}
-            onClick={() => void handleReindex()}
-            class="gap-1.5"
-            data-testid="reindex-embeddings-btn"
+          <div
+            data-testid="graph-header-actions"
+            class="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end"
           >
-            <Show when={!reindexing()}>
-              <IconRefresh size={14} />
+            <Show when={graph()}>
+              {(g) => (
+                <Badge
+                  variant={g().status.backend === "lmstudio" ? "success" : "secondary"}
+                  class="text-[11px]"
+                  data-testid="embedding-backend-badge"
+                >
+                  {backendLabel()}
+                </Badge>
+              )}
             </Show>
-            <span>Reindex</span>
-          </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              loading={reindexing()}
+              onClick={() => void handleReindex()}
+              class="ml-auto gap-1.5 sm:ml-0"
+              data-testid="reindex-embeddings-btn"
+            >
+              <Show when={!reindexing()}>
+                <IconRefresh size={14} />
+              </Show>
+              <span>Reindex</span>
+            </Button>
+          </div>
         </div>
 
         {/* Error Banner */}

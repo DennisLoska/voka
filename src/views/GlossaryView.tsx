@@ -327,64 +327,71 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
         class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 pt-4 pb-[calc(var(--pelen-launcher-inset,0px)+1.5rem)] sm:px-6 sm:pt-6"
       >
         {/* Header Row */}
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex flex-wrap items-center gap-2.5">
-            <Show when={props.onOpenGraph}>
-              <div
-                role="group"
-                aria-label="Glossary and Concept Graph switch"
-                class="inline-flex items-center rounded-lg border border-border bg-muted/50 p-0.5"
+        <div
+          data-testid="glossary-header-row"
+          class="flex flex-wrap items-center justify-between gap-3"
+        >
+          <h1 class="sr-only">Glossary</h1>
+
+          <Show when={props.onOpenGraph}>
+            <div
+              role="group"
+              aria-label="Glossary and Concept Graph switch"
+              class="inline-flex items-center rounded-lg border border-border bg-muted/50 p-0.5"
+            >
+              <button
+                type="button"
+                aria-current="page"
+                class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md bg-card px-3 text-xs font-semibold text-foreground shadow-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
               >
-                <button
-                  type="button"
-                  aria-current="page"
-                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md bg-card px-3 text-xs font-semibold text-foreground shadow-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
-                >
-                  <IconBookOpen size={14} class="text-primary" />
-                  <span>Glossary</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="open-concept-graph-btn"
-                  onClick={() => props.onOpenGraph?.()}
-                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
-                >
-                  <IconNetwork size={14} />
-                  <span>Concept Graph</span>
-                </button>
-              </div>
-            </Show>
-
-            <div class="flex items-center gap-2.5">
-              <h1 class="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
-                Glossary
-              </h1>
-              <Badge variant="secondary" class="tabular-nums">
-                {total()} {total() === 1 ? "card" : "cards"}
-              </Badge>
+                <IconBookOpen size={14} class="text-primary" />
+                <span>Glossary</span>
+              </button>
+              <button
+                type="button"
+                data-testid="open-concept-graph-btn"
+                onClick={() => props.onOpenGraph?.()}
+                class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
+              >
+                <IconNetwork size={14} />
+                <span>Concept Graph</span>
+              </button>
             </div>
-          </div>
+          </Show>
 
-          <Button size="sm" onClick={handleOpenAdd} class="gap-1.5">
+          <Button
+            size="sm"
+            data-testid="glossary-add-card-btn"
+            onClick={handleOpenAdd}
+            class="ml-auto gap-1.5 sm:ml-0"
+          >
             <IconPlus size={15} />
             <span>Add Card</span>
           </Button>
         </div>
 
-        {/* Search + State Filter Row */}
-        <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-          <div class="relative min-w-0 flex-1">
+        {/* Search + State Filter + Card Count Row */}
+        <div
+          data-testid="glossary-filter-toolbar"
+          class="flex flex-col gap-2.5 sm:flex-row sm:items-center"
+        >
+          <div class="relative w-full min-w-0 sm:w-72 md:w-80">
             <IconSearch
               size={16}
               class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
             />
             <Input
               type="search"
+              data-testid="glossary-search-input"
               aria-label="Search terms, definitions, examples, or tags"
-              placeholder="Search terms, triggers, definitions, tags..."
+              placeholder="Search terms, definitions, tags..."
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
-              class="pr-11 pl-9 text-base sm:text-sm md:pr-9"
+              class={
+                query().length > 0
+                  ? "pr-11 pl-9 text-base sm:text-sm md:pr-9"
+                  : "pr-3 pl-9 text-base sm:text-sm"
+              }
             />
             <Show when={query().length > 0}>
               <IconButton
@@ -402,13 +409,23 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
             </Show>
           </div>
 
-          <div class="w-full sm:w-44">
-            <Select
-              ariaLabel="Filter by FSRS state"
-              value={selectedState()}
-              onChange={(val) => setSelectedState(val as CardState | "")}
-              options={STATE_FILTER_OPTIONS}
-            />
+          <div class="flex items-center justify-between gap-2.5 sm:flex-1 sm:justify-start">
+            <div data-testid="glossary-state-filter" class="min-w-0 flex-1 sm:w-44 sm:flex-none">
+              <Select
+                ariaLabel="Filter by FSRS state"
+                value={selectedState()}
+                onChange={(val) => setSelectedState(val as CardState | "")}
+                options={STATE_FILTER_OPTIONS}
+              />
+            </div>
+
+            <Badge
+              variant="secondary"
+              data-testid="glossary-card-count"
+              class="shrink-0 tabular-nums sm:ml-auto"
+            >
+              {total()} {total() === 1 ? "card" : "cards"}
+            </Badge>
           </div>
         </div>
 

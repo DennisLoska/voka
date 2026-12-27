@@ -594,6 +594,54 @@ async function getBoundingBoxSummary(
   };
 }
 
+async function measureSrOnlyHeading(
+  page: Page,
+  containerSelector: string,
+  expectedText: string,
+): Promise<{
+  count: number;
+  text: string;
+  hasSrOnlyClass: boolean;
+  visuallyHidden: boolean;
+  width: number;
+  height: number;
+}> {
+  return page.evaluate(
+    ({ containerSel, expected }) => {
+      const container = document.querySelector<HTMLElement>(containerSel);
+      const headings = Array.from(container?.querySelectorAll<HTMLHeadingElement>("h1") ?? []);
+      const match = headings.find((el) => (el.textContent ?? "").trim() === expected) ?? headings[0];
+      if (!match) {
+        return {
+          count: 0,
+          text: "",
+          hasSrOnlyClass: false,
+          visuallyHidden: false,
+          width: 0,
+          height: 0,
+        };
+      }
+      const rect = match.getBoundingClientRect();
+      const style = window.getComputedStyle(match);
+      const hasSrOnlyClass = match.classList.contains("sr-only");
+      const visuallyHidden =
+        hasSrOnlyClass &&
+        rect.width <= 1.5 &&
+        rect.height <= 1.5 &&
+        style.overflow === "hidden";
+      return {
+        count: headings.length,
+        text: (match.textContent ?? "").trim(),
+        hasSrOnlyClass,
+        visuallyHidden,
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      };
+    },
+    { containerSel: containerSelector, expected: expectedText },
+  );
+}
+
 async function getMinControlHeightPx(
   page: Page,
   selector: string,
@@ -1631,7 +1679,10 @@ export async function runVisualVerification(
           currentView = "glossary";
           diagnostics.reset();
           await navigateToRoute(page, viewport, "Glossary");
-          await page.locator('h1:has-text("Glossary")').waitFor({ state: "visible" });
+          await page.locator('[data-testid="glossary-page-container"]').waitFor({ state: "visible" });
+          await page
+            .locator('[aria-label="Glossary and Concept Graph switch"]')
+            .waitFor({ state: "visible" });
           await page.locator("article").first().waitFor({ state: "visible" });
           await waitForStableFrame(page);
 
@@ -1640,6 +1691,41 @@ export async function runVisualVerification(
             page,
             '[data-testid="glossary-page-container"]',
           );
+          const glossaryHeading = await measureSrOnlyHeading(
+            page,
+            '[data-testid="glossary-page-container"]',
+            "Glossary",
+          );
+          const glossarySwitchBox = await getBoundingBoxSummary(
+            page,
+            '[aria-label="Glossary and Concept Graph switch"]',
+          );
+          const glossarySwitchButtons = await getMinControlHeightPx(
+            page,
+            '[aria-label="Glossary and Concept Graph switch"] button',
+          );
+          const glossaryAddCardBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="glossary-add-card-btn"]',
+          );
+          const glossarySearchBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="glossary-search-input"]',
+          );
+          const glossaryStateFilterBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="glossary-state-filter"]',
+          );
+          const glossaryStateSelectTriggerBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="glossary-state-filter"] button',
+          );
+          const glossaryCountPillBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="glossary-card-count"]',
+          );
+          const glossaryCountPillText =
+            (await page.locator('[data-testid="glossary-card-count"]').textContent())?.trim() ?? "";
           const glossaryFirstCardBox = await getBoundingBoxSummary(page, "article");
           const glossarySearchFontPx = await getComputedFontSizePx(page, 'input[type="search"]');
           const glossaryLauncherVisible = await page.locator(CHAT_LAUNCHER_SELECTOR).isVisible();
@@ -1650,6 +1736,93 @@ export async function runVisualVerification(
 
           if (glossaryCardCount < 1) {
             glossaryFailures.push("Expected at least 1 card in Glossary");
+          }
+          if (
+            glossaryHeading.count !== 1 ||
+            glossaryHeading.text !== "Glossary" ||
+            !glossaryHeading.visuallyHidden
+          ) {
+            glossaryFailures.push(
+              `Expected exactly one sr-only "Glossary" h1 without visible headline, got ${JSON.stringify(glossaryHeading)}`,
+            );
+          }
+          if (!glossarySwitchBox || !glossaryAddCardBox) {
+            glossaryFailures.push(
+              `Missing Glossary header controls (switch=${JSON.stringify(glossarySwitchBox)}, addCard=${JSON.stringify(glossaryAddCardBox)})`,
+            );
+          } else if (!viewport.isMobile) {
+            const switchMidY = glossarySwitchBox.y + glossarySwitchBox.height / 2;
+            const addCardMidY = glossaryAddCardBox.y + glossaryAddCardBox.height / 2;
+            if (
+              glossaryAddCardBox.x <= glossarySwitchBox.x + glossarySwitchBox.width ||
+              Math.abs(addCardMidY - switchMidY) > 8
+            ) {
+              glossaryFailures.push(
+                `Desktop Glossary top header misaligned (switch=${JSON.stringify(glossarySwitchBox)}, addCard=${JSON.stringify(glossaryAddCardBox)})`,
+              );
+            }
+          }
+          if (!/^\d+\s+cards?$/.test(glossaryCountPillText)) {
+            glossaryFailures.push(
+              `Unexpected Glossary card count pill text: "${glossaryCountPillText}"`,
+            );
+          }
+          if (
+            !glossaryContainerBox ||
+            !glossarySearchBox ||
+            !glossaryStateFilterBox ||
+            !glossaryCountPillBox
+          ) {
+            glossaryFailures.push(
+              `Missing Glossary filter toolbar elements (search=${JSON.stringify(glossarySearchBox)}, select=${JSON.stringify(glossaryStateFilterBox)}, pill=${JSON.stringify(glossaryCountPillBox)})`,
+            );
+          } else if (!viewport.isMobile) {
+            const searchMidY = glossarySearchBox.y + glossarySearchBox.height / 2;
+            const selectMidY = glossaryStateFilterBox.y + glossaryStateFilterBox.height / 2;
+            const pillMidY = glossaryCountPillBox.y + glossaryCountPillBox.height / 2;
+            const searchRight = glossarySearchBox.x + glossarySearchBox.width;
+            const selectRight = glossaryStateFilterBox.x + glossaryStateFilterBox.width;
+            const pillRight = glossaryCountPillBox.x + glossaryCountPillBox.width;
+            const containerInnerRight = glossaryContainerBox.x + glossaryContainerBox.width - 24;
+
+            if (
+              glossarySearchBox.width > 360 ||
+              glossarySearchBox.width >= glossaryContainerBox.width * 0.45
+            ) {
+              glossaryFailures.push(
+                `Desktop Glossary search input must be bounded/compact, got ${glossarySearchBox.width}px inside ${glossaryContainerBox.width}px container`,
+              );
+            }
+            if (
+              glossaryStateFilterBox.x < searchRight - 1 ||
+              glossaryStateFilterBox.x - searchRight > 24 ||
+              Math.abs(selectMidY - searchMidY) > 8
+            ) {
+              glossaryFailures.push(
+                `Desktop Glossary All states select must sit immediately to the right of search on the same row (search=${JSON.stringify(glossarySearchBox)}, select=${JSON.stringify(glossaryStateFilterBox)})`,
+              );
+            }
+            if (
+              glossaryCountPillBox.x <= selectRight ||
+              Math.abs(pillMidY - searchMidY) > 8 ||
+              Math.abs(containerInnerRight - pillRight) > 16
+            ) {
+              glossaryFailures.push(
+                `Desktop Glossary card count pill must sit right-aligned on the same row as search and state select (select=${JSON.stringify(glossaryStateFilterBox)}, pill=${JSON.stringify(glossaryCountPillBox)}, containerInnerRight=${containerInnerRight})`,
+              );
+            }
+          } else {
+            const selectMidY = glossaryStateFilterBox.y + glossaryStateFilterBox.height / 2;
+            const pillMidY = glossaryCountPillBox.y + glossaryCountPillBox.height / 2;
+            if (
+              glossaryCountPillBox.x < glossaryStateFilterBox.x + glossaryStateFilterBox.width - 1 ||
+              Math.abs(pillMidY - selectMidY) > 8 ||
+              glossaryCountPillBox.x + glossaryCountPillBox.width > viewport.width + 1
+            ) {
+              glossaryFailures.push(
+                `Mobile Glossary state select and card count pill misaligned (select=${JSON.stringify(glossaryStateFilterBox)}, pill=${JSON.stringify(glossaryCountPillBox)})`,
+              );
+            }
           }
           if (!glossaryLauncherVisible) {
             glossaryFailures.push("Floating ChatLauncher should be visible on Glossary");
@@ -1668,10 +1841,32 @@ export async function runVisualVerification(
               `Invalid Glossary card bounding box: ${JSON.stringify(glossaryFirstCardBox)}`,
             );
           }
-          if (viewport.isMobile && glossarySearchFontPx < 16) {
-            glossaryFailures.push(
-              `Mobile Glossary search input font-size (${glossarySearchFontPx}px) must be >= 16px`,
-            );
+          if (viewport.isMobile) {
+            if (glossarySearchFontPx < 16) {
+              glossaryFailures.push(
+                `Mobile Glossary search input font-size (${glossarySearchFontPx}px) must be >= 16px`,
+              );
+            }
+            if (!glossarySearchBox || glossarySearchBox.height < 44) {
+              glossaryFailures.push(
+                `Mobile Glossary search input height < 44px: ${JSON.stringify(glossarySearchBox)}`,
+              );
+            }
+            if (glossarySwitchButtons.count < 2 || glossarySwitchButtons.minHeight < 44) {
+              glossaryFailures.push(
+                `Mobile Glossary switch buttons height < 44px (count=${glossarySwitchButtons.count}, minHeight=${glossarySwitchButtons.minHeight}px)`,
+              );
+            }
+            if (!glossaryAddCardBox || glossaryAddCardBox.height < 44) {
+              glossaryFailures.push(
+                `Mobile Glossary Add Card button height < 44px: ${JSON.stringify(glossaryAddCardBox)}`,
+              );
+            }
+            if (!glossaryStateSelectTriggerBox || glossaryStateSelectTriggerBox.height < 44) {
+              glossaryFailures.push(
+                `Mobile Glossary state filter height < 44px: ${JSON.stringify(glossaryStateSelectTriggerBox)}`,
+              );
+            }
           }
 
           const glossaryShotPath = join(outDir, `glossary-${viewport.name}-${theme.name}.png`);
@@ -1725,6 +1920,11 @@ export async function runVisualVerification(
             ...glossaryDiag,
             assertions: {
               cardCount: glossaryCardCount,
+              srOnlyHeadingHidden: glossaryHeading.visuallyHidden,
+              searchWidthPx: glossarySearchBox?.width ?? 0,
+              countPillText: glossaryCountPillText,
+              countPillX: glossaryCountPillBox?.x ?? 0,
+              selectFilterX: glossaryStateFilterBox?.x ?? 0,
               firstCardWidth: glossaryFirstCardBox?.width ?? 0,
               searchInputFontPx: glossarySearchFontPx,
               launcherVisible: glossaryLauncherVisible,
@@ -1737,7 +1937,7 @@ export async function runVisualVerification(
           currentView = "graph";
           diagnostics.reset();
           await page.locator('[data-testid="open-concept-graph-btn"]').click();
-          await page.locator('h1:has-text("Concept Graph")').waitFor({ state: "visible" });
+          await page.locator('[data-testid="graph-page-container"]').waitFor({ state: "visible" });
           await page.locator('[data-testid="concept-graph-canvas"]').waitFor({ state: "visible" });
           await page.locator('[data-testid="graph-node"]').first().waitFor({ state: "visible" });
           await waitForStableFrame(page);
@@ -1745,6 +1945,19 @@ export async function runVisualVerification(
           const graphContainerBox = await getBoundingBoxSummary(
             page,
             '[data-testid="graph-page-container"]',
+          );
+          const graphHeading = await measureSrOnlyHeading(
+            page,
+            '[data-testid="graph-page-container"]',
+            "Concept Graph",
+          );
+          const graphSwitchBox = await getBoundingBoxSummary(
+            page,
+            '[aria-label="Glossary and Concept Graph switch"]',
+          );
+          const graphBackendBadgeBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="embedding-backend-badge"]',
           );
           const graphPageText =
             (await page.locator('[data-testid="graph-page-container"]').textContent()) ?? "";
@@ -1952,7 +2165,7 @@ export async function runVisualVerification(
           await waitForStableFrame(page);
 
           // Scroll back to top before taking the normal view screenshot.
-          await page.locator('h1:has-text("Concept Graph")').scrollIntoViewIfNeeded();
+          await page.locator('[data-testid="graph-header-row"]').scrollIntoViewIfNeeded();
           await waitForStableFrame(page);
 
           const graphClearSelectionBox = await getBoundingBoxSummary(
@@ -1994,6 +2207,56 @@ export async function runVisualVerification(
             graphFailures.push(
               `Concept Graph container width/x did not match Glossary (glossary=${JSON.stringify(glossaryContainerBox)}, graph=${JSON.stringify(graphContainerBox)})`,
             );
+          }
+          if (
+            graphHeading.count !== 1 ||
+            graphHeading.text !== "Concept Graph" ||
+            !graphHeading.visuallyHidden
+          ) {
+            graphFailures.push(
+              `Expected exactly one sr-only "Concept Graph" h1 without visible headline, got ${JSON.stringify(graphHeading)}`,
+            );
+          }
+          if (!graphSwitchBox || !graphBackendBadgeBox || !graphReindexBox) {
+            graphFailures.push(
+              `Missing Concept Graph header controls (switch=${JSON.stringify(graphSwitchBox)}, badge=${JSON.stringify(graphBackendBadgeBox)}, reindex=${JSON.stringify(graphReindexBox)})`,
+            );
+          } else {
+            if (
+              glossarySwitchBox &&
+              (Math.abs(graphSwitchBox.x - glossarySwitchBox.x) > 2 ||
+                Math.abs(graphSwitchBox.y - glossarySwitchBox.y) > 2)
+            ) {
+              graphFailures.push(
+                `Concept Graph segmented switch position did not match Glossary header rhythm (glossary=${JSON.stringify(glossarySwitchBox)}, graph=${JSON.stringify(graphSwitchBox)})`,
+              );
+            }
+            const badgeMidY = graphBackendBadgeBox.y + graphBackendBadgeBox.height / 2;
+            const reindexMidY = graphReindexBox.y + graphReindexBox.height / 2;
+            if (!viewport.isMobile) {
+              const switchMidY = graphSwitchBox.y + graphSwitchBox.height / 2;
+              const badgeRight = graphBackendBadgeBox.x + graphBackendBadgeBox.width;
+              if (
+                graphBackendBadgeBox.x <= graphSwitchBox.x + graphSwitchBox.width + 20 ||
+                graphReindexBox.x < badgeRight - 1 ||
+                graphReindexBox.x - badgeRight > 20 ||
+                Math.abs(badgeMidY - switchMidY) > 8 ||
+                Math.abs(reindexMidY - switchMidY) > 8
+              ) {
+                graphFailures.push(
+                  `Desktop Concept Graph embedding badge must sit beside Reindex in the right action cluster on the top header row (switch=${JSON.stringify(graphSwitchBox)}, badge=${JSON.stringify(graphBackendBadgeBox)}, reindex=${JSON.stringify(graphReindexBox)})`,
+                );
+              }
+            } else {
+              if (
+                graphReindexBox.x < graphBackendBadgeBox.x + graphBackendBadgeBox.width - 1 ||
+                Math.abs(badgeMidY - reindexMidY) > 8
+              ) {
+                graphFailures.push(
+                  `Mobile Concept Graph embedding badge and Reindex button misaligned (badge=${JSON.stringify(graphBackendBadgeBox)}, reindex=${JSON.stringify(graphReindexBox)})`,
+                );
+              }
+            }
           }
           if (hasKpiCardText) {
             graphFailures.push(
@@ -2221,6 +2484,7 @@ export async function runVisualVerification(
                   graphContainerBox &&
                   Math.abs(graphContainerBox.width - glossaryContainerBox.width) <= 1,
               ),
+              srOnlyHeadingHidden: graphHeading.visuallyHidden,
               zeroKpiCards: !hasKpiCardText,
               zeroConceptDirectory: !hasConceptDirectory,
               toolbarButtonCount: graphZoomButtons.count,
@@ -3763,7 +4027,7 @@ export async function runVisualVerification(
 
         // Verify GlossaryView's DomainFilterBar handles 10 domains cleanly (collapsed + expanded).
         await page.goto(`${server.baseUrl}/glossary`, { waitUntil: "networkidle" });
-        await page.locator('h1:has-text("Glossary")').waitFor({ state: "visible" });
+        await page.locator('[data-testid="glossary-page-container"]').waitFor({ state: "visible" });
         await page.locator('[data-testid="domain-filter-toggle"]').waitFor({ state: "visible" });
         await waitForStableFrame(page);
 
@@ -4156,7 +4420,7 @@ export async function runVisualVerification(
           // 8a. Dense Multi-Domain Overview (135 cards across 6 domains)
           diagnostics.reset();
           await page.goto(`${denseServer.baseUrl}/graph`, { waitUntil: "networkidle" });
-          await page.locator('h1:has-text("Concept Graph")').waitFor({ state: "visible" });
+          await page.locator('[data-testid="graph-page-container"]').waitFor({ state: "visible" });
           await page.locator('[data-testid="concept-graph-canvas"]').waitFor({ state: "visible" });
           await page.locator('[data-testid="graph-node"]').first().waitFor({ state: "visible" });
           await page.locator('[data-testid="concept-graph-canvas"]').scrollIntoViewIfNeeded();
