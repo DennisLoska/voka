@@ -20,6 +20,7 @@ import {
   cn,
   EmptyState,
   IconAlert,
+  IconButton,
   IconPlus,
   IconRefresh,
   IconSearch,
@@ -315,17 +316,18 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
               class="pr-11 pl-9 text-base sm:text-sm md:pr-9"
             />
             <Show when={query().length > 0}>
-              <button
-                type="button"
-                aria-label="Clear search"
+              <IconButton
+                label="Clear search"
+                variant="ghost"
+                size="sm"
                 onClick={() => {
                   setQuery("");
                   setDebouncedQuery("");
                 }}
-                class="absolute top-1/2 right-0 grid size-11 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:right-1.5 md:size-7"
+                class="absolute top-1/2 right-0 -translate-y-1/2 text-muted-foreground hover:text-foreground md:right-1.5 md:size-7"
               >
                 <IconX size={14} />
-              </button>
+              </IconButton>
             </Show>
           </div>
 
@@ -528,16 +530,17 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
                         </span>
                       </div>
 
-                      <button
-                        type="button"
+                      <Button
+                        variant="outline"
+                        size="sm"
                         data-testid="ask-ai-trigger"
                         aria-label={`Ask AI about ${card.term}`}
                         onClick={() => handleOpenTutor(card)}
-                        class="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-2.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/20 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[30px]"
+                        class="shrink-0 gap-1 border-primary/35 bg-primary/10 px-2.5 text-xs font-semibold text-primary hover:bg-primary/20 hover:text-primary md:h-[30px]"
                       >
                         <IconSparkles size={12} />
                         <span>Ask AI</span>
-                      </button>
+                      </Button>
                     </div>
                   </article>
                 );
