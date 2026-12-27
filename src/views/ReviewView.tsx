@@ -565,11 +565,12 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
             </div>
 
             <div class="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={toggleFlipDirection}
                 title="Toggle card prompt direction"
-                class="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
+                class="shrink-0 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground md:h-[34px]"
               >
                 <IconFlip size={13} />
                 <span class="hidden whitespace-nowrap sm:inline">
@@ -578,18 +579,19 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                 <span class="whitespace-nowrap sm:hidden">
                   {flipDirection() === "term-first" ? "Term" : "Trigger"}
                 </span>
-              </button>
+              </Button>
 
               <Show when={!loading() && !error() && activeCard()}>
-                <button
-                  type="button"
+                <Button
+                  variant="outline"
+                  size="sm"
                   data-testid="ask-ai-trigger"
                   onClick={() => setTutorOpen(true)}
-                  class="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/20 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
+                  class="shrink-0 gap-1.5 border-primary/40 bg-primary/10 px-2.5 text-xs font-semibold text-primary hover:bg-primary/20 hover:text-primary md:h-[34px]"
                 >
                   <IconSparkles size={13} />
                   <span class="whitespace-nowrap">Ask AI</span>
-                </button>
+                </Button>
               </Show>
             </div>
           </div>

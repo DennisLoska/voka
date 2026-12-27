@@ -107,6 +107,7 @@ export function CardTutorDrawer(props: CardTutorDrawerProps): JSX.Element {
   return (
     <ChatSidebar
       open={props.open && Boolean(props.card)}
+      mode="overlay"
       onClose={handleClose}
       title="Ask AI Tutor"
       storageKey="voka-tutor-width"
