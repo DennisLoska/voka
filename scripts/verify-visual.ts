@@ -43,6 +43,7 @@ export interface VisualCheckRecord {
     | "tutor-drawer"
     | "glossary"
     | "graph"
+    | "graph-dense"
     | "chat"
     | "stats"
     | "settings"
@@ -85,6 +86,412 @@ export const VISUAL_THEMES: readonly VisualThemeSpec[] = [
 
 const CHAT_LAUNCHER_SELECTOR = 'button[aria-label^="Ask AI Tutor"]';
 const TUTOR_SIDEBAR_SELECTOR = "aside.voka-tutor-sidebar";
+
+interface GraphGeometryMetrics {
+  visibleNodeCount: number;
+  overlappingNodePairs: Array<{ a: string; b: string; dist: number; minAllowed: number }>;
+  minNodeClearancePx: number;
+  visibleLabelCount: number;
+  clusterLabelCount: number;
+  overlappingLabelPairs: Array<{ a: string; b: string; overlapX: number; overlapY: number }>;
+  dimmedLabeledNodeIds: string[];
+  edgeBadgeCount: number;
+  overlappingEdgeBadges: Array<{ badge: string; collidedWith: string }>;
+}
+
+/**
+ * Generates a deterministic, purely generic 120-card synthetic deck batch across 3 new domains
+ * plus expansions of the 3 sample domains (135 cards total across 6 domains, including a
+ * 45-card single domain "Visual & Media Craft") for dense concept-graph stress testing.
+ * Seeded strictly into an isolated temp verification SQLite DB (zero PII, zero emdashes).
+ */
+export function buildDenseGraphStressBatch() {
+  const domains = [
+    { slug: "visual-craft", name: "Visual & Media Craft", color: "amber", icon: "video" },
+    { slug: "storage-engines", name: "Storage Engines", color: "cyan", icon: "database" },
+    { slug: "security-patterns", name: "Security Patterns", color: "rose", icon: "shield" },
+    { slug: "distributed-systems", name: "Distributed Systems", color: "blue", icon: "server" },
+    { slug: "web-engineering", name: "Web Engineering", color: "emerald", icon: "layout" },
+    { slug: "mental-models", name: "Mental Models", color: "violet", icon: "sparkles" },
+  ];
+
+  const cards: Array<{
+    domain_slug: string;
+    term: string;
+    short_definition: string;
+    paraphrase_trigger: string;
+    tags: string[];
+  }> = [];
+
+  const visualTopics = [
+    "Aspect Ratio Reframing",
+    "Jump Cut Rhythm",
+    "Split Edit Transition",
+    "Cutaway Spine Sequencing",
+    "Rack Focus Pull",
+    "Shutter Angle Motion Blur",
+    "Key Light Falloff",
+    "Color Gamut Mapping",
+    "Chroma Subsampling",
+    "Dynamic Range Roll-Off",
+    "Whip Pan Energy",
+    "Match Cut Continuity",
+    "Negative Space Framing",
+    "Three-Point Lighting",
+    "Depth of Field Separation",
+    "Eye-Line Continuity",
+    "Leading Lines Composition",
+    "Shot Reverse Shot",
+    "Establishing Frame Context",
+    "Parallax Camera Drift",
+    "Focal Length Compression",
+    "Anamorphic Lens Flare",
+    "Contrast Ratio Shaping",
+    "Color Temperature Balance",
+    "Exposure Metering Curve",
+    "Waveform Luma Monitoring",
+    "Vectorscope Hue Alignment",
+    "Film Grain Texture",
+    "Aperture Diffraction Limit",
+    "Tracking Shot Pacing",
+    "Steadicam Horizon Lock",
+    "Over-the-Shoulder Framing",
+    "Insert Shot Detail",
+    "Montage Temporal Compression",
+    "Diegetic Sound Bridge",
+    "Ambient Room Tone",
+    "Audio Ducking Envelope",
+    "Frame Rate Cadence",
+    "Keyframing Ease Curve",
+    "Compositing Alpha Matte",
+    "Bitrate Allocation Budget",
+    "Intra-Frame Codec GOP",
+    "Proxy Editing Workflow",
+    "Look-Up Table Calibration",
+    "Storyboarding Beat Sheet",
+  ];
+
+  visualTopics.forEach((term, idx) => {
+    const subcluster = idx % 5;
+    const sharedTags = [
+      ["framing", "composition", "camera", "continuity"],
+      ["editing", "rhythm", "pacing", "transition"],
+      ["lighting", "exposure", "contrast", "optics"],
+      ["color", "grading", "pipeline", "monitoring"],
+      ["codec", "workflow", "latency", "rendering"],
+    ][subcluster]!;
+    cards.push({
+      domain_slug: "visual-craft",
+      term,
+      short_definition: `Visual craft technique ${idx + 1} governing ${sharedTags[0]} and ${sharedTags[1]} for clear narrative ${sharedTags[2]} and ${sharedTags[3]}.`,
+      paraphrase_trigger: `When refining ${sharedTags[0]} and ${sharedTags[1]} in a visual sequence.`,
+      tags: sharedTags,
+    });
+  });
+
+  const extraDomainSpecs: Array<{
+    slug: string;
+    count: number;
+    prefix: string;
+    tagPools: string[][];
+  }> = [
+    {
+      slug: "storage-engines",
+      count: 20,
+      prefix: "Storage",
+      tagPools: [
+        ["wal", "durability", "crash", "replication"],
+        ["btree", "lsm", "compaction", "indexing"],
+        ["mvcc", "isolation", "snapshot", "transactions"],
+        ["caching", "buffer", "latency", "throughput"],
+      ],
+    },
+    {
+      slug: "security-patterns",
+      count: 15,
+      prefix: "Security",
+      tagPools: [
+        ["auth", "tokens", "signing", "verification"],
+        ["isolation", "sandbox", "boundary", "policy"],
+        ["encryption", "keys", "rotation", "integrity"],
+      ],
+    },
+    {
+      slug: "distributed-systems",
+      count: 15,
+      prefix: "Consensus",
+      tagPools: [
+        ["quorum", "leader", "replication", "durability"],
+        ["backpressure", "queue", "latency", "throughput"],
+        ["partition", "fencing", "lease", "consistency"],
+      ],
+    },
+    {
+      slug: "web-engineering",
+      count: 13,
+      prefix: "Frontend",
+      tagPools: [
+        ["rendering", "layout", "pipeline", "caching"],
+        ["hydration", "streaming", "bundle", "latency"],
+        ["accessibility", "contrast", "focus", "tokens"],
+      ],
+    },
+    {
+      slug: "mental-models",
+      count: 12,
+      prefix: "Model",
+      tagPools: [
+        ["abstraction", "boundary", "leverage", "composition"],
+        ["feedback", "equilibrium", "throughput", "bottleneck"],
+        ["tradeoff", "incentives", "reliability", "clarity"],
+      ],
+    },
+  ];
+
+  for (const spec of extraDomainSpecs) {
+    for (let i = 0; i < spec.count; i += 1) {
+      const pool = spec.tagPools[i % spec.tagPools.length]!;
+      cards.push({
+        domain_slug: spec.slug,
+        term: `${spec.prefix} Pattern ${i + 1}`,
+        short_definition: `Engineering principle for ${pool[0]}, ${pool[1]}, and ${pool[2]} ensuring predictable ${pool[3]} under load.`,
+        paraphrase_trigger: `When reasoning about ${pool[0]} and ${pool[1]} tradeoffs.`,
+        tags: pool,
+      });
+    }
+  }
+
+  return {
+    source: "verify-visual-dense-graph",
+    summary: "Synthetic dense multi-domain stress deck (120 additional cards)",
+    domains,
+    cards,
+  };
+}
+
+/**
+ * Measures real rendered DOM geometry inside the Concept Graph SVG to guarantee:
+ * - zero pairwise overlapping `.voka-graph-label` bounding boxes
+ * - zero pairwise overlapping visible `[data-testid="graph-node-circle"]` circles
+ * - zero rendered labels attached to dimmed nodes
+ * - zero edge `%` badges colliding with labels, other badges, or active node circles
+ */
+async function measureGraphGeometry(page: Page): Promise<GraphGeometryMetrics> {
+  return page.evaluate(() => {
+    const circleEls = Array.from(
+      document.querySelectorAll<SVGCircleElement>('[data-testid="graph-node-circle"]'),
+    );
+    const circles: Array<{
+      id: string;
+      dimmed: boolean;
+      cx: number;
+      cy: number;
+      r: number;
+    }> = [];
+
+    for (const el of circleEls) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      circles.push({
+        id: el.getAttribute("data-node-id") ?? "?",
+        dimmed: el.getAttribute("data-dimmed") === "true",
+        cx: rect.left + rect.width * 0.5,
+        cy: rect.top + rect.height * 0.5,
+        r: Math.max(rect.width, rect.height) * 0.5,
+      });
+    }
+
+    const overlappingNodePairs: Array<{
+      a: string;
+      b: string;
+      dist: number;
+      minAllowed: number;
+    }> = [];
+    let minNodeClearancePx = Number.POSITIVE_INFINITY;
+
+    for (let i = 0; i < circles.length; i += 1) {
+      const a = circles[i]!;
+      for (let j = i + 1; j < circles.length; j += 1) {
+        const b = circles[j]!;
+        const dist = Math.hypot(a.cx - b.cx, a.cy - b.cy);
+        const clearance = dist - (a.r + b.r);
+        if (clearance < minNodeClearancePx) {
+          minNodeClearancePx = clearance;
+        }
+        // Require strictly positive screen-space gap (> 1px) between rendered circles.
+        if (clearance < 1.0) {
+          overlappingNodePairs.push({
+            a: a.id,
+            b: b.id,
+            dist: Math.round(dist * 10) / 10,
+            minAllowed: Math.round((a.r + b.r + 1.0) * 10) / 10,
+          });
+        }
+      }
+    }
+
+    const dimmedNodeIds = new Set(
+      Array.from(
+        document.querySelectorAll<SVGGElement>('[data-testid="graph-node"][data-dimmed="true"]'),
+      )
+        .map((el) => el.getAttribute("data-node-id"))
+        .filter((id): id is string => Boolean(id)),
+    );
+
+    const labelEls = Array.from(document.querySelectorAll<SVGTextElement>(".voka-graph-label"));
+    const labels: Array<{
+      text: string;
+      nodeId: string | null;
+      kind: string;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+    }> = [];
+    const dimmedLabeledNodeIds: string[] = [];
+    let clusterLabelCount = 0;
+
+    for (const el of labelEls) {
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const nodeId = el.getAttribute("data-node-id");
+      const kind = el.getAttribute("data-label-kind") ?? "node";
+      if (kind === "cluster") clusterLabelCount += 1;
+      if (nodeId && dimmedNodeIds.has(nodeId)) {
+        dimmedLabeledNodeIds.push(nodeId);
+      }
+      labels.push({
+        text: (el.textContent ?? "").trim(),
+        nodeId,
+        kind,
+        x: rect.left,
+        y: rect.top,
+        w: rect.width,
+        h: rect.height,
+      });
+    }
+
+    const overlappingLabelPairs: Array<{
+      a: string;
+      b: string;
+      overlapX: number;
+      overlapY: number;
+    }> = [];
+
+    for (let i = 0; i < labels.length; i += 1) {
+      const a = labels[i]!;
+      for (let j = i + 1; j < labels.length; j += 1) {
+        const b = labels[j]!;
+        const overlapX = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+        const overlapY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+        if (overlapX > 0 && overlapY > 0) {
+          overlappingLabelPairs.push({
+            a: a.text,
+            b: b.text,
+            overlapX: Math.round(overlapX * 10) / 10,
+            overlapY: Math.round(overlapY * 10) / 10,
+          });
+        }
+      }
+    }
+
+    const badgeEls = Array.from(
+      document.querySelectorAll<SVGGElement>(".voka-graph-edge-badge"),
+    );
+    const badges: Array<{
+      text: string;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+    }> = [];
+    for (const el of badgeEls) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      badges.push({
+        text: (el.textContent ?? "").trim(),
+        x: rect.left,
+        y: rect.top,
+        w: rect.width,
+        h: rect.height,
+      });
+    }
+
+    const overlappingEdgeBadges: Array<{ badge: string; collidedWith: string }> = [];
+    for (let i = 0; i < badges.length; i += 1) {
+      const b = badges[i]!;
+      for (let j = i + 1; j < badges.length; j += 1) {
+        const other = badges[j]!;
+        const ox = Math.min(b.x + b.w, other.x + other.w) - Math.max(b.x, other.x);
+        const oy = Math.min(b.y + b.h, other.y + other.h) - Math.max(b.y, other.y);
+        if (ox > 0 && oy > 0) {
+          overlappingEdgeBadges.push({ badge: b.text, collidedWith: `badge:${other.text}` });
+        }
+      }
+      for (const lbl of labels) {
+        const ox = Math.min(b.x + b.w, lbl.x + lbl.w) - Math.max(b.x, lbl.x);
+        const oy = Math.min(b.y + b.h, lbl.y + lbl.h) - Math.max(b.y, lbl.y);
+        if (ox > 0 && oy > 0) {
+          overlappingEdgeBadges.push({ badge: b.text, collidedWith: `label:${lbl.text}` });
+        }
+      }
+      for (const circle of circles) {
+        if (circle.dimmed) continue;
+        const closestX = Math.max(b.x, Math.min(circle.cx, b.x + b.w));
+        const closestY = Math.max(b.y, Math.min(circle.cy, b.y + b.h));
+        const d = Math.hypot(circle.cx - closestX, circle.cy - closestY);
+        if (d < circle.r) {
+          overlappingEdgeBadges.push({ badge: b.text, collidedWith: `node:${circle.id}` });
+        }
+      }
+    }
+
+    return {
+      visibleNodeCount: circles.length,
+      overlappingNodePairs: overlappingNodePairs.slice(0, 10),
+      minNodeClearancePx: Number.isFinite(minNodeClearancePx)
+        ? Math.round(minNodeClearancePx * 10) / 10
+        : 0,
+      visibleLabelCount: labels.length,
+      clusterLabelCount,
+      overlappingLabelPairs: overlappingLabelPairs.slice(0, 10),
+      dimmedLabeledNodeIds,
+      edgeBadgeCount: badges.length,
+      overlappingEdgeBadges: overlappingEdgeBadges.slice(0, 10),
+    };
+  });
+}
+
+function appendGraphGeometryFailures(
+  failures: string[],
+  geom: GraphGeometryMetrics,
+  contextLabel: string,
+): void {
+  if (geom.overlappingNodePairs.length > 0) {
+    failures.push(
+      `[${contextLabel}] Overlapping visible graph nodes (${geom.overlappingNodePairs.length}): ${JSON.stringify(geom.overlappingNodePairs.slice(0, 3))}`,
+    );
+  }
+  if (geom.overlappingLabelPairs.length > 0) {
+    failures.push(
+      `[${contextLabel}] Overlapping visible .voka-graph-label elements (${geom.overlappingLabelPairs.length}): ${JSON.stringify(geom.overlappingLabelPairs.slice(0, 3))}`,
+    );
+  }
+  if (geom.dimmedLabeledNodeIds.length > 0) {
+    failures.push(
+      `[${contextLabel}] Dimmed background nodes unexpectedly rendered labels: ${JSON.stringify(geom.dimmedLabeledNodeIds.slice(0, 5))}`,
+    );
+  }
+  if (geom.overlappingEdgeBadges.length > 0) {
+    failures.push(
+      `[${contextLabel}] Edge % badges collided with labels/nodes: ${JSON.stringify(geom.overlappingEdgeBadges.slice(0, 3))}`,
+    );
+  }
+}
 
 const EXTRA_MULTI_DOMAIN_BATCH = {
   source: "verify-visual-multi-domain",
@@ -295,6 +702,7 @@ export async function runVisualVerification(
     forceBuild: options.forceBuild,
   });
 
+  let denseServer: Awaited<ReturnType<typeof startVerifyServer>> | null = null;
   let browser: Browser | null = null;
   const checks: VisualCheckRecord[] = [];
 
@@ -302,7 +710,11 @@ export async function runVisualVerification(
     try {
       await browser?.close();
     } finally {
-      await server.stop();
+      try {
+        await denseServer?.stop();
+      } finally {
+        await server.stop();
+      }
     }
   };
   const unregisterSignals = registerShutdownTeardown(teardownAll);
@@ -946,9 +1358,15 @@ export async function runVisualVerification(
           const graphInspectorText =
             (await page.locator('[data-testid="graph-inspector-panel"]').textContent())?.trim() ??
             "";
+          const graphGeometry = await measureGraphGeometry(page);
           const graphLayout = await measureLayoutMetrics(page);
           const graphDiag = diagnostics.snapshot();
           const graphFailures = evaluateBaseFailures(graphLayout, theme, graphDiag);
+          appendGraphGeometryFailures(
+            graphFailures,
+            graphGeometry,
+            `sample-graph-${viewport.name}-${theme.name}`,
+          );
 
           if (graphNodeCount < 15) {
             graphFailures.push(`Expected >= 15 concept graph nodes, got ${graphNodeCount}`);
@@ -1039,6 +1457,11 @@ export async function runVisualVerification(
               canvasHeight: graphCanvasBox?.height ?? 0,
               searchInputFontPx: graphSearchFontPx,
               backendBadge: graphBackendBadgeText,
+              minNodeClearancePx: graphGeometry.minNodeClearancePx,
+              visibleLabelCount: graphGeometry.visibleLabelCount,
+              overlappingNodes: graphGeometry.overlappingNodePairs.length,
+              overlappingLabels: graphGeometry.overlappingLabelPairs.length,
+              dimmedLabeledNodes: graphGeometry.dimmedLabeledNodeIds.length,
             },
             failures: graphFailures,
             passed: graphFailures.length === 0,
@@ -1552,6 +1975,281 @@ export async function runVisualVerification(
         });
       } finally {
         await context.close();
+      }
+    }
+
+    // 8. Dense-Deck Concept Graph Stress Suite (135 cards across 6 domains, 45-card single domain)
+    //    Runs on a fresh isolated ephemeral temp SQLite DB (never touches data/voka.sqlite).
+    denseServer = await startVerifyServer({
+      repoRoot,
+      skipBuild: true,
+    });
+    const denseSeedRes = await fetch(`${denseServer.baseUrl}/api/curate/upsert`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(buildDenseGraphStressBatch()),
+    });
+    if (!denseSeedRes.ok) {
+      throw new Error(`Failed to seed dense graph stress batch (HTTP ${denseSeedRes.status})`);
+    }
+
+    for (const viewport of VISUAL_VIEWPORTS) {
+      for (const theme of VISUAL_THEMES) {
+        const context = await browser.newContext({
+          viewport: { width: viewport.width, height: viewport.height },
+          isMobile: viewport.isMobile,
+          hasTouch: viewport.hasTouch,
+          colorScheme: theme.colorScheme,
+        });
+        let page: Page | null = null;
+        let diagnostics: ReturnType<typeof attachPageDiagnostics> | null = null;
+
+        try {
+          await context.addInitScript((themeId: string) => {
+            window.localStorage.setItem("pelen-theme", themeId);
+          }, theme.themeId);
+
+          page = await context.newPage();
+          page.setDefaultTimeout(timeoutMs);
+          diagnostics = attachPageDiagnostics(page);
+
+          // 8a. Dense Multi-Domain Overview (135 cards across 6 domains)
+          diagnostics.reset();
+          await page.goto(`${denseServer.baseUrl}/graph`, { waitUntil: "networkidle" });
+          await page.locator('h1:has-text("Concept Graph")').waitFor({ state: "visible" });
+          await page.locator('[data-testid="concept-graph-canvas"]').waitFor({ state: "visible" });
+          await page.locator('[data-testid="graph-node"]').first().waitFor({ state: "visible" });
+          await page.locator('[data-testid="concept-graph-canvas"]').scrollIntoViewIfNeeded();
+          await waitForStableFrame(page);
+
+          const overviewGeom = await measureGraphGeometry(page);
+          const overviewLayout = await measureLayoutMetrics(page);
+          const overviewDiag = diagnostics.snapshot();
+          const overviewFailures = evaluateBaseFailures(overviewLayout, theme, overviewDiag);
+          appendGraphGeometryFailures(
+            overviewFailures,
+            overviewGeom,
+            `dense-overview-${viewport.name}-${theme.name}`,
+          );
+
+          if (overviewGeom.visibleNodeCount < 120) {
+            overviewFailures.push(
+              `Expected >= 120 dense graph nodes in overview, got ${overviewGeom.visibleNodeCount}`,
+            );
+          }
+          if (overviewGeom.clusterLabelCount < 3) {
+            overviewFailures.push(
+              `Expected >= 3 non-overlapping domain cluster headings in dense overview, got ${overviewGeom.clusterLabelCount}`,
+            );
+          }
+
+          const overviewShot = join(
+            outDir,
+            `dense-graph-overview-${viewport.name}-${theme.name}.png`,
+          );
+          await page.screenshot({ path: overviewShot });
+
+          // Verify zoom-in LOD reveals crisp non-overlapping node labels & Fit View restores 100%.
+          const zoomInBtn = page
+            .locator('[aria-label="Graph zoom controls"] button[aria-label="Zoom in"]')
+            .first();
+          await zoomInBtn.click();
+          await zoomInBtn.click();
+          await zoomInBtn.click();
+          await waitForStableFrame(page);
+          const zoomedGeom = await measureGraphGeometry(page);
+          appendGraphGeometryFailures(
+            overviewFailures,
+            zoomedGeom,
+            `dense-overview-zoomed-${viewport.name}-${theme.name}`,
+          );
+          const zoomedNodeLabels = zoomedGeom.visibleLabelCount - zoomedGeom.clusterLabelCount;
+          if (zoomedNodeLabels < 1) {
+            overviewFailures.push(
+              `Expected zooming in on dense overview to reveal node labels, got ${zoomedNodeLabels}`,
+            );
+          }
+
+          await page.locator('[data-testid="graph-fit-view-btn"]').click();
+          await waitForStableFrame(page);
+          const fitZoomReadout =
+            (await page.locator('[data-testid="graph-zoom-readout"]').textContent())?.trim() ?? "";
+          if (!fitZoomReadout.includes("100%")) {
+            overviewFailures.push(
+              `Fit View button did not restore 100% zoom (got "${fitZoomReadout}")`,
+            );
+          }
+
+          checks.push({
+            id: `dense-graph-overview-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "graph-dense",
+            screenshot: toRepoRelativePath(overviewShot, repoRoot),
+            layout: overviewLayout,
+            ...overviewDiag,
+            assertions: {
+              visibleNodeCount: overviewGeom.visibleNodeCount,
+              minNodeClearancePx: overviewGeom.minNodeClearancePx,
+              clusterLabelCount: overviewGeom.clusterLabelCount,
+              visibleLabelCount: overviewGeom.visibleLabelCount,
+              zoomedNodeLabels,
+              fitZoomReadout,
+              overlappingNodes: overviewGeom.overlappingNodePairs.length,
+              overlappingLabels: overviewGeom.overlappingLabelPairs.length,
+            },
+            failures: overviewFailures,
+            passed: overviewFailures.length === 0,
+          });
+
+          // 8b. Dense Single-Domain View (45 cards in Visual & Media Craft) with a hub selected
+          diagnostics.reset();
+          const domainToggle = page.locator('[data-testid="domain-filter-toggle"]');
+          if ((await domainToggle.count()) > 0 && (await domainToggle.isVisible())) {
+            const visualPillCheck = page.locator(
+              '[aria-label="Filter concept graph by domain"] button',
+              { hasText: "Visual & Media Craft" },
+            );
+            if ((await visualPillCheck.count()) === 0) {
+              await domainToggle.click();
+              await waitForStableFrame(page);
+            }
+          }
+          await page
+            .locator('[aria-label="Filter concept graph by domain"] button', {
+              hasText: "Visual & Media Craft",
+            })
+            .first()
+            .click();
+          await waitForStableFrame(page);
+
+          // Select a connected concept via the visible graph or directory so neighborhood pops.
+          await page
+            .locator('[data-testid="graph-node"]')
+            .first()
+            .click();
+          await page.locator('[data-testid="concept-graph-canvas"]').scrollIntoViewIfNeeded();
+          await waitForStableFrame(page);
+
+          const domainSelGeom = await measureGraphGeometry(page);
+          const domainSelLayout = await measureLayoutMetrics(page);
+          const domainSelDiag = diagnostics.snapshot();
+          const domainSelFailures = evaluateBaseFailures(domainSelLayout, theme, domainSelDiag);
+          appendGraphGeometryFailures(
+            domainSelFailures,
+            domainSelGeom,
+            `dense-domain-selected-${viewport.name}-${theme.name}`,
+          );
+
+          if (domainSelGeom.visibleNodeCount !== 45) {
+            domainSelFailures.push(
+              `Expected 45 visible nodes in Visual & Media Craft domain, got ${domainSelGeom.visibleNodeCount}`,
+            );
+          }
+          if (domainSelGeom.visibleLabelCount < 1) {
+            domainSelFailures.push(
+              "Expected at least the selected node label to render in dense single-domain view",
+            );
+          }
+
+          const domainSelShot = join(
+            outDir,
+            `dense-graph-domain-selected-${viewport.name}-${theme.name}.png`,
+          );
+          await page.screenshot({ path: domainSelShot });
+
+          checks.push({
+            id: `dense-graph-domain-selected-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "graph-dense",
+            screenshot: toRepoRelativePath(domainSelShot, repoRoot),
+            layout: domainSelLayout,
+            ...domainSelDiag,
+            assertions: {
+              visibleNodeCount: domainSelGeom.visibleNodeCount,
+              minNodeClearancePx: domainSelGeom.minNodeClearancePx,
+              visibleLabelCount: domainSelGeom.visibleLabelCount,
+              dimmedLabeledNodes: domainSelGeom.dimmedLabeledNodeIds.length,
+              edgeBadgeCount: domainSelGeom.edgeBadgeCount,
+              overlappingNodes: domainSelGeom.overlappingNodePairs.length,
+              overlappingLabels: domainSelGeom.overlappingLabelPairs.length,
+            },
+            failures: domainSelFailures,
+            passed: domainSelFailures.length === 0,
+          });
+
+          // 8c. Focus Neighborhood View (ego-graph radial ring layout)
+          diagnostics.reset();
+          await page.locator('[data-testid="graph-focus-toggle-btn"]').click();
+          await page.locator('[data-testid="graph-focus-banner"]').waitFor({ state: "visible" });
+          await page.locator('[data-testid="graph-focus-banner"]').scrollIntoViewIfNeeded();
+          await waitForStableFrame(page);
+
+          const focusGeom = await measureGraphGeometry(page);
+          const focusLayout = await measureLayoutMetrics(page);
+          const focusDiag = diagnostics.snapshot();
+          const focusFailures = evaluateBaseFailures(focusLayout, theme, focusDiag);
+          appendGraphGeometryFailures(
+            focusFailures,
+            focusGeom,
+            `dense-focus-${viewport.name}-${theme.name}`,
+          );
+
+          if (focusGeom.visibleNodeCount < 2) {
+            focusFailures.push(
+              `Expected focal node + connected neighbors in Focus view, got ${focusGeom.visibleNodeCount}`,
+            );
+          }
+          if (focusGeom.visibleLabelCount < 2) {
+            focusFailures.push(
+              `Expected crisp labels for focal + neighbors in Focus view, got ${focusGeom.visibleLabelCount}`,
+            );
+          }
+
+          const focusShot = join(
+            outDir,
+            `dense-graph-focus-${viewport.name}-${theme.name}.png`,
+          );
+          await page.screenshot({ path: focusShot });
+
+          checks.push({
+            id: `dense-graph-focus-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "graph-dense",
+            screenshot: toRepoRelativePath(focusShot, repoRoot),
+            layout: focusLayout,
+            ...focusDiag,
+            assertions: {
+              visibleNodeCount: focusGeom.visibleNodeCount,
+              minNodeClearancePx: focusGeom.minNodeClearancePx,
+              visibleLabelCount: focusGeom.visibleLabelCount,
+              edgeBadgeCount: focusGeom.edgeBadgeCount,
+              overlappingNodes: focusGeom.overlappingNodePairs.length,
+              overlappingLabels: focusGeom.overlappingLabelPairs.length,
+            },
+            failures: focusFailures,
+            passed: focusFailures.length === 0,
+          });
+        } catch (err) {
+          checks.push({
+            id: `dense-graph-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "graph-dense",
+            screenshot: "",
+            layout: emptyLayout(viewport),
+            consoleErrors: [],
+            pageErrors: [],
+            failedApiRequests: [],
+            assertions: {},
+            failures: [err instanceof Error ? err.message : String(err)],
+            passed: false,
+          });
+        } finally {
+          await context.close();
+        }
       }
     }
   } finally {
