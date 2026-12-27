@@ -506,6 +506,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   let liveCamera: CameraTransform | null = null;
   let normalFullscreenBtnRef: HTMLButtonElement | undefined;
   let fullscreenExitBtnRef: HTMLButtonElement | undefined;
+  let mobileDrawerToggleRef: HTMLButtonElement | undefined;
   let initializedThreshold = false;
 
   // Track recent single-tap in viewport coordinates + resolved node identity so double-click
@@ -579,6 +580,15 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     queueMicrotask(() => {
       if (!disposed && !isFullscreen() && !props.tutorOpen) {
         normalFullscreenBtnRef?.focus({ preventScroll: true });
+      }
+    });
+  };
+
+  const toggleMobileFullscreenSheet = (next: boolean) => {
+    setMobileFullscreenSheetOpen(next);
+    queueMicrotask(() => {
+      if (!disposed && isFullscreen() && !isDesktopViewport()) {
+        mobileDrawerToggleRef?.focus({ preventScroll: true });
       }
     });
   };
@@ -1106,13 +1116,17 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       return;
     }
 
-    const currentManual = untrack(manualCamera);
-    if (!currentManual) return;
-
+    const activeCamera = liveCamera ?? untrack(manualCamera);
     cancelZoomAnimation();
+    activePointers.clear();
+    dragGesture = null;
+    pinchGesture = null;
+    setDragging(false);
+    if (!activeCamera) return;
+
     setManualCamera(
       reconcileCameraForResize(
-        currentManual,
+        activeCamera,
         prev.fitScale,
         nextFitScale,
         prev.width,
@@ -1198,13 +1212,23 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     return id;
   });
 
-  // Keep keyboard-focused and selected nodes mounted even when panned outside viewport.
+  // Keep keyboard-focused, selected, and active focal neighbors mounted even when panned outside
+  // the overscan rect so accessibility state and highlighted edge % badges never drop.
   const pinnedNodeIds = createMemo(() => {
     const set = new Set<number>();
     const foc = activeFocusedNodeId();
     if (foc !== null) set.add(foc);
     const sel = selectedNode()?.id;
-    if (sel != null) set.add(sel);
+    if (sel != null) {
+      set.add(sel);
+      for (const nId of selectedNeighborIds()) set.add(nId);
+    } else {
+      const hov = activeHoveredNodeId();
+      if (hov !== null) {
+        set.add(hov);
+        for (const nId of hoveredNeighborIds()) set.add(nId);
+      }
+    }
     return set;
   });
 
@@ -1253,9 +1277,10 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     return map;
   });
 
-  // Batch all non-highlighted background edges in the viewport into at most 4 SVG <path> strings.
+  // Batch all non-highlighted background edges in the viewport into at most 4 screen-space <path> strings.
   const batchedEdges = createMemo(() =>
     buildBatchedEdgePaths(culledEdges(), worldLayout().positions, {
+      camera: effectiveCamera(),
       isHighlighted: isEdgeHighlighted,
       isDimmed: isEdgeDimmed,
     }),
@@ -1738,6 +1763,9 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   const handleWheel = (event: WheelEvent) => {
     event.preventDefault();
     cancelPendingFocusTap();
+    if (zoomAnimFrame !== null) {
+      cancelZoomAnimation(true);
+    }
     setHoveredNodeId(null);
     const pt = getSvgLocalPoint(event.clientX, event.clientY);
     const factor = event.deltaY < 0 ? 1.14 : 0.88;
@@ -1950,13 +1978,9 @@ export function GraphView(props: GraphViewProps): JSX.Element {
               }}
               data-testid="graph-scene-group"
             >
-              {/* Layer 1: Viewport-Culled Batched Semantic Edges (2-4 <path>s + highlighted <line>s) */}
+              {/* Layer 1: Viewport-Culled Batched Semantic Edges (2-4 screen-space <path>s + highlighted <line>s) */}
               <g data-testid="graph-edges-layer">
-                <g
-                  transform={`translate(${effectiveCamera().tx}, ${effectiveCamera().ty}) scale(${effectiveCamera().scale})`}
-                  fill="none"
-                  class="pointer-events-none"
-                >
+                <g fill="none" class="pointer-events-none">
                   <Show when={batchedEdges().sameDomainDimmedCount > 0}>
                     <path
                       data-testid="graph-edge"
@@ -1968,7 +1992,6 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                       stroke="var(--muted-foreground)"
                       stroke-width={edgeBaseStrokeWidth().same}
                       stroke-opacity="0.06"
-                      vector-effect="non-scaling-stroke"
                     />
                   </Show>
                   <Show when={batchedEdges().crossDomainDimmedCount > 0}>
@@ -1983,7 +2006,6 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                       stroke-width={edgeBaseStrokeWidth().bridge}
                       stroke-opacity="0.06"
                       stroke-dasharray="5 4"
-                      vector-effect="non-scaling-stroke"
                     />
                   </Show>
                   <Show when={batchedEdges().sameDomainNormalCount > 0}>
@@ -1996,7 +2018,6 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                       stroke="var(--muted-foreground)"
                       stroke-width={edgeBaseStrokeWidth().same}
                       stroke-opacity={edgeBaseOpacity().same}
-                      vector-effect="non-scaling-stroke"
                     />
                   </Show>
                   <Show when={batchedEdges().crossDomainNormalCount > 0}>
@@ -2010,7 +2031,6 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                       stroke-width={edgeBaseStrokeWidth().bridge}
                       stroke-opacity={edgeBaseOpacity().bridge}
                       stroke-dasharray="5 4"
-                      vector-effect="non-scaling-stroke"
                     />
                   </Show>
                 </g>
@@ -2642,10 +2662,13 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                 when={isDesktopViewport() || mobileFullscreenSheetOpen()}
                 fallback={
                   <button
+                    ref={(el: HTMLButtonElement) => {
+                      mobileDrawerToggleRef = el;
+                    }}
                     type="button"
                     data-testid="graph-fullscreen-drawer-toggle"
                     aria-expanded="false"
-                    onClick={() => setMobileFullscreenSheetOpen(true)}
+                    onClick={() => toggleMobileFullscreenSheet(true)}
                     class="flex min-h-[48px] w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
                   >
                     <div class="flex min-w-0 items-center gap-2">
@@ -2708,12 +2731,15 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                             </Badge>
                             <Show when={!isDesktopViewport()}>
                               <IconButton
+                                ref={(el: HTMLButtonElement) => {
+                                  mobileDrawerToggleRef = el;
+                                }}
                                 label="Collapse bridges panel"
                                 variant="ghost"
                                 size="sm"
                                 aria-expanded="true"
                                 data-testid="graph-fullscreen-drawer-toggle"
-                                onClick={() => setMobileFullscreenSheetOpen(false)}
+                                onClick={() => toggleMobileFullscreenSheet(false)}
                               >
                                 <IconChevronDown size={16} />
                               </IconButton>
@@ -2773,12 +2799,15 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                         </TabsList>
                         <Show when={!isDesktopViewport()}>
                           <IconButton
+                            ref={(el: HTMLButtonElement) => {
+                              mobileDrawerToggleRef = el;
+                            }}
                             label="Collapse concept panel"
                             variant="ghost"
                             size="sm"
                             aria-expanded="true"
                             data-testid="graph-fullscreen-drawer-toggle"
-                            onClick={() => setMobileFullscreenSheetOpen(false)}
+                            onClick={() => toggleMobileFullscreenSheet(false)}
                             class="shrink-0"
                           >
                             <IconChevronDown size={16} />

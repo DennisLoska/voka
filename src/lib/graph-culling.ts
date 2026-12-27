@@ -166,13 +166,15 @@ function fmtCoord(v: number): string {
 }
 
 /**
- * Batches non-highlighted background edges into at most 4 SVG path `d` strings in world
- * coordinates, collapsing hundreds/thousands of `<line>` DOM nodes into 2-4 `<path>` elements.
+ * Batches non-highlighted background edges into at most 4 SVG path `d` strings.
+ * When `camera` is provided, emits exact screen-space coordinates (eliminating cross-browser
+ * `vector-effect="non-scaling-stroke"` dash quirks on WebKit/Safari); otherwise emits world space.
  */
 export function buildBatchedEdgePaths(
   edges: readonly GraphEdgeDTO[],
   positions: ReadonlyMap<number, WorldNodePosition>,
   options: {
+    camera?: CameraTransform;
     isHighlighted?: (edge: GraphEdgeDTO) => boolean;
     isDimmed?: (edge: GraphEdgeDTO) => boolean;
   } = {},
@@ -182,6 +184,7 @@ export function buildBatchedEdgePaths(
   const sameDimmed: string[] = [];
   const crossDimmed: string[] = [];
 
+  const cam = options.camera;
   const isHighlighted = options.isHighlighted;
   const isDimmed = options.isDimmed;
 
@@ -192,7 +195,11 @@ export function buildBatchedEdgePaths(
     const t = positions.get(edge.target);
     if (!s || !t) continue;
 
-    const seg = `M${fmtCoord(s.x)} ${fmtCoord(s.y)}L${fmtCoord(t.x)} ${fmtCoord(t.y)}`;
+    const x1 = cam ? s.x * cam.scale + cam.tx : s.x;
+    const y1 = cam ? s.y * cam.scale + cam.ty : s.y;
+    const x2 = cam ? t.x * cam.scale + cam.tx : t.x;
+    const y2 = cam ? t.y * cam.scale + cam.ty : t.y;
+    const seg = `M${fmtCoord(x1)} ${fmtCoord(y1)}L${fmtCoord(x2)} ${fmtCoord(y2)}`;
     const dimmed = isDimmed?.(edge) ?? false;
 
     if (edge.crossDomain) {

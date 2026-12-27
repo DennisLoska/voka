@@ -172,6 +172,16 @@ describe("graph-culling viewport virtualization and edge batching", () => {
     expect(batched.crossDomainNormal).toBe("M100 0L100 100");
     expect(batched.sameDomainDimmed).toBe("M100 100L0 100");
     expect(batched.crossDomainDimmed).toBe("");
+
+    // Screen-space projection when camera is provided
+    const screenBatched = buildBatchedEdgePaths(edges, positions, {
+      camera: { scale: 2, tx: 10, ty: 20 },
+      isHighlighted: (e) => e.id === "1-4",
+      isDimmed: (e) => e.id === "3-4",
+    });
+    expect(screenBatched.sameDomainNormal).toBe("M10 20L210 20");
+    expect(screenBatched.crossDomainNormal).toBe("M210 20L210 220");
+    expect(screenBatched.sameDomainDimmed).toBe("M210 220L10 220");
   });
 
   test("computeCameraDeltaTransform produces exact screen-space delta and flags commit when overscan nears exhaustion", () => {
