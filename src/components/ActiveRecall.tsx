@@ -1,4 +1,4 @@
-import { createEffect, For, Show, type JSX } from "solid-js";
+import { createEffect, For, onCleanup, onMount, Show, type JSX } from "solid-js";
 import {
   Badge,
   cn,
@@ -33,15 +33,30 @@ export function ActiveRecallPrompt(props: ActiveRecallPromptProps): JSX.Element 
     const el = textareaEl;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, MAX_RECALL_TEXTAREA_HEIGHT)}px`;
+    if (el.scrollHeight > 0) {
+      el.style.height = `${Math.min(el.scrollHeight, MAX_RECALL_TEXTAREA_HEIGHT)}px`;
+    } else {
+      el.style.height = "";
+    }
   };
+
+  onMount(() => {
+    autosize();
+    if (typeof ResizeObserver === "undefined" || !textareaEl) return;
+    const observer = new ResizeObserver(() => autosize());
+    observer.observe(textareaEl);
+    onCleanup(() => observer.disconnect());
+  });
 
   createEffect(() => {
     const value = props.value;
+    // Track direction so switching between Term -> Def and Trigger -> Term resizes
+    // after Solid updates the textarea placeholder attribute (prevents mobile clipping).
+    void props.direction;
     if (textareaEl && textareaEl.value !== value) {
       textareaEl.value = value;
     }
-    autosize();
+    queueMicrotask(() => autosize());
   });
 
   const handleKeyDown = (event: KeyboardEvent) => {
@@ -93,7 +108,6 @@ export function ActiveRecallPrompt(props: ActiveRecallPromptProps): JSX.Element 
               if (el.value !== props.value) {
                 el.value = props.value;
               }
-              autosize();
             }}
             id="active-recall-input"
             data-testid="active-recall-input"
@@ -109,7 +123,7 @@ export function ActiveRecallPrompt(props: ActiveRecallPromptProps): JSX.Element 
             }}
             onKeyDown={handleKeyDown}
             placeholder={placeholderText()}
-            class="min-h-[44px] max-h-[120px] min-w-0 flex-1 resize-none bg-transparent px-3 py-2.5 text-base leading-6 text-foreground outline-none placeholder:text-muted-foreground/75 disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm sm:leading-6"
+            class="min-h-[44px] max-h-[120px] min-w-0 flex-1 resize-none bg-transparent px-3 py-2.5 text-base leading-6 text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm sm:leading-6"
           />
 
           <IconButton
@@ -120,7 +134,7 @@ export function ActiveRecallPrompt(props: ActiveRecallPromptProps): JSX.Element 
             loading={props.grading}
             disabled={!canSubmit()}
             label={props.grading ? "Checking explanation" : "Check explanation with AI"}
-            title="Check explanation with AI"
+            title={props.grading ? "Checking explanation..." : "Check explanation with AI"}
             class="size-11 shrink-0 rounded-full shadow-xs"
           >
             <Show when={!props.grading}>

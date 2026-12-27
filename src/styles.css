@@ -291,6 +291,7 @@ body,
   }
 
   .voka-review-progress > div > div,
+  .voka-review-progress-label,
   .voka-review-progress-fill-label {
     transition: none;
   }

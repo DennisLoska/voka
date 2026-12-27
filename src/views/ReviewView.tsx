@@ -723,7 +723,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
   });
 
   const progressMax = () => Math.max(1, sessionTotal());
-  const progressValue = () => Math.min(reviewedCount(), progressMax());
+  const progressValue = () => (sessionTotal() > 0 ? Math.min(reviewedCount(), progressMax()) : 0);
   const progressPercent = () =>
     sessionTotal() > 0 ? Math.min(100, Math.max(0, (progressValue() / progressMax()) * 100)) : 0;
 
@@ -774,11 +774,15 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
             <span
               data-testid="review-progress-label"
               aria-hidden="true"
-              class="pointer-events-none absolute inset-px flex items-center justify-center text-xs font-semibold leading-none tracking-tight text-foreground/85 tabular-nums select-none"
+              class="voka-review-progress-label pointer-events-none absolute inset-px flex items-center justify-center text-xs font-semibold leading-none tracking-tight text-foreground/85 tabular-nums select-none transition-[clip-path] duration-200"
+              style={{
+                "clip-path": `inset(0 0 0 ${progressPercent().toFixed(2)}%)`,
+              }}
             >
               {reviewedCount()} / {sessionTotal()}
             </span>
             <span
+              data-testid="review-progress-fill-label"
               aria-hidden="true"
               class={cn(
                 "voka-review-progress-fill-label pointer-events-none absolute inset-px flex items-center justify-center text-xs font-semibold leading-none tracking-tight tabular-nums select-none transition-[clip-path] duration-200",
