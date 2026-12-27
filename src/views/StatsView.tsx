@@ -34,12 +34,14 @@ import {
   formatShortDate,
   getDomainAccentColor,
   getDomainIcon,
+  IconNetwork,
   shortenDomainName,
 } from "../lib/domain-style.tsx";
 
 export interface StatsViewProps {
   onDueCountChange?: (dueNow: number) => void;
   onStudyDomain?: (domainSlug: string) => void;
+  onOpenGraph?: () => void;
 }
 
 function formatDayShort(dateStr: string): string {
@@ -129,18 +131,31 @@ export function StatsView(props: StatsViewProps): JSX.Element {
           title="Stats"
           description="Retention progress, daily momentum, and curation history."
           actions={
-            <Button
-              variant="outline"
-              size="sm"
-              loading={loading()}
-              onClick={() => void loadStats()}
-              class="gap-1.5"
-            >
-              <Show when={!loading()}>
-                <IconRefresh size={14} />
+            <div class="flex flex-wrap items-center gap-2">
+              <Show when={props.onOpenGraph}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => props.onOpenGraph?.()}
+                  class="gap-1.5"
+                >
+                  <IconNetwork size={14} />
+                  <span>Concept Graph</span>
+                </Button>
               </Show>
-              <span>Refresh</span>
-            </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                loading={loading()}
+                onClick={() => void loadStats()}
+                class="gap-1.5"
+              >
+                <Show when={!loading()}>
+                  <IconRefresh size={14} />
+                </Show>
+                <span>Refresh</span>
+              </Button>
+            </div>
           }
         />
 

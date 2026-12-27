@@ -28,6 +28,7 @@ import { fetchStats } from "./lib/api.ts";
 import { IconBarChart, IconBookOpen, IconLayers } from "./lib/domain-style.tsx";
 import { currentPath, navigate, useHistorySync } from "./lib/router.ts";
 import { GlossaryView } from "./views/GlossaryView.tsx";
+import { GraphView } from "./views/GraphView.tsx";
 import { ReviewView } from "./views/ReviewView.tsx";
 import { SettingsView } from "./views/SettingsView.tsx";
 import { StatsView } from "./views/StatsView.tsx";
@@ -45,7 +46,7 @@ const NAV_ITEMS: readonly NavDestination[] = [
   { path: "/settings", label: "Settings", icon: IconSliders },
 ];
 
-const KNOWN_PATHS = new Set(NAV_ITEMS.map((item) => item.path));
+const KNOWN_PATHS = new Set([...NAV_ITEMS.map((item) => item.path), "/graph"]);
 
 function titleForPath(path: string): string {
   switch (path) {
@@ -53,6 +54,8 @@ function titleForPath(path: string): string {
       return "Review - Voka";
     case "/glossary":
       return "Glossary - Voka";
+    case "/graph":
+      return "Concept Graph - Voka";
     case "/stats":
       return "Stats - Voka";
     case "/settings":
@@ -67,6 +70,7 @@ function AppContent(): JSX.Element {
 
   const [dueNow, setDueNow] = createSignal<number>(0);
   const [reviewDomain, setReviewDomain] = createSignal<string>("");
+  const [graphFocusCardId, setGraphFocusCardId] = createSignal<number | null>(null);
 
   const refreshDueCount = async () => {
     try {
@@ -88,11 +92,21 @@ function AppContent(): JSX.Element {
   });
 
   const isKnownRoute = () => KNOWN_PATHS.has(currentPath());
-  const activeTabValue = () => (isKnownRoute() ? currentPath() : "");
+  // Keep Glossary highlighted in the primary/mobile nav bar when viewing /graph
+  // so mobile bottom nav stays cleanly bounded without adding an extra tab.
+  const activeTabValue = () => {
+    if (currentPath() === "/graph") return "/glossary";
+    return isKnownRoute() ? currentPath() : "";
+  };
 
   const handleStudyDomain = (domainSlug: string) => {
     setReviewDomain(domainSlug);
     navigate("/");
+  };
+
+  const handleOpenGraph = (cardId?: number) => {
+    setGraphFocusCardId(cardId ?? null);
+    navigate("/graph");
   };
 
   return (
@@ -134,6 +148,11 @@ function AppContent(): JSX.Element {
                     <TabsTrigger
                       value={item.path}
                       touchTarget="compact"
+                      onClick={() => {
+                        if (item.path === "/glossary" && currentPath() === "/graph") {
+                          navigate("/glossary");
+                        }
+                      }}
                       class="gap-1.5 px-3"
                     >
                       <Icon size={15} />
@@ -186,13 +205,29 @@ function AppContent(): JSX.Element {
               onSelectDomain={setReviewDomain}
               onDueCountChange={(count) => setDueNow(count)}
               onOpenGlossary={() => navigate("/glossary")}
+              onOpenGraphForCard={(cardId) => handleOpenGraph(cardId)}
             />
           </TabsContent>
           <TabsContent
             value="/glossary"
             class="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden focus-visible:outline-none"
           >
-            <GlossaryView onCardsChanged={() => void refreshDueCount()} />
+            <Show
+              when={currentPath() === "/graph"}
+              fallback={
+                <GlossaryView
+                  onCardsChanged={() => void refreshDueCount()}
+                  onOpenGraph={handleOpenGraph}
+                />
+              }
+            >
+              <GraphView
+                initialFocusCardId={graphFocusCardId()}
+                onClearInitialFocus={() => setGraphFocusCardId(null)}
+                onOpenGlossary={() => navigate("/glossary")}
+                onStudyDomain={handleStudyDomain}
+              />
+            </Show>
           </TabsContent>
           <TabsContent
             value="/stats"
@@ -201,6 +236,7 @@ function AppContent(): JSX.Element {
             <StatsView
               onDueCountChange={(count) => setDueNow(count)}
               onStudyDomain={handleStudyDomain}
+              onOpenGraph={() => handleOpenGraph()}
             />
           </TabsContent>
           <TabsContent
@@ -221,7 +257,9 @@ function AppContent(): JSX.Element {
           <For each={NAV_ITEMS}>
             {(item) => {
               const Icon = item.icon;
-              const isActive = () => currentPath() === item.path;
+              const isActive = () =>
+                currentPath() === item.path ||
+                (item.path === "/glossary" && currentPath() === "/graph");
               return (
                 <button
                   type="button"

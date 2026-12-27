@@ -3,6 +3,7 @@ import { Hono, type Context } from "hono";
 import {
   DIAGRAM_TYPES,
   ValidationError,
+  invalidateCardEmbedding,
   isValidDiagramType,
   normalizeTags,
   parseTagsJson,
@@ -13,6 +14,11 @@ import {
   type DiagramType,
   type ReviewLogRow,
 } from "../db.ts";
+import {
+  getConceptGraph,
+  getRelatedCards,
+  reindexCardEmbeddings,
+} from "../embeddings.ts";
 import {
   MASTERED_STABILITY_DAYS,
   isValidCardState,
@@ -94,6 +100,9 @@ export interface DailyStatsDTO {
 
 export interface VokaRoutesOptions {
   now?: () => Date;
+  env?: Record<string, string | undefined>;
+  embeddingFetch?: typeof fetch;
+  lmstudioTimeoutMs?: number;
 }
 
 const CARD_WITH_DOMAIN_SELECT = `
@@ -225,6 +234,22 @@ function parseOptionalInt(
     throw new ValidationError(`${name} must be at least ${min}`);
   }
   return Math.min(value, max);
+}
+
+function parseOptionalFloat(
+  raw: string | undefined,
+  name: string,
+  min: number,
+  max: number,
+): number | undefined {
+  if (raw === undefined || raw === "") {
+    return undefined;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new ValidationError(`${name} must be a number between ${min} and ${max}`);
+  }
+  return value;
 }
 
 async function parseJsonObject(c: Context): Promise<Record<string, unknown>> {
@@ -381,11 +406,21 @@ function getCardById(db: Database, id: number): CardWithDomainRow | null {
 export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}): Hono {
   const app = new Hono();
   const getNow = options.now ?? (() => new Date());
+  const embeddingOptions = {
+    env: options.env ?? process.env,
+    now: getNow,
+    ...(options.embeddingFetch ? { fetchFn: options.embeddingFetch } : {}),
+    ...(options.lmstudioTimeoutMs !== undefined ? { lmstudioTimeoutMs: options.lmstudioTimeoutMs } : {}),
+  };
 
   // Same-origin and JSON Content-Type guard scoped strictly to Voka mutating routes
   // (never intercepts Pelen routes such as binary uploads to /api/chat/attachments).
   const guardVocaMutation = async (c: Context, next: () => Promise<void>) => {
     const method = c.req.method.toUpperCase();
+    const secFetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
+    if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+      return c.json({ error: "Cross-origin request forbidden" }, 403);
+    }
     const origin = c.req.header("origin");
     if (origin) {
       const expectedOrigin = new URL(c.req.url).origin;
@@ -535,6 +570,25 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
       limit,
       offset,
     });
+  });
+
+  // GET /api/cards/:id/related?limit=5&minSimilarity=
+  app.get("/cards/:id/related", async (c) => {
+    const id = parsePositiveInt(c.req.param("id"), "id");
+    const limit = parseOptionalInt(c.req.query("limit"), "limit", 5, 1, 20);
+    const minSimilarity = parseOptionalFloat(c.req.query("minSimilarity"), "minSimilarity", 0, 1);
+
+    const result = await getRelatedCards(
+      db,
+      id,
+      { limit, ...(minSimilarity !== undefined ? { minSimilarity } : {}) },
+      embeddingOptions,
+    );
+    if (!result) {
+      return c.json({ error: "Card not found" }, 404);
+    }
+    c.header("cache-control", "no-store");
+    return c.json(result);
   });
 
   // GET /api/cards/:id
@@ -740,6 +794,8 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
       nowIso,
       id,
     );
+
+    invalidateCardEmbedding(db, id);
 
     const updated = getCardById(db, id);
     if (!updated) {
@@ -1082,6 +1138,56 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
       history14Days,
       recentCurationRuns,
     });
+  });
+
+  // GET /api/graph?domain=&minSimilarity=&limit=
+  app.get("/graph", async (c) => {
+    const domain = c.req.query("domain")?.trim() || undefined;
+    const minSimilarity = parseOptionalFloat(c.req.query("minSimilarity"), "minSimilarity", 0, 1);
+    const limit = parseOptionalInt(c.req.query("limit"), "limit", 80, 1, 500);
+
+    const graph = await getConceptGraph(
+      db,
+      {
+        ...(domain ? { domain } : {}),
+        ...(minSimilarity !== undefined ? { minSimilarity } : {}),
+        limit,
+      },
+      embeddingOptions,
+    );
+    c.header("cache-control", "no-store");
+    return c.json(graph);
+  });
+
+  // POST /api/graph/reindex
+  app.post("/graph/reindex", guardVocaMutation, async (c) => {
+    let force = true;
+    const rawBody = await c.req.text();
+    if (rawBody.trim().length > 0) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBody);
+      } catch {
+        throw new ValidationError("Request body must be valid JSON");
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new ValidationError("Request body must be a JSON object");
+      }
+      const record = parsed as Record<string, unknown>;
+      if (record.force !== undefined) {
+        if (typeof record.force !== "boolean") {
+          throw new ValidationError("force must be a boolean");
+        }
+        force = record.force;
+      }
+    }
+
+    const result = await reindexCardEmbeddings(db, {
+      ...embeddingOptions,
+      force,
+    });
+    c.header("cache-control", "no-store");
+    return c.json(result);
   });
 
   // POST /api/curate/upsert

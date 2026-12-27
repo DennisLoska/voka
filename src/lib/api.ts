@@ -331,3 +331,142 @@ export async function updateLmStudioRuntime(
     body: JSON.stringify({ lmstudio: input }),
   });
 }
+
+export type EmbeddingBackend = "lmstudio" | "local-semantic";
+
+export interface EmbeddingStatusDTO {
+  backend: EmbeddingBackend;
+  model: string;
+  dimensions: number;
+  indexedCards: number;
+  totalCards: number;
+  lmstudioConfigured: boolean;
+  fallbackReason: string | null;
+  updatedAt: string | null;
+}
+
+export interface GraphDomainSummaryDTO {
+  id: number;
+  slug: string;
+  name: string;
+  color: string;
+  icon: string;
+  nodeCount: number;
+}
+
+export interface GraphNodeDTO {
+  id: number;
+  term: string;
+  termSlug: string;
+  shortDefinition: string;
+  paraphraseTrigger: string;
+  tags: string[];
+  domainId: number;
+  domainSlug: string;
+  domainName: string;
+  domainColor: string;
+  domainIcon: string;
+  state: CardState;
+  stability: number;
+  reps: number;
+  lapses: number;
+  dueAt: string;
+  mastered: boolean;
+  degree: number;
+  crossDomainDegree: number;
+  clusterIndex: number;
+  x: number;
+  y: number;
+}
+
+export interface GraphEdgeDTO {
+  id: string;
+  source: number;
+  target: number;
+  similarity: number;
+  crossDomain: boolean;
+}
+
+export interface GraphStatsDTO {
+  totalNodes: number;
+  totalEdges: number;
+  crossDomainEdges: number;
+  intraDomainEdges: number;
+  avgSimilarity: number;
+  minSimilarity: number;
+  defaultMinSimilarity: number;
+}
+
+export interface GraphResponseDTO {
+  nodes: GraphNodeDTO[];
+  edges: GraphEdgeDTO[];
+  domains: GraphDomainSummaryDTO[];
+  status: EmbeddingStatusDTO;
+  stats: GraphStatsDTO;
+}
+
+export interface RelatedCardDTO {
+  id: number;
+  term: string;
+  termSlug: string;
+  shortDefinition: string;
+  domainId: number;
+  domainSlug: string;
+  domainName: string;
+  domainColor: string;
+  domainIcon: string;
+  state: CardState;
+  mastered: boolean;
+  similarity: number;
+  crossDomain: boolean;
+}
+
+export interface RelatedCardsResponseDTO {
+  cardId: number;
+  related: RelatedCardDTO[];
+  status: EmbeddingStatusDTO;
+}
+
+export interface ReindexResultDTO {
+  indexedCards: number;
+  reusedCards: number;
+  totalCards: number;
+  backend: EmbeddingBackend;
+  model: string;
+  dimensions: number;
+  lmstudioConfigured: boolean;
+  fallbackReason: string | null;
+  updatedAt: string;
+}
+
+export async function fetchConceptGraph(
+  params?: { domain?: string; minSimilarity?: number; limit?: number },
+  signal?: AbortSignal,
+): Promise<GraphResponseDTO> {
+  const query = new URLSearchParams();
+  if (params?.domain) query.set("domain", params.domain);
+  if (params?.minSimilarity !== undefined) query.set("minSimilarity", String(params.minSimilarity));
+  if (params?.limit !== undefined) query.set("limit", String(params.limit));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return requestJson<GraphResponseDTO>(`/api/graph${suffix}`, { signal });
+}
+
+export async function fetchRelatedCards(
+  cardId: number,
+  params?: { limit?: number; minSimilarity?: number },
+  signal?: AbortSignal,
+): Promise<RelatedCardsResponseDTO> {
+  const query = new URLSearchParams();
+  if (params?.limit !== undefined) query.set("limit", String(params.limit));
+  if (params?.minSimilarity !== undefined) query.set("minSimilarity", String(params.minSimilarity));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return requestJson<RelatedCardsResponseDTO>(`/api/cards/${cardId}/related${suffix}`, { signal });
+}
+
+export async function reindexEmbeddings(force = true): Promise<ReindexResultDTO> {
+  return requestJson<ReindexResultDTO>("/api/graph/reindex", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ force }),
+  });
+}

@@ -53,6 +53,10 @@ export interface CreateAppOptions {
   router?: Router;
   /** Optional mode override when supplying a custom `router`. */
   mode?: AppMode;
+  /** Optional fetch override for LM Studio embedding requests (primarily for tests). */
+  embeddingFetch?: typeof fetch;
+  /** Optional timeout override for LM Studio embedding requests (primarily for tests). */
+  lmstudioTimeoutMs?: number;
 }
 
 interface TutorContext {
@@ -469,7 +473,17 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
     return handler(c.req.raw);
   });
 
-  app.route("/api", createVocaRoutes(db, { now: getNow }));
+  app.route(
+    "/api",
+    createVocaRoutes(db, {
+      now: getNow,
+      env,
+      ...(options.embeddingFetch ? { embeddingFetch: options.embeddingFetch } : {}),
+      ...(options.lmstudioTimeoutMs !== undefined
+        ? { lmstudioTimeoutMs: options.lmstudioTimeoutMs }
+        : {}),
+    }),
+  );
   app.all("/api/*", (c) => pelen(c.req.raw));
   return app;
 }
