@@ -90,6 +90,17 @@ export const IconPencil = createIcon("IconPencil", () => (
   </>
 ));
 
+export const IconNetwork = createIcon("IconNetwork", () => (
+  <>
+    <circle cx="6" cy="6" r="2.5" />
+    <circle cx="18" cy="7" r="2.5" />
+    <circle cx="12" cy="18" r="2.5" />
+    <path d="M8.2 7.2 15.6 7.1" />
+    <path d="M7.3 8.2 10.7 15.7" />
+    <path d="M16.6 9.1 13.4 15.8" />
+  </>
+));
+
 const DOMAIN_ICON_MAP: Record<string, Component<IconProps>> = {
   // Built-in @pelen/kit/ui icons (ICON_CATALOG)
   server: IconServer,

@@ -39,8 +39,10 @@ import {
 import { CardFormDialog } from "../components/CardFormDialog.tsx";
 import { CardTutorDrawer } from "../components/CardTutorDrawer.tsx";
 import { DiagramView } from "../components/DiagramView.tsx";
+import { RelatedCardsSection } from "../components/RelatedCardsSection.tsx";
 import {
   deleteCard,
+  fetchCardById,
   fetchCards,
   fetchDomains,
   type CardDTO,
@@ -53,6 +55,7 @@ import {
   getDomainAccentColor,
   getDomainIcon,
   IconBookOpen,
+  IconNetwork,
   IconPencil,
   shortenDomainName,
   stateBadgeVariant,
@@ -61,6 +64,7 @@ import {
 
 export interface GlossaryViewProps {
   onCardsChanged?: () => void;
+  onOpenGraph?: (cardId?: number) => void;
 }
 
 const STATE_FILTER_OPTIONS: SelectOption[] = [
@@ -95,6 +99,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
 
   let cardsAbort: AbortController | null = null;
   let loadMoreAbort: AbortController | null = null;
+  let jumpAbort: AbortController | null = null;
   let listEpoch = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -205,6 +210,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
   onCleanup(() => {
     cardsAbort?.abort();
     loadMoreAbort?.abort();
+    jumpAbort?.abort();
     if (debounceTimer !== null) clearTimeout(debounceTimer);
   });
 
@@ -234,6 +240,35 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
     setSelectedCard(null);
     setConfirmDeleteId(null);
     setTutorCard(card);
+  };
+
+  const handleJumpToRelatedCard = async (cardId: number) => {
+    jumpAbort?.abort();
+    jumpAbort = null;
+    setConfirmDeleteId(null);
+    const localMatch = cards().find((c) => c.id === cardId);
+    if (localMatch) {
+      setSelectedCard(localMatch);
+      return;
+    }
+    const controller = new AbortController();
+    jumpAbort = controller;
+    try {
+      const fetched = await fetchCardById(cardId, controller.signal);
+      if (controller.signal.aborted || !selectedCard()) return;
+      setSelectedCard(fetched);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      toast({
+        title: "Could not open related card",
+        description: err instanceof Error ? err.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      if (jumpAbort === controller) {
+        jumpAbort = null;
+      }
+    }
   };
 
   const handleSavedCard = (saved: CardDTO) => {
@@ -285,13 +320,41 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
       <div class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 py-4 sm:px-6 sm:py-6">
         {/* Header Row */}
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex items-center gap-2.5">
-            <h1 class="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
-              Glossary
-            </h1>
-            <Badge variant="secondary" class="tabular-nums">
-              {total()} {total() === 1 ? "card" : "cards"}
-            </Badge>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <Show when={props.onOpenGraph}>
+              <div
+                role="group"
+                aria-label="Glossary and Concept Graph switch"
+                class="inline-flex items-center rounded-lg border border-border bg-muted/50 p-0.5"
+              >
+                <button
+                  type="button"
+                  aria-current="page"
+                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md bg-card px-3 text-xs font-semibold text-foreground shadow-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
+                >
+                  <IconBookOpen size={14} class="text-primary" />
+                  <span>Glossary</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="open-concept-graph-btn"
+                  onClick={() => props.onOpenGraph?.()}
+                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[34px]"
+                >
+                  <IconNetwork size={14} />
+                  <span>Concept Graph</span>
+                </button>
+              </div>
+            </Show>
+
+            <div class="flex items-center gap-2.5">
+              <h1 class="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
+                Glossary
+              </h1>
+              <Badge variant="secondary" class="tabular-nums">
+                {total()} {total() === 1 ? "card" : "cards"}
+              </Badge>
+            </div>
           </div>
 
           <Button size="sm" onClick={handleOpenAdd} class="gap-1.5">
@@ -566,6 +629,8 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
         open={Boolean(selectedCard())}
         onOpenChange={(open) => {
           if (!open) {
+            jumpAbort?.abort();
+            jumpAbort = null;
             setSelectedCard(null);
             setConfirmDeleteId(null);
           }
@@ -657,6 +722,21 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
                           </For>
                         </div>
                       </Show>
+
+                      {/* Related Concepts (Semantic Neighbors & Cross-Domain Bridges) */}
+                      <RelatedCardsSection
+                        cardId={card().id}
+                        variant="drawer"
+                        onSelectCard={(relId) => void handleJumpToRelatedCard(relId)}
+                        onOpenInGraph={
+                          props.onOpenGraph
+                            ? (id) => {
+                                setSelectedCard(null);
+                                props.onOpenGraph?.(id);
+                              }
+                            : undefined
+                        }
+                      />
 
                       {/* FSRS Stats Grid */}
                       <div class="rounded-xl border border-border bg-muted/25 p-3.5">

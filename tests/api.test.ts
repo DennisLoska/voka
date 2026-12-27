@@ -105,6 +105,7 @@ describe("SQLite persistence, seeding, and idempotent upsert", () => {
         "ai_disabled_models",
         "ai_ladder",
         "ai_settings",
+        "card_embeddings",
         "cards",
         "curation_runs",
         "domains",

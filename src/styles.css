@@ -119,6 +119,14 @@ body,
   height: auto;
 }
 
+/* Concept Graph SVG legibility halo (theme-adaptive via semantic tokens) */
+.voka-graph-label {
+  paint-order: stroke;
+  stroke: var(--card);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+}
+
 /* Mobile-first ergonomics for @pelen/kit/ui ChatSidebar + ChatPanel + ChatComposer */
 @media (max-width: 767px) {
   .voka-tutor-composer {

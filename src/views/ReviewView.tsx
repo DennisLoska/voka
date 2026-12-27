@@ -27,6 +27,7 @@ import {
 } from "@pelen/kit/ui";
 import { CardTutorDrawer } from "../components/CardTutorDrawer.tsx";
 import { DiagramView } from "../components/DiagramView.tsx";
+import { RelatedCardsSection } from "../components/RelatedCardsSection.tsx";
 import {
   fetchCards,
   fetchDomains,
@@ -53,6 +54,7 @@ export interface ReviewViewProps {
   onSelectDomain: (domainSlug: string) => void;
   onDueCountChange: (dueNow: number) => void;
   onOpenGlossary: () => void;
+  onOpenGraphForCard?: (cardId: number) => void;
 }
 
 interface RatingButtonSpec {
@@ -666,6 +668,14 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                         }
                         onClick={handleCardSurfaceClick}
                         onKeyDown={(event) => {
+                          const target = event.target as HTMLElement | null;
+                          if (
+                            target &&
+                            target !== event.currentTarget &&
+                            target.closest("button, a, input, textarea, select, [data-no-flip]")
+                          ) {
+                            return;
+                          }
                           if (event.key === "Enter" || event.code === "Space") {
                             event.preventDefault();
                             event.stopPropagation();
@@ -833,6 +843,15 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                               )}
                             </For>
                           </div>
+
+                          {/* Compact Related Concepts strip (lazily fetched after flip) */}
+                          <RelatedCardsSection
+                            cardId={card().id}
+                            variant="compact"
+                            limit={3}
+                            enabled={flipped()}
+                            onOpenInGraph={props.onOpenGraphForCard}
+                          />
                         </section>
                       </div>
                     </div>

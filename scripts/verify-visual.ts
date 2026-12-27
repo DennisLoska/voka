@@ -36,7 +36,7 @@ export interface VisualCheckRecord {
   id: string;
   viewport: VisualViewportSpec["name"];
   theme: VisualThemeSpec["name"];
-  view: "review" | "tutor-drawer" | "glossary" | "stats" | "settings" | "setup";
+  view: "review" | "tutor-drawer" | "glossary" | "graph" | "stats" | "settings" | "setup";
   screenshot: string;
   layout: LayoutMetrics;
   consoleErrors: string[];
@@ -78,7 +78,7 @@ function printUsage(): void {
       "Usage: bun scripts/verify-visual.ts [--out <dir>] [--build] [--timeout <ms>]",
       "",
       "Captures desktop (1280x800) and mobile (390x844) screenshots in light and dark themes",
-      "across Review, AI Tutor Drawer, Glossary, Stats, and Settings, asserting layout and runtime invariants.",
+      "across Review, AI Tutor Drawer, Glossary, Concept Graph, Stats, and Settings, asserting layout and runtime invariants.",
     ].join("\n"),
   );
 }
@@ -476,6 +476,159 @@ export async function runVisualVerification(options: {
             },
             failures: glossaryFailures,
             passed: glossaryFailures.length === 0,
+          });
+
+          // 3b. Concept Graph view (/graph reached from Glossary switch)
+          currentView = "graph";
+          diagnostics.reset();
+          await page.locator('[data-testid="open-concept-graph-btn"]').click();
+          await page.locator('h1:has-text("Concept Graph")').waitFor({ state: "visible" });
+          await page.locator('[data-testid="concept-graph-canvas"]').waitFor({ state: "visible" });
+          await page.locator('[data-testid="graph-node"]').first().waitFor({ state: "visible" });
+          await waitForStableFrame(page);
+
+          const graphNodeCount = await page.locator('[data-testid="graph-node"]').count();
+          const graphEdgeCount = await page.locator('[data-testid="graph-edge"]').count();
+          const graphBridgeCount = await page
+            .locator('[data-testid="graph-edge"][data-cross-domain="true"]')
+            .count();
+          const graphCanvasBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="concept-graph-canvas"]',
+          );
+          const graphSearchFontPx = await getComputedFontSizePx(page, 'input[type="search"]');
+          const graphBackendBadgeText =
+            (await page.locator('[data-testid="embedding-backend-badge"]').textContent())?.trim() ??
+            "";
+          const graphSwitchButtons = await getMinControlHeightPx(
+            page,
+            '[aria-label="Glossary and Concept Graph switch"] button',
+          );
+          const graphDomainPills = await getMinControlHeightPx(
+            page,
+            '[aria-label="Filter concept graph by domain"] button',
+          );
+          const graphReindexBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="reindex-embeddings-btn"]',
+          );
+          const graphZoomButtons = await getMinControlHeightPx(
+            page,
+            '[aria-label="Graph zoom controls"] button',
+          );
+
+          // Click the first concept node to verify interactive neighborhood & inspector selection.
+          await page.locator('[data-testid="graph-node"]').first().click();
+          await waitForStableFrame(page);
+
+          const graphClearSelectionBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="graph-inspector-panel"] button[aria-label="Clear selection"]',
+          );
+          const graphNodeHitBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="graph-node-hit"]',
+          );
+
+          const graphInspectorText =
+            (await page.locator('[data-testid="graph-inspector-panel"]').textContent())?.trim() ??
+            "";
+          const graphLayout = await measureLayoutMetrics(page);
+          const graphDiag = diagnostics.snapshot();
+          const graphFailures = evaluateBaseFailures(graphLayout, theme, graphDiag);
+
+          if (graphNodeCount < 15) {
+            graphFailures.push(`Expected >= 15 concept graph nodes, got ${graphNodeCount}`);
+          }
+          if (graphEdgeCount < 1) {
+            graphFailures.push(`Expected >= 1 semantic edge in concept graph, got ${graphEdgeCount}`);
+          }
+          if (graphBridgeCount < 1) {
+            graphFailures.push(
+              `Expected >= 1 cross-domain bridge edge in concept graph, got ${graphBridgeCount}`,
+            );
+          }
+          if (!graphCanvasBox || graphCanvasBox.width < 260 || graphCanvasBox.height < 260) {
+            graphFailures.push(
+              `Invalid concept graph canvas bounding box: ${JSON.stringify(graphCanvasBox)}`,
+            );
+          }
+          if (!graphBackendBadgeText.includes("Local Semantic")) {
+            graphFailures.push(
+              `Expected Local Semantic embedding badge in Offline Mode, got "${graphBackendBadgeText}"`,
+            );
+          }
+          if (!graphInspectorText.includes("Connected Terms")) {
+            graphFailures.push("Concept graph inspector did not display selected node neighborhood");
+          }
+          if (viewport.isMobile) {
+            if (graphSearchFontPx < 16) {
+              graphFailures.push(
+                `Mobile Concept Graph search input font-size (${graphSearchFontPx}px) must be >= 16px`,
+              );
+            }
+            if (graphSwitchButtons.count < 2 || graphSwitchButtons.minHeight < 44) {
+              graphFailures.push(
+                `Mobile Concept Graph view switch height < 44px (count=${graphSwitchButtons.count}, minHeight=${graphSwitchButtons.minHeight}px)`,
+              );
+            }
+            if (graphDomainPills.count < 2 || graphDomainPills.minHeight < 44) {
+              graphFailures.push(
+                `Mobile Concept Graph domain pills height < 44px (count=${graphDomainPills.count}, minHeight=${graphDomainPills.minHeight}px)`,
+              );
+            }
+            if (!graphReindexBox || graphReindexBox.height < 44) {
+              graphFailures.push(
+                `Mobile Concept Graph Reindex button height < 44px: ${JSON.stringify(graphReindexBox)}`,
+              );
+            }
+            if (graphZoomButtons.count < 3 || graphZoomButtons.minHeight < 44) {
+              graphFailures.push(
+                `Mobile Concept Graph zoom buttons height < 44px (count=${graphZoomButtons.count}, minHeight=${graphZoomButtons.minHeight}px)`,
+              );
+            }
+            if (
+              !graphClearSelectionBox ||
+              graphClearSelectionBox.height < 44 ||
+              graphClearSelectionBox.width < 44
+            ) {
+              graphFailures.push(
+                `Mobile Concept Graph Clear selection button < 44px: ${JSON.stringify(graphClearSelectionBox)}`,
+              );
+            }
+            if (
+              !graphNodeHitBox ||
+              graphNodeHitBox.height < 44 ||
+              graphNodeHitBox.width < 44
+            ) {
+              graphFailures.push(
+                `Mobile Concept Graph SVG node hit area < 44px: ${JSON.stringify(graphNodeHitBox)}`,
+              );
+            }
+          }
+
+          const graphShotPath = join(outDir, `graph-${viewport.name}-${theme.name}.png`);
+          await page.screenshot({ path: graphShotPath });
+
+          checks.push({
+            id: `graph-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "graph",
+            screenshot: toRepoRelativePath(graphShotPath, repoRoot),
+            layout: graphLayout,
+            ...graphDiag,
+            assertions: {
+              nodeCount: graphNodeCount,
+              edgeCount: graphEdgeCount,
+              crossDomainBridgeCount: graphBridgeCount,
+              canvasWidth: graphCanvasBox?.width ?? 0,
+              canvasHeight: graphCanvasBox?.height ?? 0,
+              searchInputFontPx: graphSearchFontPx,
+              backendBadge: graphBackendBadgeText,
+            },
+            failures: graphFailures,
+            passed: graphFailures.length === 0,
           });
 
           // 4. Stats view

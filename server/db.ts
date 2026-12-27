@@ -82,6 +82,18 @@ export interface CurationRunRow {
   ran_at: string;
 }
 
+export type EmbeddingBackend = "lmstudio" | "local-semantic";
+
+export interface CardEmbeddingRow {
+  card_id: number;
+  backend: EmbeddingBackend;
+  model: string;
+  dimensions: number;
+  vector_json: string;
+  content_hash: string;
+  updated_at: string;
+}
+
 export interface DeckDomainInput {
   slug?: string;
   name: string;
@@ -279,10 +291,21 @@ CREATE TABLE IF NOT EXISTS ai_disabled_models (
   PRIMARY KEY (provider, model)
 );
 
+CREATE TABLE IF NOT EXISTS card_embeddings (
+  card_id INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+  backend TEXT NOT NULL CHECK (backend IN ('lmstudio', 'local-semantic')),
+  model TEXT NOT NULL,
+  dimensions INTEGER NOT NULL CHECK (dimensions > 0),
+  vector_json TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_cards_domain_state_due ON cards(domain_id, state, due_at);
 CREATE INDEX IF NOT EXISTS idx_cards_state_due ON cards(state, due_at);
 CREATE INDEX IF NOT EXISTS idx_review_logs_card_id ON review_logs(card_id);
 CREATE INDEX IF NOT EXISTS idx_review_logs_reviewed_at ON review_logs(reviewed_at);
+CREATE INDEX IF NOT EXISTS idx_card_embeddings_backend ON card_embeddings(backend);
 `;
 
 /**
@@ -302,6 +325,11 @@ export function openDb(path?: string): Database {
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA_SQL);
   return db;
+}
+
+/** Removes any cached embedding vector for a card so it is recomputed on next read or reindex. */
+export function invalidateCardEmbedding(db: Database, cardId: number): void {
+  db.prepare<unknown, [number]>("DELETE FROM card_embeddings WHERE card_id = ?").run(cardId);
 }
 
 interface NormalizedDomain {
@@ -584,6 +612,10 @@ export function upsertDeck(
       WHERE id = ?
     `);
 
+    const deleteEmbeddingStmt = db.prepare<unknown, [number]>(
+      "DELETE FROM card_embeddings WHERE card_id = ?",
+    );
+
     let cardsAdded = 0;
     let cardsUpdated = 0;
 
@@ -637,6 +669,7 @@ export function upsertDeck(
             nowIso,
             existing.id,
           );
+          deleteEmbeddingStmt.run(existing.id);
           cardsUpdated += 1;
         }
       }
