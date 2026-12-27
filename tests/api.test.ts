@@ -703,6 +703,401 @@ describe("Voka REST API", () => {
     }
   });
 
+  test("GET /api/stats supports ?days=1|7|14|30|90, custom ?from=&to=, preserves history14Days, and validates errors", async () => {
+    const today = new Date("2026-06-15T14:00:00.000Z");
+    const { db, app } = setupApp(today);
+
+    try {
+      const cardRow = db
+        .query<{ id: number }, []>("SELECT id FROM cards ORDER BY id ASC LIMIT 1")
+        .get()!;
+
+      const insertLog = db.prepare<unknown, [number, number, string]>(`
+        INSERT INTO review_logs (
+          card_id, rating, state_before, state_after,
+          stability_before, stability_after,
+          difficulty_before, difficulty_after,
+          scheduled_days, reviewed_at
+        )
+        VALUES (?, ?, 'new', 'review', 0, 5, 0, 5, 5, ?)
+      `);
+
+      // Seed logs across 90 days + historical custom window
+      insertLog.run(cardRow.id, 4, "2026-06-15T09:00:00.000Z"); // today (day 1)
+      insertLog.run(cardRow.id, 1, "2026-06-15T11:30:00.000Z"); // today (2nd review)
+      insertLog.run(cardRow.id, 3, "2026-06-10T10:00:00.000Z"); // within 7d
+      insertLog.run(cardRow.id, 2, "2026-05-25T10:00:00.000Z"); // within 30d
+      insertLog.run(cardRow.id, 3, "2026-04-05T10:00:00.000Z"); // within 90d
+      insertLog.run(cardRow.id, 4, "2025-12-20T10:00:00.000Z"); // older custom window
+
+      // Verify preset ?days=1, 7, 14, 30, 90
+      for (const days of [1, 7, 14, 30, 90]) {
+        const res = await app.fetch(new Request(`${base}/api/stats?days=${days}`));
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as {
+          activityHistory: Array<{
+            date: string;
+            reviews: number;
+            again: number;
+            hard: number;
+            good: number;
+            easy: number;
+          }>;
+          activityRange: { from: string; to: string; days: number };
+          history14Days: Array<{ date: string; reviews: number }>;
+        };
+        expect(body.activityHistory).toHaveLength(days);
+        expect(body.activityRange.days).toBe(days);
+        expect(body.activityRange.to).toBe("2026-06-15");
+        expect(body.activityHistory[0]!.date).toBe(body.activityRange.from);
+        expect(body.activityHistory[days - 1]!.date).toBe("2026-06-15");
+        expect(body.history14Days).toHaveLength(14);
+        expect(body.history14Days[13]!.date).toBe("2026-06-15");
+        expect(body.history14Days[13]!.reviews).toBe(2);
+
+        const todayBucket = body.activityHistory[days - 1]!;
+        expect(todayBucket.reviews).toBe(2);
+        expect(todayBucket.again).toBe(1);
+        expect(todayBucket.easy).toBe(1);
+
+        if (days === 1) {
+          expect(body.activityRange.from).toBe("2026-06-15");
+        }
+        if (days >= 7) {
+          expect(body.activityHistory.find((d) => d.date === "2026-06-10")?.good).toBe(1);
+        }
+        if (days >= 30) {
+          expect(body.activityHistory.find((d) => d.date === "2026-05-25")?.hard).toBe(1);
+        }
+        if (days >= 90) {
+          expect(body.activityHistory.find((d) => d.date === "2026-04-05")?.good).toBe(1);
+        }
+      }
+
+      // Custom range outside the last 14 days preserves history14Days independently
+      const customRes = await app.fetch(
+        new Request(`${base}/api/stats?from=2025-12-18&to=2025-12-22`),
+      );
+      expect(customRes.status).toBe(200);
+      const customBody = (await customRes.json()) as {
+        activityHistory: Array<{ date: string; reviews: number; easy: number }>;
+        activityRange: { from: string; to: string; days: number };
+        history14Days: Array<{ date: string; reviews: number }>;
+      };
+      expect(customBody.activityRange).toEqual({
+        from: "2025-12-18",
+        to: "2025-12-22",
+        days: 5,
+      });
+      expect(customBody.activityHistory).toHaveLength(5);
+      expect(customBody.activityHistory.find((d) => d.date === "2025-12-20")?.easy).toBe(1);
+      expect(customBody.history14Days).toHaveLength(14);
+      expect(customBody.history14Days[13]!.date).toBe("2026-06-15");
+
+      // Single-day custom range (from === to) and 365-day boundary + leap day
+      const singleDayRes = await app.fetch(
+        new Request(`${base}/api/stats?from=2024-02-29&to=2024-02-29`),
+      );
+      expect(singleDayRes.status).toBe(200);
+      const singleDay = (await singleDayRes.json()) as {
+        activityRange: { from: string; to: string; days: number };
+        activityHistory: Array<{ date: string }>;
+      };
+      expect(singleDay.activityRange).toEqual({
+        from: "2024-02-29",
+        to: "2024-02-29",
+        days: 1,
+      });
+      expect(singleDay.activityHistory).toHaveLength(1);
+
+      const maxSpanRes = await app.fetch(
+        new Request(`${base}/api/stats?from=2025-06-16&to=2026-06-15`),
+      );
+      expect(maxSpanRes.status).toBe(200);
+      const maxSpan = (await maxSpanRes.json()) as {
+        activityRange: { days: number };
+        activityHistory: Array<{ date: string }>;
+      };
+      expect(maxSpan.activityRange.days).toBe(365);
+      expect(maxSpan.activityHistory).toHaveLength(365);
+
+      // Invalid range query params must return HTTP 400 (including empty/whitespace params)
+      const invalidQueries = [
+        "days=",
+        "days=%20",
+        "days=0",
+        "days=-7",
+        "days=366",
+        "days=14.5",
+        "days=abc",
+        "from=",
+        "to=",
+        "from=&to=",
+        "from=%20&to=%20",
+        "from=2026-06-01",
+        "to=2026-06-15",
+        "days=7&from=",
+        "days=7&to=",
+        "days=7&from=2026-06-01&to=2026-06-07",
+        "from=2026-6-1&to=2026-06-15",
+        "from=2026-02-29&to=2026-03-01",
+        "from=2026-06-20&to=2026-06-15",
+        "from=2025-06-15&to=2026-06-15",
+      ];
+      for (const qs of invalidQueries) {
+        const badRes = await app.fetch(new Request(`${base}/api/stats?${qs}`));
+        expect(badRes.status).toBe(400);
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  test("GET /api/stats?days=1 uses a rolling 24-hour window across UTC midnight boundary", async () => {
+    const justAfterMidnight = new Date("2026-06-15T00:10:00.000Z");
+    const { db, app } = setupApp(justAfterMidnight);
+
+    try {
+      const cardRow = db
+        .query<{ id: number }, []>("SELECT id FROM cards ORDER BY id ASC LIMIT 1")
+        .get()!;
+
+      const insertLog = db.prepare<unknown, [number, number, string]>(`
+        INSERT INTO review_logs (
+          card_id, rating, state_before, state_after,
+          stability_before, stability_after,
+          difficulty_before, difficulty_after,
+          scheduled_days, reviewed_at
+        )
+        VALUES (?, ?, 'new', 'review', 0, 5, 0, 5, 5, ?)
+      `);
+
+      // 11 minutes ago (previous UTC calendar day, inside rolling 24h)
+      insertLog.run(cardRow.id, 3, "2026-06-14T23:59:00.000Z");
+      // 23h 59m ago (inside rolling 24h)
+      insertLog.run(cardRow.id, 4, "2026-06-14T00:11:00.000Z");
+      // 24h 1s ago (outside rolling 24h)
+      insertLog.run(cardRow.id, 1, "2026-06-14T00:09:59.000Z");
+
+      const rollingRes = await app.fetch(new Request(`${base}/api/stats?days=1`));
+      expect(rollingRes.status).toBe(200);
+      const rolling = (await rollingRes.json()) as {
+        activityRange: { from: string; to: string; days: number };
+        activityHistory: Array<{
+          date: string;
+          reviews: number;
+          again: number;
+          hard: number;
+          good: number;
+          easy: number;
+        }>;
+      };
+      expect(rolling.activityRange).toEqual({
+        from: "2026-06-15",
+        to: "2026-06-15",
+        days: 1,
+      });
+      expect(rolling.activityHistory).toEqual([
+        {
+          date: "2026-06-15",
+          reviews: 2,
+          again: 0,
+          hard: 0,
+          good: 1,
+          easy: 1,
+        },
+      ]);
+
+      // Explicit single-day custom calendar range remains strictly UTC calendar day
+      const calRes = await app.fetch(
+        new Request(`${base}/api/stats?from=2026-06-15&to=2026-06-15`),
+      );
+      expect(calRes.status).toBe(200);
+      const cal = (await calRes.json()) as {
+        activityHistory: Array<{ date: string; reviews: number }>;
+      };
+      expect(cal.activityHistory).toEqual([{ date: "2026-06-15", reviews: 0, again: 0, hard: 0, good: 0, easy: 0 }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("GET /api/stats paginates curation runs with strict validation", async () => {
+    const today = new Date("2026-06-15T14:00:00.000Z");
+    const { db, app } = setupApp(today);
+
+    try {
+      // setupApp already logged 1 seed run; insert 24 more runs -> 25 total
+      const insertRun = db.prepare<unknown, [string, string, number, number, string]>(`
+        INSERT INTO curation_runs (source, summary, cards_added, cards_updated, ran_at)
+        VALUES (?, ?, ?, ?, ?)
+      `);
+      for (let i = 1; i <= 24; i += 1) {
+        const day = String((i % 28) + 1).padStart(2, "0");
+        const sec = String(i).padStart(2, "0");
+        insertRun.run(
+          `batch-${i}`,
+          `Curation summary #${i}`,
+          i,
+          i % 3,
+          `2026-06-${day}T12:00:${sec}.000Z`,
+        );
+      }
+
+      // Default page 1, pageSize 10
+      const page1Res = await app.fetch(new Request(`${base}/api/stats`));
+      expect(page1Res.status).toBe(200);
+      const page1 = (await page1Res.json()) as {
+        recentCurationRuns: Array<{ id: number; source: string; ranAt: string }>;
+        curationRunsPagination: {
+          page: number;
+          pageSize: number;
+          total: number;
+          totalPages: number;
+        };
+      };
+      expect(page1.recentCurationRuns).toHaveLength(10);
+      expect(page1.curationRunsPagination).toEqual({
+        page: 1,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+      });
+
+      // Verify descending ran_at order
+      for (let i = 1; i < page1.recentCurationRuns.length; i += 1) {
+        expect(page1.recentCurationRuns[i - 1]!.ranAt >= page1.recentCurationRuns[i]!.ranAt).toBe(
+          true,
+        );
+      }
+
+      // Page 3 has remaining 5 items with zero overlap against page 1 & page 2
+      const page2 = (await (
+        await app.fetch(new Request(`${base}/api/stats?runsPage=2&runsPageSize=10`))
+      ).json()) as {
+        recentCurationRuns: Array<{ id: number }>;
+        curationRunsPagination: { page: number; pageSize: number; total: number; totalPages: number };
+      };
+      const page3 = (await (
+        await app.fetch(new Request(`${base}/api/stats?runsPage=3&runsPageSize=10`))
+      ).json()) as {
+        recentCurationRuns: Array<{ id: number }>;
+        curationRunsPagination: { page: number; pageSize: number; total: number; totalPages: number };
+      };
+      expect(page2.recentCurationRuns).toHaveLength(10);
+      expect(page2.curationRunsPagination.page).toBe(2);
+      expect(page3.recentCurationRuns).toHaveLength(5);
+      expect(page3.curationRunsPagination.page).toBe(3);
+
+      const allIds = new Set([
+        ...page1.recentCurationRuns.map((r) => r.id),
+        ...page2.recentCurationRuns.map((r) => r.id),
+        ...page3.recentCurationRuns.map((r) => r.id),
+      ]);
+      expect(allIds.size).toBe(25);
+
+      // Past last page returns empty rows with accurate pagination metadata
+      const page4Res = await app.fetch(new Request(`${base}/api/stats?runsPage=4&runsPageSize=10`));
+      expect(page4Res.status).toBe(200);
+      const page4 = (await page4Res.json()) as {
+        recentCurationRuns: unknown[];
+        curationRunsPagination: { page: number; total: number; totalPages: number };
+      };
+      expect(page4.recentCurationRuns).toHaveLength(0);
+      expect(page4.curationRunsPagination).toEqual({
+        page: 4,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+      });
+
+      // Custom runsPageSize=5
+      const smallPageRes = await app.fetch(
+        new Request(`${base}/api/stats?runsPage=2&runsPageSize=5`),
+      );
+      expect(smallPageRes.status).toBe(200);
+      const smallPage = (await smallPageRes.json()) as {
+        recentCurationRuns: unknown[];
+        curationRunsPagination: { page: number; pageSize: number; total: number; totalPages: number };
+      };
+      expect(smallPage.recentCurationRuns).toHaveLength(5);
+      expect(smallPage.curationRunsPagination).toEqual({
+        page: 2,
+        pageSize: 5,
+        total: 25,
+        totalPages: 5,
+      });
+
+      // Combined custom range + runs pagination works cleanly
+      const combinedRes = await app.fetch(
+        new Request(`${base}/api/stats?from=2026-06-01&to=2026-06-15&runsPage=2&runsPageSize=5`),
+      );
+      expect(combinedRes.status).toBe(200);
+      const combined = (await combinedRes.json()) as {
+        activityRange: { from: string; to: string; days: number };
+        recentCurationRuns: unknown[];
+        curationRunsPagination: { page: number; pageSize: number; total: number; totalPages: number };
+      };
+      expect(combined.activityRange).toEqual({ from: "2026-06-01", to: "2026-06-15", days: 15 });
+      expect(combined.recentCurationRuns).toHaveLength(5);
+      expect(combined.curationRunsPagination).toEqual({
+        page: 2,
+        pageSize: 5,
+        total: 25,
+        totalPages: 5,
+      });
+
+      // Tie-breaking by id DESC when two runs share the exact same ran_at timestamp
+      insertRun.run("tie-first", "First at tie timestamp", 1, 0, "2026-06-30T23:59:59.000Z");
+      insertRun.run("tie-second", "Second at tie timestamp", 2, 0, "2026-06-30T23:59:59.000Z");
+      const tieRes = await app.fetch(new Request(`${base}/api/stats?runsPage=1&runsPageSize=2`));
+      expect(tieRes.status).toBe(200);
+      const tieBody = (await tieRes.json()) as {
+        recentCurationRuns: Array<{ id: number; source: string }>;
+      };
+      expect(tieBody.recentCurationRuns.map((r) => r.source)).toEqual(["tie-second", "tie-first"]);
+      expect(tieBody.recentCurationRuns[0]!.id).toBeGreaterThan(tieBody.recentCurationRuns[1]!.id);
+
+      // Invalid pagination params return HTTP 400 (including empty/whitespace and out-of-bounds)
+      for (const qs of [
+        "runsPage=",
+        "runsPage=%20",
+        "runsPage=0",
+        "runsPage=-1",
+        "runsPage=10001",
+        "runsPage=abc",
+        "runsPage=1.2",
+        "runsPageSize=",
+        "runsPageSize=%20",
+        "runsPageSize=0",
+        "runsPageSize=-5",
+        "runsPageSize=51",
+        "runsPageSize=xyz",
+      ]) {
+        const badRes = await app.fetch(new Request(`${base}/api/stats?${qs}`));
+        expect(badRes.status).toBe(400);
+      }
+
+      // Empty curation_runs table reports total=0, totalPages=0 cleanly
+      db.run("DELETE FROM curation_runs");
+      const emptyRes = await app.fetch(new Request(`${base}/api/stats`));
+      expect(emptyRes.status).toBe(200);
+      const emptyBody = (await emptyRes.json()) as {
+        recentCurationRuns: unknown[];
+        curationRunsPagination: { page: number; pageSize: number; total: number; totalPages: number };
+      };
+      expect(emptyBody.recentCurationRuns).toHaveLength(0);
+      expect(emptyBody.curationRunsPagination).toEqual({
+        page: 1,
+        pageSize: 10,
+        total: 0,
+        totalPages: 0,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   test("POST /api/curate/upsert logs curation run and keeps Pelen /api/health working", async () => {
     const { db, app } = setupApp();
     try {

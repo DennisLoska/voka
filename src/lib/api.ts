@@ -127,6 +127,12 @@ export interface HistoryDayDTO {
   easy: number;
 }
 
+export interface ActivityRangeDTO {
+  from: string;
+  to: string;
+  days: number;
+}
+
 export interface CurationRunDTO {
   id: number;
   source: string;
@@ -134,6 +140,13 @@ export interface CurationRunDTO {
   cardsAdded: number;
   cardsUpdated: number;
   ranAt: string;
+}
+
+export interface CurationRunsPaginationDTO {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
 }
 
 export interface StatsResponse {
@@ -151,7 +164,18 @@ export interface StatsResponse {
   };
   domainMastery: DomainMasteryDTO[];
   history14Days: HistoryDayDTO[];
+  activityHistory: HistoryDayDTO[];
+  activityRange: ActivityRangeDTO;
   recentCurationRuns: CurationRunDTO[];
+  curationRunsPagination: CurationRunsPaginationDTO;
+}
+
+export interface FetchStatsParams {
+  days?: number;
+  from?: string;
+  to?: string;
+  runsPage?: number;
+  runsPageSize?: number;
 }
 
 export interface CreateCardInput {
@@ -318,8 +342,26 @@ export async function deleteCard(id: number): Promise<{ deleted: true; id: numbe
   });
 }
 
-export async function fetchStats(signal?: AbortSignal): Promise<StatsResponse> {
-  return requestJson<StatsResponse>("/api/stats", { signal });
+export async function fetchStats(signal?: AbortSignal): Promise<StatsResponse>;
+export async function fetchStats(
+  params?: FetchStatsParams,
+  signal?: AbortSignal,
+): Promise<StatsResponse>;
+export async function fetchStats(
+  paramsOrSignal?: FetchStatsParams | AbortSignal,
+  maybeSignal?: AbortSignal,
+): Promise<StatsResponse> {
+  const isSignal = typeof AbortSignal !== "undefined" && paramsOrSignal instanceof AbortSignal;
+  const params = isSignal ? undefined : (paramsOrSignal as FetchStatsParams | undefined);
+  const signal = isSignal ? paramsOrSignal : maybeSignal;
+  const query = new URLSearchParams();
+  if (params?.days !== undefined) query.set("days", String(params.days));
+  if (params?.from) query.set("from", params.from);
+  if (params?.to) query.set("to", params.to);
+  if (params?.runsPage !== undefined) query.set("runsPage", String(params.runsPage));
+  if (params?.runsPageSize !== undefined) query.set("runsPageSize", String(params.runsPageSize));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return requestJson<StatsResponse>(`/api/stats${suffix}`, { signal });
 }
 
 export type ProviderConfigSource = "env" | "auth_file" | "saved" | "none";
