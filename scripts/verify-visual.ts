@@ -4719,7 +4719,7 @@ export async function runVisualVerification(
           }
           if (!voiceModesVerified) {
             settingsFailures.push(
-              `Voice & Speech-to-Text 3-mode card check failed (overflow=${voiceTabsOverflow}, minTabHeight=${minVoiceTabHeight}px)`,
+              `Voice & Speech-to-Text 3-mode card check failed (overflow=${voiceTabsOverflow}, hasLocalParakeet=${hasLocalParakeet}, minTabHeight=${minVoiceTabHeight}px)`,
             );
           }
           if (hasAppearanceThemeCard) {

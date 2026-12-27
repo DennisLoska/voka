@@ -66,13 +66,64 @@ describe("Voice draft merging helper", () => {
 
     // Manual edit mid-dictation preserves user text and appends only new delta suffix
     const manualDraft = `${revised.nextDraft} (for Stripe)`;
-    const afterManual = applyVoiceTranscriptToDraft({
+    const afterManual1 = applyVoiceTranscriptToDraft({
       currentDraft: manualDraft,
       transcript: "Idempotency keys in APIs. What about retries?",
       mode: "browser",
       browserAnchor: revised.nextBrowserAnchor,
     });
-    expect(afterManual.nextDraft).toBe("Explain Idempotency keys in APIs. (for Stripe) What about retries?");
+    expect(afterManual1.nextDraft).toBe(
+      "Explain Idempotency keys in APIs. (for Stripe) What about retries?",
+    );
+
+    // Second cumulative utterance after manual edit must NOT duplicate pre-edit speech
+    const afterManual2 = applyVoiceTranscriptToDraft({
+      currentDraft: afterManual1.nextDraft,
+      transcript: "Idempotency keys in APIs. What about retries? And timeouts?",
+      mode: "browser",
+      browserAnchor: afterManual1.nextBrowserAnchor,
+    });
+    expect(afterManual2.nextDraft).toBe(
+      "Explain Idempotency keys in APIs. (for Stripe) What about retries? And timeouts?",
+    );
+
+    // Pressing Enter/Send clears the draft while continuous dictation remains active;
+    // multiple subsequent cumulative utterances must never resurrect the already-sent text.
+    const afterSend1 = applyVoiceTranscriptToDraft({
+      currentDraft: "",
+      transcript: "Idempotency keys in APIs. What about retries? And timeouts? Compare with Raft.",
+      mode: "browser",
+      browserAnchor: afterManual2.nextBrowserAnchor,
+    });
+    expect(afterSend1.nextDraft).toBe("Compare with Raft.");
+
+    const afterSend2 = applyVoiceTranscriptToDraft({
+      currentDraft: afterSend1.nextDraft,
+      transcript:
+        "Idempotency keys in APIs. What about retries? And timeouts? Compare with Raft. Also Paxos.",
+      mode: "browser",
+      browserAnchor: afterSend1.nextBrowserAnchor,
+    });
+    expect(afterSend2.nextDraft).toBe("Compare with Raft. Also Paxos.");
+  });
+
+  test("does not split partial words when stripping transcript prefixes", () => {
+    const first = applyVoiceTranscriptToDraft({
+      currentDraft: "",
+      transcript: "cat",
+      mode: "browser",
+      browserAnchor: null,
+    });
+    expect(first.nextDraft).toBe("cat");
+
+    // Re-anchor via manual edit, then browser revises "cat" -> "category"
+    const edited = applyVoiceTranscriptToDraft({
+      currentDraft: "Define",
+      transcript: "category",
+      mode: "browser",
+      browserAnchor: first.nextBrowserAnchor,
+    });
+    expect(edited.nextDraft).toBe("Define category");
   });
 
   test("appends single-shot Provider and Local transcripts cleanly and ignores whitespace", () => {
