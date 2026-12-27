@@ -75,6 +75,16 @@ body,
   scrollbar-gutter: stable;
 }
 
+/* Review session progress bar with centered tabular count overlay */
+.voka-review-progress > div {
+  height: 1.5rem;
+  border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+}
+
+.voka-review-progress > div > div {
+  border-radius: 0;
+}
+
 /* Tactile card advance animations */
 @keyframes voka-card-enter {
   0% {
@@ -278,5 +288,11 @@ body,
 
   .voka-celebrate-sparkle {
     display: none;
+  }
+
+  .voka-review-progress > div > div,
+  .voka-review-progress-label,
+  .voka-review-progress-fill-label {
+    transition: none;
   }
 }

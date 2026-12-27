@@ -17,9 +17,11 @@ import {
   Button,
   cn,
   IconAlert,
+  IconButton,
   IconCheck,
   IconRefresh,
   IconSparkles,
+  IconX,
   Kbd,
   ProgressBar,
   Skeleton,
@@ -32,7 +34,6 @@ import {
 } from "../components/ActiveRecall.tsx";
 import type { TutorCardContext } from "../components/CardTutorDrawer.tsx";
 import { DiagramView } from "../components/DiagramView.tsx";
-import { DomainFilterBar } from "../components/DomainFilterBar.tsx";
 import { RelatedCardsSection } from "../components/RelatedCardsSection.tsx";
 import {
   fetchCards,
@@ -722,64 +723,110 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
   });
 
   const progressMax = () => Math.max(1, sessionTotal());
-  const progressValue = () => Math.min(reviewedCount(), progressMax());
+  const progressValue = () => (sessionTotal() > 0 ? Math.min(reviewedCount(), progressMax()) : 0);
+  const progressPercent = () =>
+    sessionTotal() > 0 ? Math.min(100, Math.max(0, (progressValue() / progressMax()) * 100)) : 0;
 
   return (
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Top Domain Filter Strip + Session Progress Bar */}
+      {/* Slim Top Session Progress Bar + Ghost Flip Direction Toggle */}
       <div class="shrink-0 border-b border-border/70 bg-background/95">
-        <div class="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 pt-2 pb-2 sm:gap-2.5 sm:px-6 sm:pt-3 sm:pb-2.5">
-          {/* Responsive wrapping domain filter pills (no horizontal clipping) */}
-          <DomainFilterBar
-            domains={domains()}
-            selectedDomain={props.selectedDomain}
-            onSelectDomain={props.onSelectDomain}
-            ariaLabel="Filter review queue by domain"
-            allLabel="All"
-            allCount={totalDueAllDomains()}
-            getCount={(domain) => domain.dueCards}
-          />
-
-          {/* Progress bar + flip direction toggle */}
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex min-w-0 flex-1 items-center gap-2">
-              <div class="min-w-0 flex-1">
-                <ProgressBar
-                  value={progressValue()}
-                  max={progressMax()}
-                  ariaLabel="Review session progress"
-                  size="sm"
-                  tone={cramMode() ? "info" : "primary"}
-                />
-              </div>
-              <span class="shrink-0 text-xs font-medium text-muted-foreground tabular-nums">
-                {reviewedCount()} / {sessionTotal()}
-              </span>
-              <Show when={cramMode()}>
-                <Badge variant="info" class="shrink-0 text-[10px]">
-                  Cram
-                </Badge>
+        <div class="mx-auto flex w-full max-w-3xl items-center gap-2 px-3 py-1.5 sm:gap-2.5 sm:px-6 sm:py-2.5">
+          {/* Minimal dismissible chip ONLY when jumped into Review filtered to a specific domain */}
+          <Show when={props.selectedDomain}>
+            <button
+              type="button"
+              data-testid="review-active-domain-chip"
+              onClick={() => props.onSelectDomain("")}
+              aria-label={`Clear domain filter: ${activeDomainMeta() ? shortenDomainName(activeDomainMeta()!.name) : props.selectedDomain}`}
+              title="Clear domain filter and study all cards"
+              class="inline-flex min-h-[44px] max-w-[160px] shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:max-w-[220px] md:min-h-[28px] md:px-2.5"
+            >
+              <Show when={activeDomainMeta()}>
+                {(meta) => (
+                  <span
+                    class="size-2 shrink-0 rounded-full"
+                    style={{ "background-color": getDomainAccentColor(meta().color) }}
+                    aria-hidden="true"
+                  />
+                )}
               </Show>
-            </div>
+              <span class="truncate">
+                {activeDomainMeta()
+                  ? shortenDomainName(activeDomainMeta()!.name)
+                  : props.selectedDomain}
+              </span>
+              <IconX size={12} class="shrink-0 text-muted-foreground" />
+            </button>
+          </Show>
 
-            <div class="flex shrink-0 items-center gap-1.5">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleToggleFlipDirection}
-                title="Toggle card prompt direction"
-                class="shrink-0 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground md:h-[34px]"
-              >
-                <IconFlip size={13} />
-                <span class="hidden whitespace-nowrap sm:inline">
-                  {flipDirection() === "term-first" ? "Term -> Def" : "Trigger -> Term"}
-                </span>
-                <span class="whitespace-nowrap sm:hidden">
-                  {flipDirection() === "term-first" ? "Term" : "Trigger"}
-                </span>
-              </Button>
-            </div>
+          {/* Centered Session Progress Bar with high-contrast split-clipped count */}
+          <div data-testid="review-progress-bar" class="relative min-w-0 flex-1">
+            <ProgressBar
+              value={progressValue()}
+              max={progressMax()}
+              ariaLabel="Review session progress"
+              formatValue={() => `${reviewedCount()} / ${sessionTotal()}`}
+              size="md"
+              tone={cramMode() ? "info" : "primary"}
+              class="voka-review-progress"
+            />
+            <span
+              data-testid="review-progress-label"
+              aria-hidden="true"
+              class="voka-review-progress-label pointer-events-none absolute inset-px flex items-center justify-center text-xs font-semibold leading-none tracking-tight text-foreground/85 tabular-nums select-none transition-[clip-path] duration-200"
+              style={{
+                "clip-path": `inset(0 0 0 ${progressPercent().toFixed(2)}%)`,
+              }}
+            >
+              {reviewedCount()} / {sessionTotal()}
+            </span>
+            <span
+              data-testid="review-progress-fill-label"
+              aria-hidden="true"
+              class={cn(
+                "voka-review-progress-fill-label pointer-events-none absolute inset-px flex items-center justify-center text-xs font-semibold leading-none tracking-tight tabular-nums select-none transition-[clip-path] duration-200",
+                cramMode() ? "text-info-foreground" : "text-primary-foreground",
+              )}
+              style={{
+                "clip-path": `inset(0 ${(100 - progressPercent()).toFixed(2)}% 0 0)`,
+              }}
+            >
+              {reviewedCount()} / {sessionTotal()}
+            </span>
           </div>
+
+          <Show when={cramMode()}>
+            <Badge variant="info" class="shrink-0 text-[10px]">
+              Cram
+            </Badge>
+          </Show>
+
+          <IconButton
+            variant="ghost"
+            size="sm"
+            data-testid="review-flip-direction-toggle"
+            onClick={handleToggleFlipDirection}
+            aria-pressed={flipDirection() === "paraphrase-first"}
+            label={
+              flipDirection() === "term-first"
+                ? "Prompt direction: Term to Definition. Switch to Trigger to Term"
+                : "Prompt direction: Trigger to Term. Switch to Term to Definition"
+            }
+            title={
+              flipDirection() === "term-first"
+                ? "Term -> Def (switch to Trigger -> Term)"
+                : "Trigger -> Term (switch to Term -> Def)"
+            }
+            class={cn(
+              "shrink-0 rounded-full",
+              flipDirection() === "paraphrase-first"
+                ? "text-primary hover:text-primary"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <IconFlip size={16} />
+          </IconButton>
         </div>
       </div>
 
@@ -851,7 +898,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                         <section
                           aria-hidden={flipped()}
                           inert={flipped()}
-                          class="voka-card-face voka-card-face-front flex min-h-[340px] cursor-pointer flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-5 shadow-md sm:min-h-[400px] sm:p-8"
+                          class="voka-card-face voka-card-face-front flex min-h-[380px] cursor-pointer flex-col justify-between gap-5 rounded-2xl border border-border bg-card p-5 shadow-md sm:min-h-[450px] sm:p-9"
                         >
                           <div class="flex w-full flex-wrap items-center justify-between gap-2">
                             <span class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground">
@@ -944,7 +991,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                           aria-hidden={!flipped()}
                           inert={!flipped()}
                           class={cn(
-                            "voka-card-face voka-card-face-back flex min-h-[340px] cursor-pointer flex-col gap-4 rounded-2xl border bg-card p-5 shadow-md sm:min-h-[400px] sm:p-7",
+                            "voka-card-face voka-card-face-back flex min-h-[380px] cursor-pointer flex-col gap-4 rounded-2xl border bg-card p-5 shadow-md sm:min-h-[450px] sm:p-8",
                             gradeResult()?.correct
                               ? "voka-card-celebrate border-success/55"
                               : "border-primary/35",

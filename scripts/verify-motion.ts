@@ -247,6 +247,28 @@ async function runSingleMotionScenario(options: {
       failures.push("Displayed flashcard term heading is empty");
     }
 
+    const reviewDomainPillsCount = await page.locator('[data-testid="domain-filter-bar"]').count();
+    if (reviewDomainPillsCount !== 0) {
+      failures.push(`Expected zero domain pills on Review, found ${reviewDomainPillsCount}`);
+    }
+    const ghostFlipVisible = await page
+      .locator('[data-testid="review-flip-direction-toggle"]')
+      .isVisible();
+    if (!ghostFlipVisible) {
+      failures.push("Ghost flip direction icon button was not visible on Review");
+    }
+    const centeredProgressText =
+      (await page.locator('[data-testid="review-progress-label"]').textContent())?.trim() ?? "";
+    if (!/^\d+\s*\/\s*\d+$/.test(centeredProgressText)) {
+      failures.push(`Centered progress label invalid: "${centeredProgressText}"`);
+    }
+    const recallLabelCount = await page
+      .locator('[data-testid="active-recall-section"] label')
+      .count();
+    if (recallLabelCount !== 0) {
+      failures.push(`Expected zero <label> elements in Active Recall, found ${recallLabelCount}`);
+    }
+
     const beforeFlip = await inspectFlipState(page);
     layoutBeforeFlip = await measureLayoutMetrics(page);
     if (
@@ -833,6 +855,10 @@ async function runSingleMotionScenario(options: {
 
     assertions = {
       displayedTerm,
+      zeroReviewDomainPills: reviewDomainPillsCount === 0,
+      ghostFlipVisible,
+      centeredProgressText,
+      zeroRecallLabels: recallLabelCount === 0,
       reducedMotionMatched: mediaMatchesReduced,
       flippedClassApplied: afterFlip.hasFlippedClass,
       innerTransformAfterFlip: afterFlip.innerTransform,

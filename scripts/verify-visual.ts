@@ -38,6 +38,7 @@ export interface VisualCheckRecord {
   theme: VisualThemeSpec["name"];
   view:
     | "review"
+    | "review-progress"
     | "recall-incorrect"
     | "recall-correct"
     | "tutor-drawer"
@@ -615,6 +616,106 @@ async function getMinControlHeightPx(
   };
 }
 
+async function measureCenteredProgress(page: Page): Promise<{
+  text: string;
+  trackWidth: number;
+  trackHeight: number;
+  textWidth: number;
+  centerDeltaX: number;
+  centerDeltaY: number;
+  insideTrack: boolean;
+  unfilledClipPath: string;
+  filledClipPath: string;
+  fillClass: string;
+} | null> {
+  return page.evaluate(() => {
+    const wrapper = document.querySelector<HTMLElement>('[data-testid="review-progress-bar"]');
+    const label = document.querySelector<HTMLElement>('[data-testid="review-progress-label"]');
+    const fillLabel = document.querySelector<HTMLElement>(
+      '[data-testid="review-progress-fill-label"]',
+    );
+    const track = wrapper?.querySelector<HTMLElement>(".voka-review-progress > div");
+    if (!wrapper || !label || !fillLabel || !track) return null;
+
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const textRect = range.getBoundingClientRect();
+    const tRect = track.getBoundingClientRect();
+    if (textRect.width <= 0 || textRect.height <= 0) return null;
+
+    return {
+      text: (label.textContent ?? "").trim(),
+      trackWidth: Math.round(tRect.width),
+      trackHeight: Math.round(tRect.height),
+      textWidth: Math.round(textRect.width),
+      centerDeltaX:
+        Math.round(
+          Math.abs(tRect.left + tRect.width / 2 - (textRect.left + textRect.width / 2)) * 10,
+        ) / 10,
+      centerDeltaY:
+        Math.round(
+          Math.abs(tRect.top + tRect.height / 2 - (textRect.top + textRect.height / 2)) * 10,
+        ) / 10,
+      insideTrack:
+        textRect.left >= tRect.left - 1 &&
+        textRect.right <= tRect.right + 1 &&
+        textRect.top >= tRect.top - 1 &&
+        textRect.bottom <= tRect.bottom + 1,
+      unfilledClipPath: window.getComputedStyle(label).clipPath,
+      filledClipPath: window.getComputedStyle(fillLabel).clipPath,
+      fillClass: fillLabel.className,
+    };
+  });
+}
+
+function assertComplementaryProgressClip(
+  failures: string[],
+  metrics: Awaited<ReturnType<typeof measureCenteredProgress>>,
+  expectedPercent: number,
+  contextLabel: string,
+): void {
+  if (!metrics) {
+    failures.push(`[${contextLabel}] Missing centered progress bar elements`);
+    return;
+  }
+  if (!metrics.insideTrack || metrics.centerDeltaX > 2 || metrics.centerDeltaY > 2) {
+    failures.push(
+      `[${contextLabel}] Rendered progress text not centered inside track: ${JSON.stringify(metrics)}`,
+    );
+  }
+  const parseInset = (raw: string): [number, number, number, number] | null => {
+    const match = raw.match(/inset\(([^)]+)\)/);
+    if (!match) return null;
+    const nums = match[1]!
+      .trim()
+      .split(/\s+/)
+      .map((part) => Number.parseFloat(part));
+    if (nums.some((n) => !Number.isFinite(n))) return null;
+    if (nums.length === 1) return [nums[0]!, nums[0]!, nums[0]!, nums[0]!];
+    if (nums.length === 2) return [nums[0]!, nums[1]!, nums[0]!, nums[1]!];
+    if (nums.length === 3) return [nums[0]!, nums[1]!, nums[2]!, nums[1]!];
+    if (nums.length === 4) return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
+    return null;
+  };
+  const unfilled = parseInset(metrics.unfilledClipPath);
+  const filled = parseInset(metrics.filledClipPath);
+  if (!unfilled || !filled) {
+    failures.push(
+      `[${contextLabel}] Expected complementary inset() clip-path on both progress labels, got unfilled="${metrics.unfilledClipPath}" filled="${metrics.filledClipPath}"`,
+    );
+    return;
+  }
+  const expectedRight = 100 - expectedPercent;
+  if (
+    Math.abs(unfilled[3] - expectedPercent) > 1.5 ||
+    Math.abs(filled[1] - expectedRight) > 1.5
+  ) {
+    failures.push(
+      `[${contextLabel}] Non-complementary clip-paths for ${expectedPercent}%: unfilled="${metrics.unfilledClipPath}" filled="${metrics.filledClipPath}"`,
+    );
+  }
+}
+
 async function getComputedFontSizePx(page: Page, selector: string): Promise<number> {
   return page.locator(selector).first().evaluate((el) => {
     const raw = window.getComputedStyle(el).fontSize;
@@ -788,6 +889,10 @@ export async function runVisualVerification(
           );
           const launcherBox = await getBoundingBoxSummary(page, CHAT_LAUNCHER_SELECTOR);
           const inlineAskAiCount = await page.locator('[data-testid="ask-ai-trigger"]').count();
+          const recallComposerBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="active-recall-composer"]',
+          );
           const recallInputBox = await getBoundingBoxSummary(
             page,
             '[data-testid="active-recall-input"]',
@@ -804,10 +909,48 @@ export async function runVisualVerification(
             page,
             '[data-testid="active-recall-input"]',
           );
-          const domainPills = await getMinControlHeightPx(
-            page,
-            '[aria-label="Filter review queue by domain"] button',
-          );
+          const reviewDomainBarCount = await page
+            .locator('[data-testid="domain-filter-bar"], [aria-label="Filter review queue by domain"]')
+            .count();
+          const activeDomainChipCount = await page
+            .locator('[data-testid="review-active-domain-chip"]')
+            .count();
+          const flipDirectionMetrics = await page
+            .locator('[data-testid="review-flip-direction-toggle"]')
+            .first()
+            .evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              const style = window.getComputedStyle(el);
+              return {
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
+                text: (el.textContent ?? "").trim(),
+                ariaLabel: el.getAttribute("aria-label") ?? "",
+                title: el.getAttribute("title") ?? "",
+                ariaPressed: el.getAttribute("aria-pressed") ?? "",
+                bgColor: style.backgroundColor,
+                borderWidth: style.borderTopWidth,
+              };
+            });
+          const progressMetrics = await measureCenteredProgress(page);
+          const recallChromeMetrics = await page.evaluate(() => {
+            const section = document.querySelector<HTMLElement>(
+              '[data-testid="active-recall-section"]',
+            );
+            const input = document.querySelector<HTMLTextAreaElement>(
+              '[data-testid="active-recall-input"]',
+            );
+            const stage = document.querySelector<HTMLElement>(".voka-stage-scroll");
+            return {
+              labelCount: section ? section.querySelectorAll("label").length : -1,
+              sectionText: (section?.textContent ?? "").trim(),
+              ariaLabel: input?.getAttribute("aria-label") ?? "",
+              placeholder: input?.getAttribute("placeholder") ?? "",
+              inputScrollHeight: input?.scrollHeight ?? 0,
+              inputClientHeight: input?.clientHeight ?? 0,
+              stageNeedsScroll: stage ? stage.scrollHeight > stage.clientHeight + 2 : false,
+            };
+          });
           const navLabels = viewport.isMobile
             ? await page
                 .locator('nav[aria-label="Mobile navigation"] button [data-slot="nav-label"]')
@@ -842,6 +985,73 @@ export async function runVisualVerification(
               `Expected inline Ask AI button to be replaced by floating ChatLauncher, found ${inlineAskAiCount}`,
             );
           }
+          if (reviewDomainBarCount !== 0) {
+            reviewFailures.push(
+              `Expected zero DomainFilterBar pills on Review page, found ${reviewDomainBarCount}`,
+            );
+          }
+          if (activeDomainChipCount !== 0) {
+            reviewFailures.push(
+              `Expected zero domain filter chips when viewing All Cards, found ${activeDomainChipCount}`,
+            );
+          }
+          if (
+            flipDirectionMetrics.text !== "" ||
+            !flipDirectionMetrics.ariaLabel ||
+            !flipDirectionMetrics.title
+          ) {
+            reviewFailures.push(
+              `Ghost flip direction button must be icon-only with aria-label and title: ${JSON.stringify(flipDirectionMetrics)}`,
+            );
+          }
+          if (
+            flipDirectionMetrics.bgColor !== "rgba(0, 0, 0, 0)" ||
+            flipDirectionMetrics.borderWidth !== "0px"
+          ) {
+            reviewFailures.push(
+              `Flip direction toggle must be a ghost icon button (no solid bg/border): ${JSON.stringify(flipDirectionMetrics)}`,
+            );
+          }
+          assertComplementaryProgressClip(
+            reviewFailures,
+            progressMetrics,
+            0,
+            `review-${viewport.name}-${theme.name}`,
+          );
+          if (!progressMetrics || !/^\d+\s*\/\s*\d+$/.test(progressMetrics.text)) {
+            reviewFailures.push(
+              `Centered progress indicator text invalid: ${JSON.stringify(progressMetrics)}`,
+            );
+          }
+          if (recallChromeMetrics.inputScrollHeight > recallChromeMetrics.inputClientHeight + 1) {
+            reviewFailures.push(
+              `Active Recall placeholder clipped in term-first mode (scrollHeight=${recallChromeMetrics.inputScrollHeight} > clientHeight=${recallChromeMetrics.inputClientHeight})`,
+            );
+          }
+          if (recallChromeMetrics.labelCount !== 0) {
+            reviewFailures.push(
+              `Expected zero <label> elements in Active Recall section, found ${recallChromeMetrics.labelCount}`,
+            );
+          }
+          if (
+            /Explain in your own words|Name this term|Name the concept|Enter to check/i.test(
+              recallChromeMetrics.sectionText,
+            )
+          ) {
+            reviewFailures.push(
+              `Superfluous label/helper text still rendered in Active Recall section: "${recallChromeMetrics.sectionText}"`,
+            );
+          }
+          if (!recallChromeMetrics.ariaLabel || !recallChromeMetrics.placeholder) {
+            reviewFailures.push(
+              `Active Recall input must preserve accessible aria-label and placeholder: ${JSON.stringify(recallChromeMetrics)}`,
+            );
+          }
+          if (recallChromeMetrics.stageNeedsScroll) {
+            reviewFailures.push(
+              "Review front flashcard required vertical scrolling instead of fitting cleanly above the fold",
+            );
+          }
           if (!launcherBox || launcherBox.width < 44 || launcherBox.height < 44) {
             reviewFailures.push(
               `Floating ChatLauncher touch target < 44px: ${JSON.stringify(launcherBox)}`,
@@ -860,14 +1070,35 @@ export async function runVisualVerification(
               `Show Answer button height < 44px: ${JSON.stringify(showAnswerBox)}`,
             );
           }
-          if (!recallInputBox || recallInputBox.width < 140 || recallInputBox.height < 44) {
+          if (
+            reviewCardBox &&
+            showAnswerBox &&
+            (reviewCardBox.y < 0 || reviewCardBox.y + reviewCardBox.height > showAnswerBox.y + 1)
+          ) {
             reviewFailures.push(
-              `Invalid active recall input bounding box: ${JSON.stringify(recallInputBox)}`,
+              `Flashcard does not fit cleanly above Show Answer bar (card=${JSON.stringify(reviewCardBox)}, showAnswer=${JSON.stringify(showAnswerBox)})`,
             );
           }
-          if (!recallSubmitBox || recallSubmitBox.height < 44) {
+          if (!recallComposerBox || !recallInputBox || recallInputBox.width < 140 || recallInputBox.height < 44) {
             reviewFailures.push(
-              `Active recall submit button height < 44px: ${JSON.stringify(recallSubmitBox)}`,
+              `Invalid active recall composer/input bounding box: composer=${JSON.stringify(recallComposerBox)} input=${JSON.stringify(recallInputBox)}`,
+            );
+          }
+          if (!recallSubmitBox || recallSubmitBox.width < 44 || recallSubmitBox.height < 44) {
+            reviewFailures.push(
+              `Active recall submit icon button hit target < 44px: ${JSON.stringify(recallSubmitBox)}`,
+            );
+          }
+          if (
+            recallComposerBox &&
+            recallSubmitBox &&
+            (recallSubmitBox.x < recallComposerBox.x ||
+              recallSubmitBox.x + recallSubmitBox.width > recallComposerBox.x + recallComposerBox.width + 1 ||
+              recallSubmitBox.y < recallComposerBox.y ||
+              recallSubmitBox.y + recallSubmitBox.height > recallComposerBox.y + recallComposerBox.height + 1)
+          ) {
+            reviewFailures.push(
+              `Active recall submit button is not cleanly embedded inside composer container: composer=${JSON.stringify(recallComposerBox)} submit=${JSON.stringify(recallSubmitBox)}`,
             );
           }
           if (
@@ -878,9 +1109,6 @@ export async function runVisualVerification(
             reviewFailures.push(
               `Active recall input is clipped below Show Answer bar (submit bottom=${recallSubmitBox.y + recallSubmitBox.height}px, showAnswer top=${showAnswerBox.y}px)`,
             );
-          }
-          if (domainPills.anyClippedRight) {
-            reviewFailures.push("One or more review domain filter pills clipped outside viewport");
           }
           if (viewport.isMobile) {
             if (recallInputFontPx < 16) {
@@ -893,9 +1121,9 @@ export async function runVisualVerification(
                 `Mobile flip surface button height < 44px: ${JSON.stringify(flipSurfaceBox)}`,
               );
             }
-            if (domainPills.count < 2 || domainPills.minHeight < 44) {
+            if (flipDirectionMetrics.width < 44 || flipDirectionMetrics.height < 44) {
               reviewFailures.push(
-                `Mobile domain filter pills height < 44px (count=${domainPills.count}, minHeight=${domainPills.minHeight}px)`,
+                `Mobile ghost flip icon button hit target < 44px: ${JSON.stringify(flipDirectionMetrics)}`,
               );
             }
             if (mobileNav.count !== 5 || mobileNav.minHeight < 44) {
@@ -926,6 +1154,45 @@ export async function runVisualVerification(
           const reviewShotPath = join(outDir, `review-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: reviewShotPath });
 
+          // Verify ghost flip direction toggle switches mode, updates title/aria-pressed, and does not clip placeholder, then restore.
+          await page.locator('[data-testid="review-flip-direction-toggle"]').click();
+          await waitForStableFrame(page);
+          const toggledPressed = await page
+            .locator('[data-testid="review-flip-direction-toggle"]')
+            .getAttribute("aria-pressed");
+          const toggledTitle =
+            (await page
+              .locator('[data-testid="review-flip-direction-toggle"]')
+              .getAttribute("title")) ?? "";
+          const triggerInputMetrics = await page.evaluate(() => {
+            const input = document.querySelector<HTMLTextAreaElement>(
+              '[data-testid="active-recall-input"]',
+            );
+            const stage = document.querySelector<HTMLElement>(".voka-stage-scroll");
+            return {
+              scrollHeight: input?.scrollHeight ?? 0,
+              clientHeight: input?.clientHeight ?? 0,
+              stageNeedsScroll: stage ? stage.scrollHeight > stage.clientHeight + 2 : false,
+            };
+          });
+          if (toggledPressed !== "true" || !toggledTitle.includes("Trigger -> Term")) {
+            reviewFailures.push(
+              `Ghost flip icon failed to toggle to Trigger -> Term (aria-pressed=${toggledPressed}, title="${toggledTitle}")`,
+            );
+          }
+          if (triggerInputMetrics.scrollHeight > triggerInputMetrics.clientHeight + 1) {
+            reviewFailures.push(
+              `Active Recall placeholder clipped in Trigger -> Term mode (scrollHeight=${triggerInputMetrics.scrollHeight} > clientHeight=${triggerInputMetrics.clientHeight})`,
+            );
+          }
+          if (triggerInputMetrics.stageNeedsScroll) {
+            reviewFailures.push(
+              "Review front flashcard required vertical scrolling in Trigger -> Term mode",
+            );
+          }
+          await page.locator('[data-testid="review-flip-direction-toggle"]').click();
+          await waitForStableFrame(page);
+
           checks.push({
             id: `review-${viewport.name}-${theme.name}`,
             viewport: viewport.name,
@@ -938,14 +1205,19 @@ export async function runVisualVerification(
               activeTerm: reviewCardTerm,
               navOrderCenteredChat: navOrderValid,
               inlineAskAiRemoved: inlineAskAiCount === 0,
+              zeroReviewDomainPills: reviewDomainBarCount === 0 && activeDomainChipCount === 0,
+              ghostFlipIconSize: `${flipDirectionMetrics.width}x${flipDirectionMetrics.height}`,
+              progressTextCentered: progressMetrics?.text ?? "missing",
+              recallLabelsRemoved: recallChromeMetrics.labelCount === 0,
+              stageFitsAboveFold: !recallChromeMetrics.stageNeedsScroll,
               launcherSize: launcherBox ? `${launcherBox.width}x${launcherBox.height}` : "none",
               cardWidth: reviewCardBox?.width ?? 0,
               cardHeight: reviewCardBox?.height ?? 0,
               showAnswerHeight: showAnswerBox?.height ?? 0,
               recallInputFontPx,
-              recallSubmitHeight: recallSubmitBox?.height ?? 0,
-              minDomainPillHeight: domainPills.minHeight,
-              domainPillsUnclipped: !domainPills.anyClippedRight,
+              recallSubmitSize: recallSubmitBox
+                ? `${recallSubmitBox.width}x${recallSubmitBox.height}`
+                : "none",
               ...(viewport.isMobile
                 ? { mobileNavCount: mobileNav.count, minMobileNavHeight: mobileNav.minHeight }
                 : {}),
@@ -1463,6 +1735,48 @@ export async function runVisualVerification(
           const graphShotPath = join(outDir, `graph-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: graphShotPath });
 
+          // Verify Graph inspector "Study Domain" enters Review with ONLY a dismissible domain chip and restores All Cards on dismiss.
+          const graphStudyBtn = page
+            .locator('[data-testid="graph-inspector-panel"] button:has-text("Study Domain")')
+            .first();
+          let graphStudyChipVerified = false;
+          if ((await graphStudyBtn.count()) === 0) {
+            graphFailures.push('Graph inspector missing "Study Domain" action button');
+          } else {
+            await graphStudyBtn.click();
+            const graphDomainChip = page.locator('[data-testid="review-active-domain-chip"]');
+            await graphDomainChip.waitFor({ state: "visible" });
+            await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
+            await waitForStableFrame(page);
+            const chipText = (await graphDomainChip.textContent())?.trim() ?? "";
+            const filteredBarCount = await page.locator('[data-testid="domain-filter-bar"]').count();
+            const filteredProgress =
+              (await page.locator('[data-testid="review-progress-label"]').textContent())?.trim() ??
+              "";
+            if (!chipText) {
+              graphFailures.push("Review domain chip from Graph had empty domain name");
+            }
+            if (filteredBarCount !== 0) {
+              graphFailures.push(
+                `Review entered from Graph unexpectedly rendered DomainFilterBar (${filteredBarCount})`,
+              );
+            }
+            if (filteredProgress === "0 / 15") {
+              graphFailures.push(
+                `Review entered from Graph did not filter queue (progress remained "${filteredProgress}")`,
+              );
+            }
+            await graphDomainChip.click();
+            await graphDomainChip.waitFor({ state: "hidden" });
+            await page.waitForFunction(
+              () =>
+                document
+                  .querySelector('[data-testid="review-progress-label"]')
+                  ?.textContent?.trim() === "0 / 15",
+            );
+            graphStudyChipVerified = true;
+          }
+
           checks.push({
             id: `graph-${viewport.name}-${theme.name}`,
             viewport: viewport.name,
@@ -1484,6 +1798,7 @@ export async function runVisualVerification(
               overlappingNodes: graphGeometry.overlappingNodePairs.length,
               overlappingLabels: graphGeometry.overlappingLabelPairs.length,
               dimmedLabeledNodes: graphGeometry.dimmedLabeledNodeIds.length,
+              graphStudyChipVerified,
             },
             failures: graphFailures,
             passed: graphFailures.length === 0,
@@ -1656,6 +1971,64 @@ export async function runVisualVerification(
           const statsShotPath = join(outDir, `stats-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: statsShotPath });
 
+          // Verify jumping from Stats "Study (N)" into Review shows ONLY a minimal dismissible chip (zero DomainFilterBar),
+          // filters the queue to that domain, and restores the full queue on dismissal.
+          const studyDomainBtn = page.locator('button:has-text("Study (")').first();
+          let filteredChipVerified = false;
+          if ((await studyDomainBtn.count()) === 0) {
+            statsFailures.push('Stats view missing seeded "Study (N)" domain action button');
+          } else {
+            await studyDomainBtn.click();
+            const domainChip = page.locator('[data-testid="review-active-domain-chip"]');
+            await domainChip.waitFor({ state: "visible" });
+            await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
+            await waitForStableFrame(page);
+            const chipBox = await getBoundingBoxSummary(
+              page,
+              '[data-testid="review-active-domain-chip"]',
+            );
+            const chipLabel = (await domainChip.textContent())?.trim() ?? "";
+            const filteredDomainBarCount = await page
+              .locator('[data-testid="domain-filter-bar"]')
+              .count();
+            const filteredProgressText =
+              (await page.locator('[data-testid="review-progress-label"]').textContent())?.trim() ??
+              "";
+            const filteredLayout = await measureLayoutMetrics(page);
+            if (!chipLabel) {
+              statsFailures.push("Stats filtered Review domain chip rendered empty text");
+            }
+            if (filteredDomainBarCount !== 0) {
+              statsFailures.push(
+                `Filtered Review unexpectedly rendered DomainFilterBar (${filteredDomainBarCount})`,
+              );
+            }
+            if (filteredProgressText === "0 / 15") {
+              statsFailures.push(
+                `Stats filtered Review did not narrow due queue (progress remained "${filteredProgressText}")`,
+              );
+            }
+            if (viewport.isMobile && (!chipBox || chipBox.height < 44)) {
+              statsFailures.push(
+                `Mobile Review filtered domain chip height < 44px: ${JSON.stringify(chipBox)}`,
+              );
+            }
+            if (filteredLayout.scrollWidth > filteredLayout.innerWidth) {
+              statsFailures.push(
+                `Filtered Review horizontal overflow: ${filteredLayout.scrollWidth} > ${filteredLayout.innerWidth}`,
+              );
+            }
+            await domainChip.click();
+            await domainChip.waitFor({ state: "hidden" });
+            await page.waitForFunction(
+              () =>
+                document
+                  .querySelector('[data-testid="review-progress-label"]')
+                  ?.textContent?.trim() === "0 / 15",
+            );
+            filteredChipVerified = true;
+          }
+
           checks.push({
             id: `stats-${viewport.name}-${theme.name}`,
             viewport: viewport.name,
@@ -1670,6 +2043,7 @@ export async function runVisualVerification(
               launcherVisible: statsLauncherVisible,
               generalChatFallbackVerified:
                 generalSidebarLabel === "Voka AI Chat" && !hasUnexpectedCardContext,
+              filteredReviewChipVerified: filteredChipVerified,
             },
             failures: statsFailures,
             passed: statsFailures.length === 0,
@@ -1810,14 +2184,15 @@ export async function runVisualVerification(
         page.setDefaultTimeout(timeoutMs);
         diagnostics = attachPageDiagnostics(page);
 
-        await page.goto(`${server.baseUrl}/`, { waitUntil: "networkidle" });
-        await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
+        // Verify GlossaryView's DomainFilterBar handles 10 domains cleanly (collapsed + expanded).
+        await page.goto(`${server.baseUrl}/glossary`, { waitUntil: "networkidle" });
+        await page.locator('h1:has-text("Glossary")').waitFor({ state: "visible" });
         await page.locator('[data-testid="domain-filter-toggle"]').waitFor({ state: "visible" });
         await waitForStableFrame(page);
 
         const collapsedPills = await getMinControlHeightPx(
           page,
-          '[aria-label="Filter review queue by domain"] button',
+          '[aria-label="Filter glossary by domain"] button',
         );
         const collapsedExpandedAttr = await page
           .locator('[data-testid="domain-filter-toggle"]')
@@ -1866,14 +2241,14 @@ export async function runVisualVerification(
           passed: collapsedFailures.length === 0,
         });
 
-        // Expand all 10 domains and verify zero clipping, bounded height, and overflow selection.
+        // Expand all 10 domains on Glossary and verify zero clipping, bounded height, and overflow selection.
         diagnostics.reset();
         await page.locator('[data-testid="domain-filter-toggle"]').click();
         await waitForStableFrame(page);
 
         const expandedPills = await getMinControlHeightPx(
           page,
-          '[aria-label="Filter review queue by domain"] button',
+          '[aria-label="Filter glossary by domain"] button',
         );
         const expandedAttr = await page
           .locator('[data-testid="domain-filter-toggle"]')
@@ -1887,10 +2262,10 @@ export async function runVisualVerification(
             `Expected expanded multi-domain toggle aria-expanded="true", got "${expandedAttr}"`,
           );
         }
-        // 10 domains + "All" + "Show less" = 12 buttons
+        // 10 domains + "All Domains" + "Show less" = 12 buttons
         if (expandedPills.count !== 12) {
           expandedFailures.push(
-            `Expected 12 visible domain buttons when expanded (All + 10 domains + Show less), got ${expandedPills.count}`,
+            `Expected 12 visible domain buttons when expanded (All Domains + 10 domains + Show less), got ${expandedPills.count}`,
           );
         }
         if (expandedPills.anyClippedRight) {
@@ -1909,19 +2284,7 @@ export async function runVisualVerification(
         );
         if (!filterBarBox || filterBarBox.height > 200) {
           expandedFailures.push(
-            `Expanded domain filter bar grew too tall and crowded the flashcard: ${JSON.stringify(filterBarBox)}`,
-          );
-        }
-        const showAnswerBoxMulti = await getBoundingBoxSummary(
-          page,
-          'button:has-text("Show Answer")',
-        );
-        if (
-          !showAnswerBoxMulti ||
-          showAnswerBoxMulti.y + showAnswerBoxMulti.height > viewport.height
-        ) {
-          expandedFailures.push(
-            `Show Answer pushed off viewport when 10 domains expanded: ${JSON.stringify(showAnswerBoxMulti)}`,
+            `Expanded domain filter bar grew too tall on Glossary: ${JSON.stringify(filterBarBox)}`,
           );
         }
 
@@ -1930,7 +2293,7 @@ export async function runVisualVerification(
 
         // Select an overflow domain, collapse, and verify the active domain remains pinned & visible.
         const overflowBtn = page
-          .locator('[aria-label="Filter review queue by domain"] button', {
+          .locator('[aria-label="Filter glossary by domain"] button', {
             hasText: "Web Engineering",
           })
           .first();
@@ -1941,24 +2304,26 @@ export async function runVisualVerification(
         await toggleBtn.click();
         await waitForStableFrame(page);
         const pinnedSelectedVisible = await page
-          .locator('[aria-label="Filter review queue by domain"] button[aria-pressed="true"]', {
+          .locator('[aria-label="Filter glossary by domain"] button[aria-pressed="true"]', {
             hasText: "Web Engineering",
           })
           .isVisible();
         if (!pinnedSelectedVisible) {
           expandedFailures.push(
-            "Selected overflow domain did not stay visible after collapsing DomainFilterBar",
+            "Selected overflow domain did not stay visible after collapsing Glossary DomainFilterBar",
           );
         }
 
-        // Also verify Glossary handles 10 domains without horizontal clipping.
-        await navigateToRoute(page, viewport, "Glossary");
-        await page.locator('[data-testid="domain-filter-toggle"]').waitFor({ state: "visible" });
+        // Confirm Review view stays completely free of DomainFilterBar pills even with 10 domains seeded.
+        await navigateToRoute(page, viewport, "Review");
+        await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
         await waitForStableFrame(page);
-        const glossaryMultiLayout = await measureLayoutMetrics(page);
-        if (glossaryMultiLayout.scrollWidth > glossaryMultiLayout.innerWidth) {
+        const reviewMultiDomainBarCount = await page
+          .locator('[data-testid="domain-filter-bar"]')
+          .count();
+        if (reviewMultiDomainBarCount !== 0) {
           expandedFailures.push(
-            `Glossary multi-domain horizontal overflow: ${glossaryMultiLayout.scrollWidth} > ${glossaryMultiLayout.innerWidth}`,
+            `Expected zero DomainFilterBar pills on Review with 10 domains seeded, found ${reviewMultiDomainBarCount}`,
           );
         }
 
@@ -1976,6 +2341,7 @@ export async function runVisualVerification(
             minPillHeight: expandedPills.minHeight,
             filterBarHeight: filterBarBox?.height ?? 0,
             pinnedSelectedVisible,
+            reviewStaysPillFreeWith10Domains: reviewMultiDomainBarCount === 0,
           },
           failures: expandedFailures,
           passed: expandedFailures.length === 0,
@@ -2288,6 +2654,188 @@ export async function runVisualVerification(
         } finally {
           await context.close();
         }
+      }
+    }
+    // 9. Centered Review Progress Bar at 50% crossing fill, 100% fill, and Cram 50% in both light & dark themes.
+    const progressSeedRes = await fetch(`${server.baseUrl}/api/curate/upsert`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        source: "verify-visual-progress-states",
+        domains: [
+          { slug: "progress-probe-light", name: "Progress Probe Light", color: "blue", icon: "layers" },
+          { slug: "progress-probe-dark", name: "Progress Probe Dark", color: "amber", icon: "layers" },
+        ],
+        cards: [
+          {
+            domain_slug: "progress-probe-light",
+            term: "Probe Term Alpha",
+            short_definition: "First probe card for 50 percent centered progress fill verification.",
+          },
+          {
+            domain_slug: "progress-probe-light",
+            term: "Probe Term Beta",
+            short_definition: "Second probe card for 100 percent centered progress fill verification.",
+          },
+          {
+            domain_slug: "progress-probe-dark",
+            term: "Probe Term Gamma",
+            short_definition: "First dark probe card for 50 percent centered progress fill verification.",
+          },
+          {
+            domain_slug: "progress-probe-dark",
+            term: "Probe Term Delta",
+            short_definition: "Second dark probe card for 100 percent centered progress fill verification.",
+          },
+        ],
+      }),
+    });
+    if (!progressSeedRes.ok) {
+      throw new Error(`Failed to seed progress probe batch (HTTP ${progressSeedRes.status})`);
+    }
+
+    const desktopViewport = VISUAL_VIEWPORTS[0]!;
+    for (const theme of VISUAL_THEMES) {
+      const probeDomainName =
+        theme.name === "light" ? "Progress Probe Light" : "Progress Probe Dark";
+      const context = await browser.newContext({
+        viewport: { width: desktopViewport.width, height: desktopViewport.height },
+        isMobile: false,
+        hasTouch: false,
+        colorScheme: theme.colorScheme,
+      });
+      let page: Page | null = null;
+      let diagnostics: ReturnType<typeof attachPageDiagnostics> | null = null;
+
+      try {
+        await context.addInitScript((themeId: string) => {
+          window.localStorage.setItem("pelen-theme", themeId);
+        }, theme.themeId);
+
+        page = await context.newPage();
+        page.setDefaultTimeout(timeoutMs);
+        diagnostics = attachPageDiagnostics(page);
+
+        await page.goto(`${server.baseUrl}/stats`, { waitUntil: "networkidle" });
+        await page.getByText(probeDomainName).waitFor({ state: "visible" });
+        const probeCard = page
+          .locator("div.rounded-xl", { hasText: probeDomainName })
+          .filter({ has: page.locator('button:has-text("Study (2)")') })
+          .first();
+        await probeCard.locator('button:has-text("Study (2)")').click();
+        await page.locator('[data-testid="review-active-domain-chip"]').waitFor({ state: "visible" });
+        await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
+        await waitForStableFrame(page);
+
+        // Rate card 1 of 2 -> 50% fill crossing right through centered "1 / 2"
+        await page.locator('button:has-text("Show Answer")').click();
+        await page.locator('[aria-label="Rate your recall"] button', { hasText: "Good" }).click();
+        await page.waitForFunction(
+          () =>
+            document.querySelector('[data-testid="review-progress-label"]')?.textContent?.trim() ===
+            "1 / 2",
+        );
+        await waitForFiniteAnimations(page, '[data-testid="review-progress-bar"]');
+        await waitForStableFrame(page);
+
+        const halfMetrics = await measureCenteredProgress(page);
+        const halfLayout = await measureLayoutMetrics(page);
+        const halfDiag = diagnostics.snapshot();
+        const progressFailures = evaluateBaseFailures(halfLayout, theme, halfDiag);
+        assertComplementaryProgressClip(
+          progressFailures,
+          halfMetrics,
+          50,
+          `progress-50-${theme.name}`,
+        );
+        if (halfMetrics && !halfMetrics.fillClass.includes("text-primary-foreground")) {
+          progressFailures.push(
+            `Expected primary-foreground fill label in standard mode, got "${halfMetrics.fillClass}"`,
+          );
+        }
+
+        const halfShotPath = join(outDir, `review-progress-50-desktop-${theme.name}.png`);
+        await page.screenshot({ path: halfShotPath });
+
+        // Rate card 2 of 2 -> 100% fill ("2 / 2") + empty state with Cram button
+        await page.locator('button:has-text("Show Answer")').click();
+        await page.locator('[aria-label="Rate your recall"] button', { hasText: "Good" }).click();
+        await page.locator('button:has-text("Study More (Cram)")').waitFor({ state: "visible" });
+        await waitForFiniteAnimations(page, '[data-testid="review-progress-bar"]');
+        await waitForStableFrame(page);
+
+        const fullMetrics = await measureCenteredProgress(page);
+        assertComplementaryProgressClip(
+          progressFailures,
+          fullMetrics,
+          100,
+          `progress-100-${theme.name}`,
+        );
+
+        // Start Cram mode on the 2-card domain and advance 1 card -> 50% Cram ("info" tone)
+        await page.locator('button:has-text("Study More (Cram)")').click();
+        await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
+        await page.locator('button:has-text("Show Answer")').click();
+        await page.locator('button:has-text("Got It")').click();
+        await page.waitForFunction(
+          () =>
+            document.querySelector('[data-testid="review-progress-label"]')?.textContent?.trim() ===
+            "1 / 2",
+        );
+        await waitForFiniteAnimations(page, '[data-testid="review-progress-bar"]');
+        await waitForStableFrame(page);
+
+        const cramHalfMetrics = await measureCenteredProgress(page);
+        assertComplementaryProgressClip(
+          progressFailures,
+          cramHalfMetrics,
+          50,
+          `progress-cram-50-${theme.name}`,
+        );
+        if (cramHalfMetrics && !cramHalfMetrics.fillClass.includes("text-info-foreground")) {
+          progressFailures.push(
+            `Expected info-foreground fill label in Cram mode, got "${cramHalfMetrics.fillClass}"`,
+          );
+        }
+
+        checks.push({
+          id: `review-progress-50-desktop-${theme.name}`,
+          viewport: "desktop",
+          theme: theme.name,
+          view: "review-progress",
+          screenshot: toRepoRelativePath(halfShotPath, repoRoot),
+          layout: halfLayout,
+          ...halfDiag,
+          assertions: {
+            halfText: halfMetrics?.text ?? "missing",
+            halfUnfilledClip: halfMetrics?.unfilledClipPath ?? "",
+            halfFilledClip: halfMetrics?.filledClipPath ?? "",
+            fullText: fullMetrics?.text ?? "missing",
+            cramHalfText: cramHalfMetrics?.text ?? "missing",
+            cramInfoToneVerified: Boolean(
+              cramHalfMetrics?.fillClass.includes("text-info-foreground"),
+            ),
+          },
+          failures: progressFailures,
+          passed: progressFailures.length === 0,
+        });
+      } catch (err) {
+        checks.push({
+          id: `review-progress-50-desktop-${theme.name}`,
+          viewport: "desktop",
+          theme: theme.name,
+          view: "review-progress",
+          screenshot: "",
+          layout: emptyLayout(desktopViewport),
+          consoleErrors: [],
+          pageErrors: [],
+          failedApiRequests: [],
+          assertions: {},
+          failures: [err instanceof Error ? err.message : String(err)],
+          passed: false,
+        });
+      } finally {
+        await context.close();
       }
     }
   } finally {
