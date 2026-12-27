@@ -47,6 +47,8 @@ export interface VisualCheckRecord {
     | "graph-dense"
     | "chat"
     | "stats"
+    | "stats-custom-range"
+    | "stats-curation-pagination"
     | "settings"
     | "multi-domain"
     | "setup";
@@ -721,6 +723,71 @@ async function getComputedFontSizePx(page: Page, selector: string): Promise<numb
     const raw = window.getComputedStyle(el).fontSize;
     const parsed = Number.parseFloat(raw);
     return Number.isFinite(parsed) ? parsed : 0;
+  });
+}
+
+async function selectStatsPeriod(page: Page, optionLabel: string): Promise<void> {
+  await page.locator('[data-testid="stats-period-select"]').click();
+  const listbox = page.locator('[role="listbox"]').first();
+  await listbox.waitFor({ state: "visible" });
+  const option = listbox.locator('[role="option"]', { hasText: optionLabel }).first();
+  await option.waitFor({ state: "visible" });
+  await option.click();
+  await listbox.waitFor({ state: "hidden" });
+  await waitForFiniteAnimations(page, '[data-testid="stats-activity-card"]');
+  await waitForStableFrame(page);
+}
+
+async function measureActivityAxisLabels(page: Page): Promise<{
+  visibleCount: number;
+  overlappingPairs: Array<{ a: string; b: string; overlapX: number }>;
+  chartHeightPx: number;
+  chartWidthPx: number;
+}> {
+  return page.evaluate(() => {
+    const svg = document.querySelector<SVGSVGElement>(
+      '[data-testid="stats-activity-card"] svg[role="img"]',
+    );
+    const svgRect = svg?.getBoundingClientRect();
+    const labelEls = Array.from(
+      document.querySelectorAll<SVGTextElement>(
+        '[data-testid="stats-activity-card"] svg > g > text',
+      ),
+    );
+    const boxes: Array<{ text: string; left: number; right: number }> = [];
+    for (const el of labelEls) {
+      if (el.getAttribute("data-axis-hidden") === "true") continue;
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      boxes.push({
+        text: (el.textContent ?? "").trim(),
+        left: rect.left,
+        right: rect.right,
+      });
+    }
+    const overlappingPairs: Array<{ a: string; b: string; overlapX: number }> = [];
+    for (let i = 0; i < boxes.length; i += 1) {
+      const a = boxes[i]!;
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const b = boxes[j]!;
+        const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        if (overlapX > 0.5) {
+          overlappingPairs.push({
+            a: a.text,
+            b: b.text,
+            overlapX: Math.round(overlapX * 10) / 10,
+          });
+        }
+      }
+    }
+    return {
+      visibleCount: boxes.length,
+      overlappingPairs,
+      chartHeightPx: Math.round(svgRect?.height ?? 0),
+      chartWidthPx: Math.round(svgRect?.width ?? 0),
+    };
   });
 }
 
@@ -2505,20 +2572,28 @@ export async function runVisualVerification(
             passed: chatFailures.length === 0,
           });
 
-          // 5. Stats view (+ general chat fallback verification via ChatLauncher)
+          // 5. Stats view (+ period selector, custom date picker, bar click, and general chat fallback)
           currentView = "stats";
           diagnostics.reset();
           await navigateToRoute(page, viewport, "Stats");
           await page.locator('h1:has-text("Stats")').waitFor({ state: "visible" });
           await page.getByText("Deck Maturity").waitFor({ state: "visible" });
           await page.getByText("Mastery by Domain").waitFor({ state: "visible" });
+          await page.locator('[data-testid="stats-period-select"]').waitFor({ state: "visible" });
           await waitForStableFrame(page);
 
           const statsLauncherVisible = await page.locator(CHAT_LAUNCHER_SELECTOR).isVisible();
+          const prevDayStepperCount = await page.locator('button[aria-label="Previous day"]').count();
+          const nextDayStepperCount = await page.locator('button[aria-label="Next day"]').count();
+          const periodSelectBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="stats-period-select"]',
+          );
           const chartBox = await getBoundingBoxSummary(
             page,
-            '[role="img"][aria-label*="14-day review activity"]',
+            '[role="img"][aria-label*="Review activity bar chart"]',
           );
+          const defaultAxisMetrics = await measureActivityAxisLabels(page);
           const statsLayout = await measureLayoutMetrics(page);
           const statsDiag = diagnostics.snapshot();
           const statsFailures = evaluateBaseFailures(statsLayout, theme, statsDiag);
@@ -2526,9 +2601,38 @@ export async function runVisualVerification(
           if (!statsLauncherVisible) {
             statsFailures.push("Floating ChatLauncher should reappear on Stats view");
           }
-          if (!chartBox || chartBox.width < 200 || chartBox.height < 100) {
+          if (prevDayStepperCount > 0 || nextDayStepperCount > 0) {
             statsFailures.push(
-              `Invalid 14-day activity chart bounding box: ${JSON.stringify(chartBox)}`,
+              `Expected zero day-arrow stepper buttons on Stats view, found prev=${prevDayStepperCount} next=${nextDayStepperCount}`,
+            );
+          }
+          if (!periodSelectBox || (viewport.isMobile && periodSelectBox.height < 44)) {
+            statsFailures.push(
+              `Invalid Stats period dropdown bounding box: ${JSON.stringify(periodSelectBox)}`,
+            );
+          }
+          if (!chartBox || chartBox.width < 200 || chartBox.height < 100 || chartBox.height > 340) {
+            statsFailures.push(
+              `Invalid default activity chart bounding box: ${JSON.stringify(chartBox)}`,
+            );
+          }
+          if (defaultAxisMetrics.overlappingPairs.length > 0) {
+            statsFailures.push(
+              `Overlapping x-axis labels on default 14d chart: ${JSON.stringify(defaultAxisMetrics.overlappingPairs.slice(0, 3))}`,
+            );
+          }
+
+          // Click first bar to verify day breakdown interaction works without day-stepper arrows
+          const firstBar = page
+            .locator('[data-testid="stats-activity-card"] svg [role="button"]')
+            .first();
+          await firstBar.click();
+          await waitForStableFrame(page);
+          const breakdownTextAfterClick =
+            (await page.locator('[data-testid="stats-selected-day-breakdown"]').textContent()) ?? "";
+          if (!/\d{4}-\d{2}-\d{2}/.test(breakdownTextAfterClick)) {
+            statsFailures.push(
+              `Selected day breakdown did not display ISO date after bar click: "${breakdownTextAfterClick}"`,
             );
           }
 
@@ -2546,6 +2650,47 @@ export async function runVisualVerification(
           }
           await page.keyboard.press("Escape");
           await page.locator(TUTOR_SIDEBAR_SELECTOR).waitFor({ state: "hidden" });
+          await waitForStableFrame(page);
+
+          // Exercise period presets (1d, 7d, 30d, 90d) and verify crisp non-overlapping charts
+          for (const preset of [
+            { label: "Last 24 hours", expectedDays: "1 day" },
+            { label: "Last 7 days", expectedDays: "7 days" },
+            { label: "Last 30 days", expectedDays: "30 days" },
+            { label: "Last 90 days", expectedDays: "90 days" },
+          ]) {
+            await selectStatsPeriod(page, preset.label);
+            await page
+              .locator(`[role="img"][aria-label*="(${preset.expectedDays},"]`)
+              .waitFor({ state: "visible" });
+            await waitForStableFrame(page);
+            const presetAxis = await measureActivityAxisLabels(page);
+            const presetLayout = await measureLayoutMetrics(page);
+            if (presetLayout.scrollWidth > presetLayout.innerWidth) {
+              statsFailures.push(
+                `Horizontal overflow after switching Stats period to "${preset.label}": ${presetLayout.scrollWidth} > ${presetLayout.innerWidth}`,
+              );
+            }
+            if (presetAxis.chartHeightPx < 100 || presetAxis.chartHeightPx > 340) {
+              statsFailures.push(
+                `Chart height out of bounds for "${preset.label}": ${presetAxis.chartHeightPx}px`,
+              );
+            }
+            if (presetAxis.overlappingPairs.length > 0) {
+              statsFailures.push(
+                `Overlapping x-axis labels for "${preset.label}": ${JSON.stringify(presetAxis.overlappingPairs.slice(0, 3))}`,
+              );
+            }
+          }
+
+          // Return to 14d default for primary Stats overview screenshot
+          await selectStatsPeriod(page, "Last 14 days");
+          await page
+            .locator('[role="img"][aria-label*="(14 days,"]')
+            .waitFor({ state: "visible" });
+          await page
+            .locator('[data-testid="stats-activity-card"]')
+            .evaluate((el) => el.scrollIntoView({ block: "start" }));
           await waitForStableFrame(page);
 
           const statsShotPath = join(outDir, `stats-${viewport.name}-${theme.name}.png`);
@@ -2620,6 +2765,10 @@ export async function runVisualVerification(
             assertions: {
               chartWidth: chartBox?.width ?? 0,
               chartHeight: chartBox?.height ?? 0,
+              dayStepperButtonsAbsent: prevDayStepperCount === 0 && nextDayStepperCount === 0,
+              periodSelectHeight: periodSelectBox?.height ?? 0,
+              defaultAxisLabels: defaultAxisMetrics.visibleCount,
+              overlappingAxisLabels: defaultAxisMetrics.overlappingPairs.length,
               launcherVisible: statsLauncherVisible,
               generalChatFallbackVerified:
                 generalSidebarLabel === "Voka AI Chat" && !hasUnexpectedCardContext,
@@ -2627,6 +2776,114 @@ export async function runVisualVerification(
             },
             failures: statsFailures,
             passed: statsFailures.length === 0,
+          });
+
+          // 5b. Stats Custom Date Range Picker check
+          currentView = "stats-custom-range";
+          diagnostics.reset();
+          await selectStatsPeriod(page, "Custom range");
+          await page.locator('[data-testid="stats-custom-range"]').waitFor({ state: "visible" });
+          await page.locator('[data-testid="stats-activity-card"]').scrollIntoViewIfNeeded();
+          await waitForStableFrame(page);
+
+          const customFromBox = await getBoundingBoxSummary(page, '[data-testid="stats-custom-from"]');
+          const customToBox = await getBoundingBoxSummary(page, '[data-testid="stats-custom-to"]');
+          const customApplyBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="stats-custom-apply"]',
+          );
+          const customFromFontPx = await getComputedFontSizePx(
+            page,
+            '[data-testid="stats-custom-from"]',
+          );
+          const customToFontPx = await getComputedFontSizePx(
+            page,
+            '[data-testid="stats-custom-to"]',
+          );
+
+          const customRangeFailures: string[] = [];
+
+          // Verify client-side validation blocks reversed range (from > to)
+          await page.locator('[data-testid="stats-custom-from"]').fill("2026-06-20");
+          await page.locator('[data-testid="stats-custom-to"]').fill("2026-06-10");
+          await waitForStableFrame(page);
+          const invalidErrVisible = await page
+            .locator('[data-testid="stats-custom-range-error"]')
+            .isVisible();
+          const applyDisabledOnInvalid = await page
+            .locator('[data-testid="stats-custom-apply"]')
+            .isDisabled();
+          if (!invalidErrVisible || !applyDisabledOnInvalid) {
+            customRangeFailures.push(
+              `Expected custom range validation error + disabled Apply for reversed dates (errVisible=${invalidErrVisible}, disabled=${applyDisabledOnInvalid})`,
+            );
+          }
+
+          // Apply a valid 21-day custom range
+          await page.locator('[data-testid="stats-custom-from"]').fill("2026-06-01");
+          await page.locator('[data-testid="stats-custom-to"]').fill("2026-06-21");
+          await waitForStableFrame(page);
+          await page.locator('[data-testid="stats-custom-apply"]').click();
+          await page
+            .locator('[role="img"][aria-label*="2026-06-01 to 2026-06-21 (21 days,"]')
+            .waitFor({ state: "visible" });
+          await waitForStableFrame(page);
+
+          const customAxisMetrics = await measureActivityAxisLabels(page);
+          const customLayout = await measureLayoutMetrics(page);
+          const customDiag = diagnostics.snapshot();
+          customRangeFailures.push(...evaluateBaseFailures(customLayout, theme, customDiag));
+
+          if (viewport.isMobile) {
+            if (customFromFontPx < 16 || customToFontPx < 16) {
+              customRangeFailures.push(
+                `Mobile custom date inputs font-size must be >= 16px (from=${customFromFontPx}px, to=${customToFontPx}px)`,
+              );
+            }
+            if (!customFromBox || customFromBox.height < 44 || !customToBox || customToBox.height < 44) {
+              customRangeFailures.push(
+                `Mobile custom date inputs height must be >= 44px (from=${customFromBox?.height ?? 0}px, to=${customToBox?.height ?? 0}px)`,
+              );
+            }
+            if (!customApplyBox || customApplyBox.height < 44) {
+              customRangeFailures.push(
+                `Mobile Apply range button height must be >= 44px (got ${customApplyBox?.height ?? 0}px)`,
+              );
+            }
+          }
+          if (customAxisMetrics.overlappingPairs.length > 0) {
+            customRangeFailures.push(
+              `Overlapping x-axis labels on custom 21d range: ${JSON.stringify(customAxisMetrics.overlappingPairs.slice(0, 3))}`,
+            );
+          }
+
+          const customShotPath = join(
+            outDir,
+            `stats-custom-range-${viewport.name}-${theme.name}.png`,
+          );
+          await page.screenshot({ path: customShotPath });
+
+          checks.push({
+            id: `stats-custom-range-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "stats-custom-range",
+            screenshot: toRepoRelativePath(customShotPath, repoRoot),
+            layout: customLayout,
+            ...customDiag,
+            assertions: {
+              customFromFontPx,
+              customToFontPx,
+              customFromHeight: customFromBox?.height ?? 0,
+              customToHeight: customToBox?.height ?? 0,
+              customApplyHeight: customApplyBox?.height ?? 0,
+              reversedRangeRejected: invalidErrVisible && applyDisabledOnInvalid,
+              customChartHeight: customAxisMetrics.chartHeightPx,
+              customVisibleLabels: customAxisMetrics.visibleCount,
+              customOverlappingLabels: customAxisMetrics.overlappingPairs.length,
+            },
+            failures: customRangeFailures,
+            passed: customRangeFailures.length === 0,
           });
 
           // 6. Settings view
@@ -2932,6 +3189,167 @@ export async function runVisualVerification(
           viewport: viewport.name,
           theme: darkTheme.name,
           view: "multi-domain",
+          screenshot: "",
+          layout: emptyLayout(viewport),
+          consoleErrors: [],
+          pageErrors: [],
+          failedApiRequests: [],
+          assertions: {},
+          failures: [err instanceof Error ? err.message : String(err)],
+          passed: false,
+        });
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 7b. Paginated & bounded-scrollable Recent Curation Runs on Stats (desktop + mobile)
+    for (let runIdx = 1; runIdx <= 12; runIdx += 1) {
+      const runRes = await fetch(`${server.baseUrl}/api/curate/upsert`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          source: `daily-curate-${String(runIdx).padStart(2, "0")}`,
+          summary: `Automated curation batch #${runIdx} across core engineering domains`,
+          cards: [],
+        }),
+      });
+      if (!runRes.ok) {
+        throw new Error(`Failed to seed curation run #${runIdx} (HTTP ${runRes.status})`);
+      }
+    }
+
+    for (const viewport of VISUAL_VIEWPORTS) {
+      const context = await browser.newContext({
+        viewport: { width: viewport.width, height: viewport.height },
+        isMobile: viewport.isMobile,
+        hasTouch: viewport.hasTouch,
+        colorScheme: darkTheme.colorScheme,
+      });
+      let page: Page | null = null;
+      let diagnostics: ReturnType<typeof attachPageDiagnostics> | null = null;
+
+      try {
+        await context.addInitScript((themeId: string) => {
+          window.localStorage.setItem("pelen-theme", themeId);
+        }, darkTheme.themeId);
+
+        page = await context.newPage();
+        page.setDefaultTimeout(timeoutMs);
+        diagnostics = attachPageDiagnostics(page);
+
+        diagnostics.reset();
+        await page.goto(`${server.baseUrl}/stats`, { waitUntil: "networkidle" });
+        await page.locator('[data-testid="stats-curation-runs-card"]').waitFor({ state: "visible" });
+        await page.locator('[data-testid="stats-curation-runs-card"]').scrollIntoViewIfNeeded();
+        await waitForStableFrame(page);
+
+        const page1RowCount = await page.locator('[data-testid="curation-run-row"]').count();
+        const page1RangeText =
+          (await page.locator('[data-testid="curation-runs-range"]').textContent())?.trim() ?? "";
+        const scrollAreaBox = await getBoundingBoxSummary(
+          page,
+          '[data-testid="curation-runs-scroll-area"]',
+        );
+        const prevBtnBox = await getBoundingBoxSummary(page, '[data-testid="curation-runs-prev"]');
+        const nextBtnBox = await getBoundingBoxSummary(page, '[data-testid="curation-runs-next"]');
+        const prevDisabledP1 = await page
+          .locator('[data-testid="curation-runs-prev"]')
+          .isDisabled();
+        const nextDisabledP1 = await page
+          .locator('[data-testid="curation-runs-next"]')
+          .isDisabled();
+
+        const runsShot = join(outDir, `stats-curation-pagination-${viewport.name}-dark.png`);
+        await page.screenshot({ path: runsShot });
+
+        // Navigate to page 2 and verify pagination updates cleanly
+        await page.locator('[data-testid="curation-runs-next"]').click();
+        await page
+          .locator('[data-testid="curation-runs-range"]', { hasText: "Page 2 of 2" })
+          .waitFor({ state: "visible" });
+        await waitForStableFrame(page);
+        const page2RowCount = await page.locator('[data-testid="curation-run-row"]').count();
+        const page2RangeText =
+          (await page.locator('[data-testid="curation-runs-range"]').textContent())?.trim() ?? "";
+        const prevDisabledP2 = await page
+          .locator('[data-testid="curation-runs-prev"]')
+          .isDisabled();
+        const nextDisabledP2 = await page
+          .locator('[data-testid="curation-runs-next"]')
+          .isDisabled();
+
+        // Return to page 1 via Previous button
+        await page.locator('[data-testid="curation-runs-prev"]').click();
+        await page
+          .locator('[data-testid="curation-runs-range"]', { hasText: "Page 1 of 2" })
+          .waitFor({ state: "visible" });
+        await waitForStableFrame(page);
+
+        const runsLayout = await measureLayoutMetrics(page);
+        const runsDiag = diagnostics.snapshot();
+        const runsFailures = evaluateBaseFailures(runsLayout, darkTheme, runsDiag);
+
+        if (page1RowCount !== 10) {
+          runsFailures.push(`Expected 10 curation run rows on page 1, got ${page1RowCount}`);
+        }
+        if (!page1RangeText.includes("Showing 1-10 of") || !page1RangeText.includes("Page 1 of 2")) {
+          runsFailures.push(`Unexpected page 1 pagination indicator: "${page1RangeText}"`);
+        }
+        if (!prevDisabledP1 || nextDisabledP1) {
+          runsFailures.push(
+            `Expected Previous disabled and Next enabled on page 1 (prevDisabled=${prevDisabledP1}, nextDisabled=${nextDisabledP1})`,
+          );
+        }
+        if (page2RowCount < 1 || !page2RangeText.includes("Showing 11-")) {
+          runsFailures.push(
+            `Unexpected page 2 curation runs state (rows=${page2RowCount}, range="${page2RangeText}")`,
+          );
+        }
+        if (prevDisabledP2 || !nextDisabledP2) {
+          runsFailures.push(
+            `Expected Previous enabled and Next disabled on page 2 (prevDisabled=${prevDisabledP2}, nextDisabled=${nextDisabledP2})`,
+          );
+        }
+        if (!scrollAreaBox || scrollAreaBox.height > 440) {
+          runsFailures.push(
+            `Curation runs scroll area exceeded bounded max height: ${JSON.stringify(scrollAreaBox)}`,
+          );
+        }
+        if (viewport.isMobile) {
+          if (!prevBtnBox || prevBtnBox.height < 44 || !nextBtnBox || nextBtnBox.height < 44) {
+            runsFailures.push(
+              `Mobile curation pagination buttons height < 44px (prev=${prevBtnBox?.height ?? 0}px, next=${nextBtnBox?.height ?? 0}px)`,
+            );
+          }
+        }
+
+        checks.push({
+          id: `stats-curation-pagination-${viewport.name}-dark`,
+          viewport: viewport.name,
+          theme: darkTheme.name,
+          view: "stats-curation-pagination",
+          screenshot: toRepoRelativePath(runsShot, repoRoot),
+          layout: runsLayout,
+          ...runsDiag,
+          assertions: {
+            page1RowCount,
+            page2RowCount,
+            page1RangeText,
+            page2RangeText,
+            scrollAreaHeight: scrollAreaBox?.height ?? 0,
+            prevBtnHeight: prevBtnBox?.height ?? 0,
+            nextBtnHeight: nextBtnBox?.height ?? 0,
+          },
+          failures: runsFailures,
+          passed: runsFailures.length === 0,
+        });
+      } catch (err) {
+        checks.push({
+          id: `stats-curation-pagination-${viewport.name}-dark`,
+          viewport: viewport.name,
+          theme: darkTheme.name,
+          view: "stats-curation-pagination",
           screenshot: "",
           layout: emptyLayout(viewport),
           consoleErrors: [],

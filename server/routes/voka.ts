@@ -98,6 +98,36 @@ export interface DailyStatsDTO {
   currentStreakDays: number;
 }
 
+export interface HistoryDayDTO {
+  date: string;
+  reviews: number;
+  again: number;
+  hard: number;
+  good: number;
+  easy: number;
+}
+
+export interface ActivityRangeDTO {
+  from: string;
+  to: string;
+  days: number;
+}
+
+export interface CurationRunsPaginationDTO {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+}
+
+const DEFAULT_STATS_DAYS = 14;
+const MAX_STATS_RANGE_DAYS = 365;
+const DEFAULT_RUNS_PAGE_SIZE = 10;
+const MAX_RUNS_PAGE_SIZE = 50;
+const MAX_RUNS_PAGE = 10_000;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MS_PER_UTC_DAY = 86_400_000;
+
 export interface VokaRoutesOptions {
   now?: () => Date;
   env?: Record<string, string | undefined>;
@@ -234,6 +264,91 @@ function parseOptionalInt(
     throw new ValidationError(`${name} must be at least ${min}`);
   }
   return Math.min(value, max);
+}
+
+function parseStrictOptionalInt(
+  raw: string | undefined,
+  name: string,
+  defaultValue: number,
+  min: number,
+  max: number,
+): number {
+  if (raw === undefined || raw === "") {
+    return defaultValue;
+  }
+  if (!/^-?\d+$/.test(raw)) {
+    throw new ValidationError(`${name} must be an integer`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new ValidationError(`${name} must be between ${min} and ${max}`);
+  }
+  return value;
+}
+
+function parseStrictIsoDate(raw: string, name: string): Date {
+  if (!ISO_DATE_RE.test(raw)) {
+    throw new ValidationError(`${name} must be in YYYY-MM-DD format`);
+  }
+  const parts = raw.split("-");
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    throw new ValidationError(`${name} is not a valid calendar date`);
+  }
+  return date;
+}
+
+function fetchDailyReviewHistory(db: Database, startDate: Date, days: number): HistoryDayDTO[] {
+  const endDate = addUtcDays(startDate, days - 1);
+  const startIso = startOfUtcDayIso(startDate);
+  const endIso = endOfUtcDayIso(endDate);
+
+  const historyRows = db
+    .query<
+      {
+        day: string;
+        reviews: number;
+        again: number;
+        hard: number;
+        good: number;
+        easy: number;
+      },
+      [string, string]
+    >(`
+      SELECT
+        substr(reviewed_at, 1, 10) AS day,
+        COUNT(*) AS reviews,
+        COALESCE(SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END), 0) AS again,
+        COALESCE(SUM(CASE WHEN rating = 2 THEN 1 ELSE 0 END), 0) AS hard,
+        COALESCE(SUM(CASE WHEN rating = 3 THEN 1 ELSE 0 END), 0) AS good,
+        COALESCE(SUM(CASE WHEN rating = 4 THEN 1 ELSE 0 END), 0) AS easy
+      FROM review_logs
+      WHERE reviewed_at >= ? AND reviewed_at <= ?
+      GROUP BY day
+    `)
+    .all(startIso, endIso);
+
+  const historyByDay = new Map(historyRows.map((r) => [r.day, r]));
+  return Array.from({ length: days }, (_, idx) => {
+    const date = toUtcDay(addUtcDays(startDate, idx));
+    const match = historyByDay.get(date);
+    return {
+      date,
+      reviews: match?.reviews ?? 0,
+      again: match?.again ?? 0,
+      hard: match?.hard ?? 0,
+      good: match?.good ?? 0,
+      easy: match?.easy ?? 0,
+    };
+  });
 }
 
 function parseOptionalFloat(
@@ -998,10 +1113,65 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
     });
   });
 
-  // GET /api/stats
+  // GET /api/stats?days=&from=&to=&runsPage=&runsPageSize=
   app.get("/stats", (c) => {
     const now = getNow();
     const nowIso = now.toISOString();
+
+    const daysRaw = c.req.query("days")?.trim();
+    const fromRaw = c.req.query("from")?.trim();
+    const toRaw = c.req.query("to")?.trim();
+
+    if (daysRaw && (fromRaw || toRaw)) {
+      throw new ValidationError("Specify either days or from/to, not both");
+    }
+    if (Boolean(fromRaw) !== Boolean(toRaw)) {
+      throw new ValidationError("Both from and to are required for a custom range");
+    }
+
+    const todayUtc = new Date(`${toUtcDay(now)}T00:00:00.000Z`);
+    let activityStartDate: Date;
+    let activityEndDate: Date;
+    let activityDays: number;
+
+    if (fromRaw && toRaw) {
+      activityStartDate = parseStrictIsoDate(fromRaw, "from");
+      activityEndDate = parseStrictIsoDate(toRaw, "to");
+      if (activityStartDate.getTime() > activityEndDate.getTime()) {
+        throw new ValidationError("from must be on or before to");
+      }
+      activityDays =
+        Math.round((activityEndDate.getTime() - activityStartDate.getTime()) / MS_PER_UTC_DAY) + 1;
+      if (activityDays > MAX_STATS_RANGE_DAYS) {
+        throw new ValidationError(`Date range cannot exceed ${MAX_STATS_RANGE_DAYS} days`);
+      }
+    } else {
+      activityDays = parseStrictOptionalInt(
+        daysRaw,
+        "days",
+        DEFAULT_STATS_DAYS,
+        1,
+        MAX_STATS_RANGE_DAYS,
+      );
+      activityEndDate = todayUtc;
+      activityStartDate = addUtcDays(todayUtc, -(activityDays - 1));
+    }
+
+    const runsPage = parseStrictOptionalInt(
+      c.req.query("runsPage")?.trim(),
+      "runsPage",
+      1,
+      1,
+      MAX_RUNS_PAGE,
+    );
+    const runsPageSize = parseStrictOptionalInt(
+      c.req.query("runsPageSize")?.trim(),
+      "runsPageSize",
+      DEFAULT_RUNS_PAGE_SIZE,
+      1,
+      MAX_RUNS_PAGE_SIZE,
+    );
+
     const dailyStats = computeDailyStats(db, now);
 
     const totalsRow = db
@@ -1078,53 +1248,34 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
       masteryPercent: row.total_cards > 0 ? Math.round((row.mastered_cards / row.total_cards) * 100) : 0,
     }));
 
-    const startIso = startOfUtcDayIso(addUtcDays(now, -13));
-    const endIso = endOfUtcDayIso(now);
+    const activityHistory = fetchDailyReviewHistory(db, activityStartDate, activityDays);
+    const defaultStartDate = addUtcDays(todayUtc, -(DEFAULT_STATS_DAYS - 1));
+    const isDefault14DayWindow =
+      activityDays === DEFAULT_STATS_DAYS &&
+      toUtcDay(activityStartDate) === toUtcDay(defaultStartDate) &&
+      toUtcDay(activityEndDate) === toUtcDay(todayUtc);
+    const history14Days = isDefault14DayWindow
+      ? activityHistory
+      : fetchDailyReviewHistory(db, defaultStartDate, DEFAULT_STATS_DAYS);
 
-    const historyRows = db
-      .query<
-        {
-          day: string;
-          reviews: number;
-          again: number;
-          hard: number;
-          good: number;
-          easy: number;
-        },
-        [string, string]
-      >(`
-        SELECT
-          substr(reviewed_at, 1, 10) AS day,
-          COUNT(*) AS reviews,
-          COALESCE(SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END), 0) AS again,
-          COALESCE(SUM(CASE WHEN rating = 2 THEN 1 ELSE 0 END), 0) AS hard,
-          COALESCE(SUM(CASE WHEN rating = 3 THEN 1 ELSE 0 END), 0) AS good,
-          COALESCE(SUM(CASE WHEN rating = 4 THEN 1 ELSE 0 END), 0) AS easy
-        FROM review_logs
-        WHERE reviewed_at >= ? AND reviewed_at <= ?
-        GROUP BY day
-      `)
-      .all(startIso, endIso);
+    const activityRange: ActivityRangeDTO = {
+      from: toUtcDay(activityStartDate),
+      to: toUtcDay(activityEndDate),
+      days: activityDays,
+    };
 
-    const historyByDay = new Map(historyRows.map((r) => [r.day, r]));
-    const history14Days = Array.from({ length: 14 }, (_, idx) => {
-      const date = toUtcDay(addUtcDays(now, idx - 13));
-      const match = historyByDay.get(date);
-      return {
-        date,
-        reviews: match?.reviews ?? 0,
-        again: match?.again ?? 0,
-        hard: match?.hard ?? 0,
-        good: match?.good ?? 0,
-        easy: match?.easy ?? 0,
-      };
-    });
+    const runsTotalRow = db
+      .query<{ total: number }, []>("SELECT COUNT(*) AS total FROM curation_runs")
+      .get();
+    const totalRuns = runsTotalRow?.total ?? 0;
+    const totalPages = totalRuns > 0 ? Math.ceil(totalRuns / runsPageSize) : 0;
+    const runsOffset = (runsPage - 1) * runsPageSize;
 
     const curationRows = db
-      .query<CurationRunRow, []>(
-        "SELECT id, source, summary, cards_added, cards_updated, ran_at FROM curation_runs ORDER BY ran_at DESC, id DESC LIMIT 20",
+      .query<CurationRunRow, [number, number]>(
+        "SELECT id, source, summary, cards_added, cards_updated, ran_at FROM curation_runs ORDER BY ran_at DESC, id DESC LIMIT ? OFFSET ?",
       )
-      .all();
+      .all(runsPageSize, runsOffset);
 
     const recentCurationRuns = curationRows.map((row) => ({
       id: row.id,
@@ -1134,6 +1285,13 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
       cardsUpdated: row.cards_updated,
       ranAt: row.ran_at,
     }));
+
+    const curationRunsPagination: CurationRunsPaginationDTO = {
+      page: runsPage,
+      pageSize: runsPageSize,
+      total: totalRuns,
+      totalPages,
+    };
 
     return c.json({
       totalCards: totalsRow?.total_cards ?? 0,
@@ -1150,7 +1308,10 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
       },
       domainMastery,
       history14Days,
+      activityHistory,
+      activityRange,
       recentCurationRuns,
+      curationRunsPagination,
     });
   });
 

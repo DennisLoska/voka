@@ -305,6 +305,7 @@ CREATE INDEX IF NOT EXISTS idx_cards_domain_state_due ON cards(domain_id, state,
 CREATE INDEX IF NOT EXISTS idx_cards_state_due ON cards(state, due_at);
 CREATE INDEX IF NOT EXISTS idx_review_logs_card_id ON review_logs(card_id);
 CREATE INDEX IF NOT EXISTS idx_review_logs_reviewed_at ON review_logs(reviewed_at);
+CREATE INDEX IF NOT EXISTS idx_curation_runs_ran_at ON curation_runs(ran_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_card_embeddings_backend ON card_embeddings(backend);
 `;
 
