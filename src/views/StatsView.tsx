@@ -129,7 +129,7 @@ export function StatsView(props: StatsViewProps): JSX.Element {
   const [chartInnerEl, setChartInnerEl] = createSignal<HTMLDivElement | null>(null);
   let runsScrollRef: HTMLDivElement | undefined;
   let restoreBarFocus = false;
-  let lastFailedRequest: { range: CommittedRangeQuery; page: number } | null = null;
+  let lastFailedRequest: { range?: CommittedRangeQuery; page?: number } | null = null;
 
   const presetForQuery = (query: CommittedRangeQuery): ActivityPeriodPreset =>
     query.mode === "custom" ? "custom" : (String(query.days) as ActivityPeriodPreset);
@@ -177,7 +177,10 @@ export function StatsView(props: StatsViewProps): JSX.Element {
           setActiveRangeQuery(targetRange);
           setRunsPage(clampedPage);
         });
-        void loadStats({ range: targetRange, page: clampedPage });
+        void loadStats({
+          ...(override?.range ? { range: override.range } : {}),
+          page: clampedPage,
+        });
         return;
       }
 
@@ -197,7 +200,12 @@ export function StatsView(props: StatsViewProps): JSX.Element {
       props.onDueCountChange?.(data.dueNow);
     } catch (err) {
       if (controller.signal.aborted) return;
-      lastFailedRequest = { range: targetRange, page: targetPage };
+      lastFailedRequest = override
+        ? {
+            ...(override.range ? { range: override.range } : {}),
+            ...(override.page !== undefined ? { page: override.page } : {}),
+          }
+        : {};
       if (periodPreset() !== "custom") {
         setPeriodPreset(presetForQuery(activeRangeQuery()));
       }
