@@ -66,6 +66,7 @@ export interface FitPadding {
 
 export const MIN_RELATIVE_ZOOM = 0.2;
 export const MAX_RELATIVE_ZOOM = 4.0;
+export const DOUBLE_CLICK_ZOOM_FACTOR = 1.75;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 const MAX_SCREEN_NODE_RADIUS = 18;
 
@@ -817,7 +818,9 @@ export function clampCameraPan(
 }
 
 /**
- * Zooms the camera by `factor` anchored at screen point `(anchorX, anchorY)`.
+ * Zooms the camera by `factor` anchored at screen point `(anchorX, anchorY)`,
+ * clamping scale cleanly to `[MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM]` while keeping
+ * the world coordinate under the cursor strictly stationary (0px drift even near edges).
  */
 export function zoomCameraAtPoint(
   camera: CameraTransform,
@@ -825,9 +828,6 @@ export function zoomCameraAtPoint(
   anchorX: number,
   anchorY: number,
   fitScale: number,
-  bounds: WorldBounds,
-  viewportW: number,
-  viewportH: number,
 ): CameraTransform {
   const minScale = Math.max(0.04, fitScale * MIN_RELATIVE_ZOOM);
   const maxScale = Math.max(minScale * 2, fitScale * MAX_RELATIVE_ZOOM);
@@ -836,13 +836,66 @@ export function zoomCameraAtPoint(
   const worldX = (anchorX - camera.tx) / camera.scale;
   const worldY = (anchorY - camera.ty) / camera.scale;
 
-  const next: CameraTransform = {
+  return {
     scale: nextScale,
     tx: anchorX - worldX * nextScale,
     ty: anchorY - worldY * nextScale,
   };
+}
 
-  return clampCameraPan(next, bounds, viewportW, viewportH);
+/**
+ * Interpolates smoothly between `startCamera` and `targetCamera` at progress `t` in [0, 1]
+ * while keeping the world coordinate anchored at `(anchorX, anchorY)` strictly stationary on every frame.
+ */
+export function interpolateZoomAtPoint(
+  startCamera: CameraTransform,
+  targetCamera: CameraTransform,
+  anchorX: number,
+  anchorY: number,
+  t: number,
+): CameraTransform {
+  const clampedT = clamp(t, 0, 1);
+  const eased = 1 - (1 - clampedT) ** 3;
+  const worldX = (anchorX - startCamera.tx) / startCamera.scale;
+  const worldY = (anchorY - startCamera.ty) / startCamera.scale;
+  const scale = startCamera.scale + (targetCamera.scale - startCamera.scale) * eased;
+
+  return {
+    scale,
+    tx: anchorX - worldX * scale,
+    ty: anchorY - worldY * scale,
+  };
+}
+
+/**
+ * Reconciles a manual camera across viewport/canvas resizes so relative zoom stays
+ * bounded within `[MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM]` and the visible world center stays steady.
+ */
+export function reconcileCameraForResize(
+  camera: CameraTransform,
+  prevFitScale: number,
+  nextFitScale: number,
+  prevViewportW: number,
+  prevViewportH: number,
+  nextViewportW: number,
+  nextViewportH: number,
+): CameraTransform {
+  if (prevFitScale <= 0 || nextFitScale <= 0 || camera.scale <= 0) {
+    return camera;
+  }
+  const relZoom = clamp(camera.scale / prevFitScale, MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM);
+  const minScale = Math.max(0.04, nextFitScale * MIN_RELATIVE_ZOOM);
+  const maxScale = Math.max(minScale * 2, nextFitScale * MAX_RELATIVE_ZOOM);
+  const nextScale = clamp(relZoom * nextFitScale, minScale, maxScale);
+
+  const centerWorldX = (prevViewportW * 0.5 - camera.tx) / camera.scale;
+  const centerWorldY = (prevViewportH * 0.5 - camera.ty) / camera.scale;
+
+  return {
+    scale: nextScale,
+    tx: nextViewportW * 0.5 - centerWorldX * nextScale,
+    ty: nextViewportH * 0.5 - centerWorldY * nextScale,
+  };
 }
 
 /**

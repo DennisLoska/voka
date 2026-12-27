@@ -63,6 +63,9 @@ export interface GraphLodInput {
   bridgesOnly: boolean;
   degreeById: ReadonlyMap<number, number>;
   crossDegreeById: ReadonlyMap<number, number>;
+  compactToolbar?: boolean;
+  reservedLeftInset?: number;
+  reservedRightInset?: number;
   formatClusterName?: (name: string) => string;
   measureTextWidth?: (text: string, fontSize: number, fontWeight: number) => number;
 }
@@ -212,6 +215,9 @@ export function computeGraphLod(input: GraphLodInput): GraphLodResult {
     bridgesOnly,
     degreeById,
     crossDegreeById,
+    compactToolbar = viewportW < 768,
+    reservedLeftInset = 0,
+    reservedRightInset = 0,
   } = input;
 
   const measureWidth = input.measureTextWidth ?? estimateLabelWidth;
@@ -225,9 +231,10 @@ export function computeGraphLod(input: GraphLodInput): GraphLodResult {
     return { nodeLabels, clusterLabels, edgeBadges };
   }
 
-  // Reserve top-right zoom/fit toolbar box so labels never hide underneath controls.
-  const toolbarWidth = viewportW < 520 ? 168 : 148;
-  const toolbarHeight = viewportW < 520 ? 70 : 54;
+  // Reserve top-right 4-button toolbar box (zoom in, zoom out, reset/fit, fullscreen)
+  // matching Tailwind md (768px) touch-target sizing so labels never hide underneath controls.
+  const toolbarWidth = compactToolbar ? 228 : 192;
+  const toolbarHeight = compactToolbar ? 70 : 54;
   const reservedUiRects: ScreenRect[] = [
     {
       x: Math.max(0, viewportW - toolbarWidth),
@@ -236,6 +243,22 @@ export function computeGraphLod(input: GraphLodInput): GraphLodResult {
       height: toolbarHeight,
     },
   ];
+  if (reservedLeftInset > 0 && reservedLeftInset < viewportW - 120) {
+    reservedUiRects.push({
+      x: 0,
+      y: 0,
+      width: reservedLeftInset,
+      height: viewportH,
+    });
+  }
+  if (reservedRightInset > 0 && reservedRightInset < viewportW - 120) {
+    reservedUiRects.push({
+      x: Math.max(0, viewportW - reservedRightInset),
+      y: toolbarHeight,
+      width: reservedRightInset,
+      height: Math.max(0, viewportH - toolbarHeight),
+    });
+  }
 
   const projectedById = new Map<number, ProjectedNode>();
   const activeNodes: ProjectedNode[] = [];

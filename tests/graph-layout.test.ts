@@ -3,6 +3,7 @@ import { openDb, upsertDeck } from "../server/db.ts";
 import { getConceptGraph } from "../server/embeddings.ts";
 import type { GraphEdgeDTO, GraphNodeDTO } from "../src/lib/api.ts";
 import {
+  DOUBLE_CLICK_ZOOM_FACTOR,
   MAX_RELATIVE_ZOOM,
   MIN_RELATIVE_ZOOM,
   clampCameraPan,
@@ -10,6 +11,8 @@ import {
   computeGraphWorldLayout,
   computeScreenNodeRadius,
   findNearestNodeAtScreenPoint,
+  interpolateZoomAtPoint,
+  reconcileCameraForResize,
   zoomCameraAtPoint,
   type ProjectedNode,
 } from "../src/lib/graph-layout.ts";
@@ -245,16 +248,7 @@ describe("graph-layout collision-free world layout", () => {
     const worldBeforeX = (anchorX - fit.tx) / fit.scale;
     const worldBeforeY = (anchorY - fit.ty) / fit.scale;
 
-    const zoomed = zoomCameraAtPoint(
-      fit,
-      2.0,
-      anchorX,
-      anchorY,
-      fit.scale,
-      layout.bounds,
-      860,
-      500,
-    );
+    const zoomed = zoomCameraAtPoint(fit, 2.0, anchorX, anchorY, fit.scale);
     expect(zoomed.scale / fit.scale).toBeCloseTo(2.0, 2);
     const screenAfterX = worldBeforeX * zoomed.scale + zoomed.tx;
     const screenAfterY = worldBeforeY * zoomed.scale + zoomed.ty;
@@ -262,8 +256,8 @@ describe("graph-layout collision-free world layout", () => {
     expect(screenAfterY).toBeCloseTo(anchorY, 1);
 
     // Zoom clamps cleanly to [MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM]
-    const minZ = zoomCameraAtPoint(fit, 0.01, 430, 250, fit.scale, layout.bounds, 860, 500);
-    const maxZ = zoomCameraAtPoint(fit, 100, 430, 250, fit.scale, layout.bounds, 860, 500);
+    const minZ = zoomCameraAtPoint(fit, 0.01, 430, 250, fit.scale);
+    const maxZ = zoomCameraAtPoint(fit, 100, 430, 250, fit.scale);
     expect(minZ.scale / fit.scale).toBeCloseTo(MIN_RELATIVE_ZOOM, 2);
     expect(maxZ.scale / fit.scale).toBeCloseTo(MAX_RELATIVE_ZOOM, 2);
 
@@ -302,6 +296,99 @@ describe("graph-layout collision-free world layout", () => {
     expect(findNearestNodeAtScreenPoint(106, 100, projected, 24)?.node.id).toBe(nodes[0]!.id);
     expect(findNearestNodeAtScreenPoint(115, 100, projected, 24)?.node.id).toBe(nodes[1]!.id);
     expect(findNearestNodeAtScreenPoint(200, 200, projected, 24)).toBeNull();
+  });
+
+  test("smooth double-click zoom interpolation keeps cursor world point stationary (including canvas edges) and clamps to max zoom", () => {
+    const { nodes, edges } = makeSyntheticGraph([
+      { slug: "d1", name: "Domain One", color: "blue", count: 24 },
+      { slug: "d2", name: "Domain Two", color: "emerald", count: 24 },
+    ]);
+    const layout = computeGraphWorldLayout(nodes, edges, { mode: "full" });
+    const fit = computeFitCamera(layout.bounds, 960, 540);
+
+    // Test both interior and extreme canvas-edge anchors (e.g. (10, 120) near left edge).
+    for (const anchor of [
+      { x: 310, y: 215 },
+      { x: 10, y: 120 },
+      { x: 945, y: 520 },
+    ]) {
+      const worldBeforeX = (anchor.x - fit.tx) / fit.scale;
+      const worldBeforeY = (anchor.y - fit.ty) / fit.scale;
+
+      let current = fit;
+      for (let click = 0; click < 5; click += 1) {
+        const target = zoomCameraAtPoint(
+          current,
+          DOUBLE_CLICK_ZOOM_FACTOR,
+          anchor.x,
+          anchor.y,
+          fit.scale,
+        );
+
+        let prevScale = current.scale;
+        for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+          const frame = interpolateZoomAtPoint(current, target, anchor.x, anchor.y, t);
+          expect(frame.scale).toBeGreaterThanOrEqual(prevScale - 1e-9);
+          prevScale = frame.scale;
+
+          const screenX = worldBeforeX * frame.scale + frame.tx;
+          const screenY = worldBeforeY * frame.scale + frame.ty;
+          expect(screenX).toBeCloseTo(anchor.x, 4);
+          expect(screenY).toBeCloseTo(anchor.y, 4);
+        }
+
+        // Out-of-range t values clamp cleanly to start and target cameras.
+        const clampedLow = interpolateZoomAtPoint(current, target, anchor.x, anchor.y, -0.5);
+        const clampedHigh = interpolateZoomAtPoint(current, target, anchor.x, anchor.y, 1.5);
+        expect(clampedLow.scale).toBeCloseTo(current.scale, 5);
+        expect(clampedHigh.scale).toBeCloseTo(target.scale, 5);
+
+        current = target;
+      }
+
+      // Repeated double-clicks clamp cleanly at MAX_RELATIVE_ZOOM with 0px anchor drift.
+      expect(current.scale / fit.scale).toBeCloseTo(MAX_RELATIVE_ZOOM, 2);
+      expect(worldBeforeX * current.scale + current.tx).toBeCloseTo(anchor.x, 4);
+      expect(worldBeforeY * current.scale + current.ty).toBeCloseTo(anchor.y, 4);
+    }
+  });
+
+  test("reconcileCameraForResize preserves relative zoom within bounds and keeps world center steady", () => {
+    const { nodes, edges } = makeSyntheticGraph([
+      { slug: "d1", name: "Domain One", color: "blue", count: 15 },
+      { slug: "d2", name: "Domain Two", color: "emerald", count: 15 },
+    ]);
+    const layout = computeGraphWorldLayout(nodes, edges, { mode: "full" });
+    const desktopFit = computeFitCamera(layout.bounds, 976, 540);
+    const mobileFit = computeFitCamera(layout.bounds, 366, 380, {
+      top: 78,
+      right: 28,
+      bottom: 32,
+      left: 28,
+    });
+
+    // Zoom to 400% max zoom on desktop, then resize to mobile.
+    const desktopMax = zoomCameraAtPoint(desktopFit, 10, 400, 220, desktopFit.scale);
+    expect(desktopMax.scale / desktopFit.scale).toBeCloseTo(MAX_RELATIVE_ZOOM, 2);
+
+    const worldCenterBeforeX = (976 * 0.5 - desktopMax.tx) / desktopMax.scale;
+    const worldCenterBeforeY = (540 * 0.5 - desktopMax.ty) / desktopMax.scale;
+
+    const reconciled = reconcileCameraForResize(
+      desktopMax,
+      desktopFit.scale,
+      mobileFit.scale,
+      976,
+      540,
+      366,
+      380,
+    );
+
+    // Relative zoom must remain cleanly at 400% (never exploding to >600%).
+    expect(reconciled.scale / mobileFit.scale).toBeCloseTo(MAX_RELATIVE_ZOOM, 2);
+    // Visible world center must stay centered in the new viewport.
+    expect(worldCenterBeforeX * reconciled.scale + reconciled.tx).toBeCloseTo(366 * 0.5, 4);
+    expect(worldCenterBeforeY * reconciled.scale + reconciled.ty).toBeCloseTo(380 * 0.5, 4);
   });
 });
 
@@ -355,9 +442,6 @@ describe("graph-lod Obsidian zoom LOD and screen-space label collision culling",
             opts.viewportW * 0.5,
             opts.viewportH * 0.5,
             fit.scale,
-            layout.bounds,
-            opts.viewportW,
-            opts.viewportH,
           )
         : fit;
 
@@ -633,6 +717,155 @@ describe("graph-lod Obsidian zoom LOD and screen-space label collision culling",
     });
     expect(lodSearch.nodeLabels.length).toBeGreaterThanOrEqual(1);
     expect(lodSearch.nodeLabels.every((l) => searchMatchIds.has(l.nodeId))).toBe(true);
+  });
+
+  test("reserves 4-button toolbar area and optional right overlay inset so labels never collide", () => {
+    const { nodes, edges } = makeSyntheticGraph([
+      { slug: "alpha", name: "Alpha Domain", color: "blue", count: 12 },
+      { slug: "beta", name: "Beta Domain", color: "emerald", count: 12 },
+    ]);
+    const layout = computeGraphWorldLayout(nodes, edges, { mode: "full" });
+    const viewportW = 960;
+    const viewportH = 540;
+    const fit = computeFitCamera(layout.bounds, viewportW, viewportH);
+    const projected: ProjectedNode[] = nodes.map((node) => {
+      const pos = layout.positions.get(node.id)!;
+      return {
+        node,
+        wx: pos.x,
+        wy: pos.y,
+        worldRadius: pos.worldRadius,
+        sx: pos.x * fit.scale + fit.tx,
+        sy: pos.y * fit.scale + fit.ty,
+        rScreen: computeScreenNodeRadius(pos.worldRadius, fit.scale),
+        dimmed: false,
+      };
+    });
+
+    const rightInset = 336;
+    const lod = computeGraphLod({
+      projectedNodes: projected,
+      visibleEdges: edges,
+      domainClusters: layout.domainClusters,
+      camera: fit,
+      fitScale: fit.scale,
+      viewportW,
+      viewportH,
+      mode: "full",
+      selectedNodeId: null,
+      hoveredNodeId: null,
+      selectedNeighborIds: new Set(),
+      hoveredNeighborIds: new Set(),
+      searchActive: false,
+      searchMatchIds: new Set(),
+      bridgesOnly: false,
+      degreeById: new Map(),
+      crossDegreeById: new Map(),
+      reservedRightInset: rightInset,
+    });
+
+    const toolbarRect: ScreenRect = { x: viewportW - 192, y: 0, width: 192, height: 54 };
+    const overlayRect: ScreenRect = {
+      x: viewportW - rightInset,
+      y: 54,
+      width: rightInset,
+      height: viewportH - 54,
+    };
+
+    for (const rect of [
+      ...lod.clusterLabels.map((c) => c.rect),
+      ...lod.nodeLabels.map((l) => l.rect),
+      ...lod.edgeBadges.map((b) => b.rect),
+    ]) {
+      expect(rectsIntersect(rect, toolbarRect, 0)).toBe(false);
+      expect(rectsIntersect(rect, overlayRect, 0)).toBe(false);
+    }
+
+    const lodLeft = computeGraphLod({
+      projectedNodes: projected,
+      visibleEdges: edges,
+      domainClusters: layout.domainClusters,
+      camera: fit,
+      fitScale: fit.scale,
+      viewportW,
+      viewportH,
+      mode: "full",
+      selectedNodeId: null,
+      hoveredNodeId: null,
+      selectedNeighborIds: new Set(),
+      hoveredNeighborIds: new Set(),
+      searchActive: false,
+      searchMatchIds: new Set(),
+      bridgesOnly: false,
+      degreeById: new Map(),
+      crossDegreeById: new Map(),
+      reservedLeftInset: rightInset,
+    });
+    const leftOverlayRect: ScreenRect = {
+      x: 0,
+      y: 0,
+      width: rightInset,
+      height: viewportH,
+    };
+    for (const rect of [
+      ...lodLeft.clusterLabels.map((c) => c.rect),
+      ...lodLeft.nodeLabels.map((l) => l.rect),
+      ...lodLeft.edgeBadges.map((b) => b.rect),
+    ]) {
+      expect(rectsIntersect(rect, toolbarRect, 0)).toBe(false);
+      expect(rectsIntersect(rect, leftOverlayRect, 0)).toBe(false);
+    }
+
+    // Mid-width mobile/landscape viewport (640px < 768px md breakpoint) must reserve the 44px mobile toolbar (228x70).
+    const compactW = 640;
+    const compactH = 440;
+    const compactFit = computeFitCamera(layout.bounds, compactW, compactH, {
+      top: 78,
+      right: 28,
+      bottom: 32,
+      left: 28,
+    });
+    const compactProjected: ProjectedNode[] = nodes.map((node) => {
+      const pos = layout.positions.get(node.id)!;
+      return {
+        node,
+        wx: pos.x,
+        wy: pos.y,
+        worldRadius: pos.worldRadius,
+        sx: pos.x * compactFit.scale + compactFit.tx,
+        sy: pos.y * compactFit.scale + compactFit.ty,
+        rScreen: computeScreenNodeRadius(pos.worldRadius, compactFit.scale),
+        dimmed: false,
+      };
+    });
+    const compactLod = computeGraphLod({
+      projectedNodes: compactProjected,
+      visibleEdges: edges,
+      domainClusters: layout.domainClusters,
+      camera: compactFit,
+      fitScale: compactFit.scale,
+      viewportW: compactW,
+      viewportH: compactH,
+      mode: "full",
+      selectedNodeId: null,
+      hoveredNodeId: null,
+      selectedNeighborIds: new Set(),
+      hoveredNeighborIds: new Set(),
+      searchActive: false,
+      searchMatchIds: new Set(),
+      bridgesOnly: false,
+      degreeById: new Map(),
+      crossDegreeById: new Map(),
+      compactToolbar: true,
+    });
+    const compactToolbarRect: ScreenRect = { x: compactW - 228, y: 0, width: 228, height: 70 };
+    for (const rect of [
+      ...compactLod.clusterLabels.map((c) => c.rect),
+      ...compactLod.nodeLabels.map((l) => l.rect),
+      ...compactLod.edgeBadges.map((b) => b.rect),
+    ]) {
+      expect(rectsIntersect(rect, compactToolbarRect, 0)).toBe(false);
+    }
   });
 
   test("server-side getConceptGraph produces well-separated coordinates in [0, 1] for dense single domain", async () => {

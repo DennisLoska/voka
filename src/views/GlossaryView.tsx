@@ -322,7 +322,10 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
 
   return (
     <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-      <div class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 pt-4 pb-[calc(var(--pelen-launcher-inset,0px)+1.5rem)] sm:px-6 sm:pt-6">
+      <div
+        data-testid="glossary-page-container"
+        class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 pt-4 pb-[calc(var(--pelen-launcher-inset,0px)+1.5rem)] sm:px-6 sm:pt-6"
+      >
         {/* Header Row */}
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-2.5">

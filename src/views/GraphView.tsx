@@ -6,6 +6,7 @@ import {
   onCleanup,
   onMount,
   Show,
+  untrack,
   type JSX,
 } from "solid-js";
 import { Dynamic } from "solid-js/web";
@@ -17,10 +18,10 @@ import {
   Button,
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   cn,
+  Dialog,
+  DialogContent,
+  DialogTitle,
   EmptyState,
   IconAlert,
   IconArrowRight,
@@ -34,13 +35,17 @@ import {
   IconZoomIn,
   IconZoomOut,
   Input,
-  MetricCard,
+  Kbd,
   Sheet,
   SheetContent,
   SheetTitle,
   Skeleton,
   Slider,
   Switch,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   toast,
 } from "@pelen/kit/ui";
 import type { TutorCardContext } from "../components/CardTutorDrawer.tsx";
@@ -63,7 +68,9 @@ import {
   getDomainIcon,
   IconBookOpen,
   IconLayers,
+  IconMinimize,
   IconNetwork,
+  IconRotateCcw,
   shortenDomainName,
   stateBadgeVariant,
   stateLabel,
@@ -74,7 +81,10 @@ import {
   computeFitCamera,
   computeGraphWorldLayout,
   computeScreenNodeRadius,
+  DOUBLE_CLICK_ZOOM_FACTOR,
   findNearestNodeAtScreenPoint,
+  interpolateZoomAtPoint,
+  reconcileCameraForResize,
   zoomCameraAtPoint,
   type CameraTransform,
   type ProjectedNode,
@@ -87,13 +97,329 @@ export interface GraphViewProps {
   onOpenGlossary: () => void;
   onStudyDomain: (domainSlug: string) => void;
   onOpenTutorForCard?: (card: TutorCardContext) => void;
+  tutorOpen?: boolean;
 }
 
 const DEFAULT_CANVAS_W = 860;
-const DEFAULT_CANVAS_H = 500;
-const INITIAL_DIRECTORY_LIMIT = 48;
-const DIRECTORY_PAGE_SIZE = 48;
-const FIT_PADDING = { top: 44, right: 28, bottom: 32, left: 28 };
+const DEFAULT_CANVAS_H = 520;
+const FIT_PADDING = { top: 48, right: 28, bottom: 32, left: 28 };
+const MOBILE_FIT_TOP_PADDING = 78;
+const DOUBLE_CLICK_ZOOM_DURATION_MS = 200;
+const FOCUS_TAP_DEFER_MS = 240;
+const DOUBLE_CLICK_MAX_SLOP_PX = 8;
+const DOUBLE_CLICK_WINDOW_MS = 500;
+const MD_OVERLAY_INSET = 304;
+const LG_OVERLAY_INSET = 336;
+const INITIAL_BRIDGES_LIMIT = 24;
+const BRIDGES_PAGE_SIZE = 24;
+
+interface SelectedNodeInspectorProps {
+  node: GraphNodeDTO;
+  focusNeighborhood: boolean;
+  inspectLoading: boolean;
+  minSimPercent: number;
+  related: Array<{ node: GraphNodeDTO; edge: GraphEdgeDTO }>;
+  onClearSelection: () => void;
+  onToggleFocus: () => void;
+  onInspectCard: (cardId: number) => void;
+  onStudyDomain: (domainSlug: string) => void;
+  onOpenTutor: (cardId: number) => void;
+  onSelectNeighbor: (nodeId: number) => void;
+  compactHeader?: boolean;
+}
+
+function SelectedNodeInspector(props: SelectedNodeInspectorProps): JSX.Element {
+  return (
+    <div class="flex min-h-0 flex-1 flex-col">
+      <div
+        class={cn(
+          "shrink-0 border-b border-border/70 px-4 pt-3.5 pb-3",
+          props.compactHeader && "pt-3",
+        )}
+      >
+        <div class="mb-1.5 flex items-center justify-between gap-2">
+          <span class="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-[11px] font-medium text-foreground">
+            <span
+              class="size-2 shrink-0 rounded-full"
+              style={{
+                "background-color": getDomainAccentColor(props.node.domainColor),
+              }}
+              aria-hidden="true"
+            />
+            <Dynamic component={getDomainIcon(props.node.domainIcon)} size={12} />
+            <span class="truncate">{shortenDomainName(props.node.domainName)}</span>
+          </span>
+          <div class="flex shrink-0 items-center gap-1">
+            <Badge variant={stateBadgeVariant(props.node.state)} class="text-[11px]">
+              {props.node.mastered ? "Mastered" : stateLabel(props.node.state)}
+            </Badge>
+            <IconButton
+              label="Clear selection"
+              variant="ghost"
+              size="sm"
+              onClick={props.onClearSelection}
+              class="md:size-7"
+            >
+              <IconX size={14} />
+            </IconButton>
+          </div>
+        </div>
+        <h2 class="text-base leading-snug font-semibold tracking-tight text-foreground">
+          {props.node.term}
+        </h2>
+        <p class="mt-1 line-clamp-3 text-xs leading-relaxed text-muted-foreground">
+          {props.node.shortDefinition}
+        </p>
+      </div>
+
+      <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
+        {/* Quick Action Row */}
+        <div class="grid shrink-0 grid-cols-2 gap-1.5">
+          <Button
+            size="sm"
+            variant={props.focusNeighborhood ? "default" : "outline"}
+            onClick={props.onToggleFocus}
+            class="gap-1 text-xs"
+            data-testid="graph-focus-toggle-btn"
+          >
+            <IconEye size={13} />
+            <span>{props.focusNeighborhood ? "Show All" : "Focus"}</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            loading={props.inspectLoading}
+            onClick={() => props.onInspectCard(props.node.id)}
+            class="gap-1 text-xs"
+          >
+            <IconBookOpen size={13} />
+            <span>Inspect Card</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => props.onStudyDomain(props.node.domainSlug)}
+            class="gap-1 text-xs"
+          >
+            <IconLayers size={13} />
+            <span>Study Domain</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => props.onOpenTutor(props.node.id)}
+            class="gap-1 text-xs"
+          >
+            <IconSparkles size={13} />
+            <span>Ask AI</span>
+          </Button>
+        </div>
+
+        {/* Connected Neighbors */}
+        <div class="space-y-2 border-t border-border/70 pt-3">
+          <div class="flex items-center justify-between text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+            <span>Connected Terms</span>
+            <span class="tabular-nums">{props.related.length}</span>
+          </div>
+
+          <Show
+            when={props.related.length > 0}
+            fallback={
+              <p class="text-xs text-muted-foreground">
+                No links above {props.minSimPercent}% similarity. Lower the slider to reveal weaker
+                neighbors.
+              </p>
+            }
+          >
+            <div class="flex flex-col gap-1.5">
+              <For each={props.related}>
+                {({ node: neighbor, edge }) => (
+                  <button
+                    type="button"
+                    onClick={() => props.onSelectNeighbor(neighbor.id)}
+                    class="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/20 px-2.5 py-1.5 text-left transition-colors hover:border-primary/45 hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[38px]"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5">
+                        <span
+                          class="size-2 shrink-0 rounded-full"
+                          style={{
+                            "background-color": getDomainAccentColor(neighbor.domainColor),
+                          }}
+                          aria-hidden="true"
+                        />
+                        <span class="truncate text-xs font-medium text-foreground">
+                          {neighbor.term}
+                        </span>
+                      </div>
+                      <p class="truncate text-[10px] text-muted-foreground">
+                        {shortenDomainName(neighbor.domainName)}
+                      </p>
+                    </div>
+                    <div class="flex shrink-0 items-center gap-1 tabular-nums">
+                      <Show when={edge.crossDomain}>
+                        <Badge variant="info" class="px-1.5 py-0 text-[10px]">
+                          Bridge
+                        </Badge>
+                      </Show>
+                      <Badge variant="secondary" class="px-1.5 py-0 text-[10px]">
+                        {Math.round(edge.similarity * 100)}%
+                      </Badge>
+                    </div>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface CrossDomainBridgesListProps {
+  bridges: Array<{ edge: GraphEdgeDTO; source: GraphNodeDTO; target: GraphNodeDTO }>;
+  totalCount: number;
+  selectedNodeId: number | null;
+  hasDomainFilter: boolean;
+  onSelectTerm: (nodeId: number) => void;
+  onClearDomainFilter: () => void;
+  onShowMore: () => void;
+}
+
+function CrossDomainBridgesList(props: CrossDomainBridgesListProps): JSX.Element {
+  return (
+    <div data-testid="graph-bridges-sidebar" class="flex flex-col gap-2">
+      <Show
+        when={props.bridges.length > 0}
+        fallback={
+          <div class="flex flex-col gap-2.5 py-3">
+            <p class="text-xs leading-relaxed text-muted-foreground">
+              {props.hasDomainFilter
+                ? "Cross-domain bridges connect concepts across multiple domains. Show all domains to inspect bridges."
+                : "Lower the similarity threshold to reveal cross-domain bridges."}
+            </p>
+            <Show when={props.hasDomainFilter}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={props.onClearDomainFilter}
+                class="w-fit"
+              >
+                Show All Domains
+              </Button>
+            </Show>
+          </div>
+        }
+      >
+        <For each={props.bridges}>
+          {({ edge, source, target }) => {
+            const sourceActive = () => props.selectedNodeId === source.id;
+            const targetActive = () => props.selectedNodeId === target.id;
+            return (
+              <div
+                data-testid="graph-bridge-item"
+                class="flex flex-col gap-1.5 rounded-lg border border-border/75 bg-muted/20 p-2.5 transition-colors hover:border-primary/45"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex min-w-0 items-center gap-1 text-[10px] font-medium text-muted-foreground">
+                    <span
+                      class="size-1.5 shrink-0 rounded-full"
+                      style={{
+                        "background-color": getDomainAccentColor(source.domainColor),
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span class="truncate">{shortenDomainName(source.domainName)}</span>
+                    <IconArrowRight size={10} class="shrink-0" aria-hidden="true" />
+                    <span
+                      class="size-1.5 shrink-0 rounded-full"
+                      style={{
+                        "background-color": getDomainAccentColor(target.domainColor),
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span class="truncate">{shortenDomainName(target.domainName)}</span>
+                  </div>
+                  <Badge
+                    variant="info"
+                    class="shrink-0 px-1.5 py-0 text-[10px] tabular-nums"
+                  >
+                    {Math.round(edge.similarity * 100)}%
+                  </Badge>
+                </div>
+
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="graph-bridge-term-btn"
+                    onClick={() => props.onSelectTerm(source.id)}
+                    class={cn(
+                      "flex min-h-[44px] min-w-0 flex-1 items-center gap-1.5 rounded-md border px-2 py-1 text-left text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[32px]",
+                      sourceActive()
+                        ? "border-primary bg-primary/10 text-foreground"
+                        : "border-border/70 bg-card text-foreground hover:border-primary/50 hover:bg-accent/40",
+                    )}
+                  >
+                    <span
+                      class="size-1.5 shrink-0 rounded-full"
+                      style={{
+                        "background-color": getDomainAccentColor(source.domainColor),
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span class="truncate">{source.term}</span>
+                  </button>
+                  <IconArrowRight
+                    size={12}
+                    class="shrink-0 text-primary"
+                    aria-hidden="true"
+                  />
+                  <button
+                    type="button"
+                    data-testid="graph-bridge-term-btn"
+                    onClick={() => props.onSelectTerm(target.id)}
+                    class={cn(
+                      "flex min-h-[44px] min-w-0 flex-1 items-center gap-1.5 rounded-md border px-2 py-1 text-left text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[32px]",
+                      targetActive()
+                        ? "border-primary bg-primary/10 text-foreground"
+                        : "border-border/70 bg-card text-foreground hover:border-primary/50 hover:bg-accent/40",
+                    )}
+                  >
+                    <span
+                      class="size-1.5 shrink-0 rounded-full"
+                      style={{
+                        "background-color": getDomainAccentColor(target.domainColor),
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span class="truncate">{target.term}</span>
+                  </button>
+                </div>
+              </div>
+            );
+          }}
+        </For>
+
+        <Show when={props.totalCount > props.bridges.length}>
+          <div class="pt-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={props.onShowMore}
+              class="w-full text-xs"
+              data-testid="graph-bridges-show-more-btn"
+            >
+              Show more bridges ({props.totalCount - props.bridges.length} remaining)
+            </Button>
+          </div>
+        </Show>
+      </Show>
+    </div>
+  );
+}
 
 export function GraphView(props: GraphViewProps): JSX.Element {
   const [graph, setGraph] = createSignal<GraphResponseDTO | null>(null);
@@ -109,7 +435,24 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   const [hoveredNodeId, setHoveredNodeId] = createSignal<number | null>(null);
   const [focusedNodeId, setFocusedNodeId] = createSignal<number | null>(null);
   const [focusNeighborhood, setFocusNeighborhood] = createSignal(false);
-  const [directoryLimit, setDirectoryLimit] = createSignal(INITIAL_DIRECTORY_LIMIT);
+
+  // Shared CSS-aligned viewport breakpoints (matching Tailwind md: 768px and lg: 1024px)
+  const [isDesktopViewport, setIsDesktopViewport] = createSignal(
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 768px)").matches : true,
+  );
+  const [isLargeViewport, setIsLargeViewport] = createSignal(
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 1024px)").matches : true,
+  );
+
+  // Fullscreen modal dialog + fullscreen right sidebar state
+  const [isFullscreen, setIsFullscreen] = createSignal(false);
+  const [fullscreenSidebarTab, setFullscreenSidebarTab] = createSignal<"selected" | "bridges">(
+    "bridges",
+  );
+  const [bridgesLimit, setBridgesLimit] = createSignal(INITIAL_BRIDGES_LIMIT);
+
+  // Adaptive side ("right" | "left") for the normal-view desktop floating overlay so it never covers the selected node.
+  const [normalOverlaySide, setNormalOverlaySide] = createSignal<"right" | "left">("right");
 
   // World-aware camera transform (null means auto-fitted to current layout)
   const [manualCamera, setManualCamera] = createSignal<CameraTransform | null>(null);
@@ -128,9 +471,25 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   let tutorAbort: AbortController | null = null;
   let canvasResizeObserver: ResizeObserver | null = null;
   let wheelCleanup: (() => void) | null = null;
+  let zoomAnimFrame: number | null = null;
+  let pendingFocusTapTimer: ReturnType<typeof setTimeout> | null = null;
+  let suppressedEscapeEvent: KeyboardEvent | null = null;
   let disposed = false;
   let svgEl: SVGSVGElement | undefined;
+  let normalFullscreenBtnRef: HTMLButtonElement | undefined;
+  let fullscreenExitBtnRef: HTMLButtonElement | undefined;
   let initializedThreshold = false;
+
+  // Track recent single-tap in viewport coordinates + resolved node identity so double-click
+  // never discards nearby distinct-node taps and never mutates Focus layout before dblclick.
+  let lastTap: {
+    clientX: number;
+    clientY: number;
+    time: number;
+    hitNodeId: number | null;
+  } | null = null;
+  let suppressNextDblClick = false;
+  let prevResizeMetrics: { width: number; height: number; fitScale: number } | null = null;
 
   // Unified pointer state supporting single-pointer pan/tap AND 2-finger pinch-zoom
   const activePointers = new Map<number, { x: number; y: number }>();
@@ -148,6 +507,56 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     originCamera: CameraTransform;
   } | null = null;
 
+  const cancelZoomAnimation = () => {
+    if (zoomAnimFrame !== null && typeof cancelAnimationFrame !== "undefined") {
+      cancelAnimationFrame(zoomAnimFrame);
+      zoomAnimFrame = null;
+    }
+  };
+
+  const cancelPendingFocusTap = () => {
+    if (pendingFocusTapTimer !== null) {
+      clearTimeout(pendingFocusTapTimer);
+      pendingFocusTapTimer = null;
+    }
+  };
+
+  const restoreFullscreenTriggerFocus = () => {
+    queueMicrotask(() => {
+      if (!disposed && !isFullscreen() && !props.tutorOpen) {
+        normalFullscreenBtnRef?.focus({ preventScroll: true });
+      }
+    });
+  };
+
+  const setFullscreenMode = (next: boolean, restoreFocus = true) => {
+    if (isFullscreen() === next) return;
+    cancelZoomAnimation();
+    cancelPendingFocusTap();
+    setHoveredNodeId(null);
+    activePointers.clear();
+    dragGesture = null;
+    pinchGesture = null;
+    setDragging(false);
+    lastTap = null;
+    suppressNextDblClick = false;
+
+    setIsFullscreen(next);
+    setManualCamera(null);
+    if (next) {
+      setFullscreenSidebarTab(selectedNode() ? "selected" : "bridges");
+    } else if (restoreFocus) {
+      restoreFullscreenTriggerFocus();
+    }
+  };
+
+  const clearSelection = () => {
+    cancelPendingFocusTap();
+    setSelectedNodeId(null);
+    setFocusNeighborhood(false);
+    setFullscreenSidebarTab("bridges");
+  };
+
   const loadGraph = async (syncThreshold = false) => {
     loadAbort?.abort();
     const controller = new AbortController();
@@ -163,6 +572,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       );
       if (controller.signal.aborted) return;
       setGraph(data);
+      cancelZoomAnimation();
+      cancelPendingFocusTap();
       setManualCamera(null);
 
       if (syncThreshold || !initializedThreshold) {
@@ -178,13 +589,13 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       const initialFocus = props.initialFocusCardId;
       if (initialFocus && data.nodes.some((n) => n.id === initialFocus)) {
         setSelectedNodeId(initialFocus);
+        setFullscreenSidebarTab("selected");
         props.onClearInitialFocus?.();
       } else if (
         selectedNodeId() !== null &&
         !data.nodes.some((n) => n.id === selectedNodeId())
       ) {
-        setSelectedNodeId(null);
-        setFocusNeighborhood(false);
+        clearSelection();
       }
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -198,6 +609,69 @@ export function GraphView(props: GraphViewProps): JSX.Element {
 
   onMount(() => {
     void loadGraph(true);
+
+    if (typeof window !== "undefined") {
+      const mdMedia = window.matchMedia("(min-width: 768px)");
+      const lgMedia = window.matchMedia("(min-width: 1024px)");
+      setIsDesktopViewport(mdMedia.matches);
+      setIsLargeViewport(lgMedia.matches);
+      const onMdChange = (event: MediaQueryListEvent) => setIsDesktopViewport(event.matches);
+      const onLgChange = (event: MediaQueryListEvent) => setIsLargeViewport(event.matches);
+      mdMedia.addEventListener("change", onMdChange);
+      lgMedia.addEventListener("change", onLgChange);
+      onCleanup(() => {
+        mdMedia.removeEventListener("change", onMdChange);
+        lgMedia.removeEventListener("change", onLgChange);
+      });
+    }
+
+    // Capture-phase listener records Escape events while a higher-priority overlay
+    // (ChatSidebar, fullscreen Dialog, or inspectCard Sheet) is open. Because ChatSidebar
+    // closes synchronously on document bubble without calling preventDefault(), checking
+    // props.tutorOpen only in the window bubble listener would arrive too late.
+    const handleGlobalKeyDownCapture = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (props.tutorOpen || isFullscreen() || inspectCard() !== null) {
+        suppressedEscapeEvent = event;
+      }
+    };
+
+    // Normal-view Escape dismisses the floating inspector only when no overlay handled it.
+    const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (event === suppressedEscapeEvent) {
+        suppressedEscapeEvent = null;
+        return;
+      }
+      if (
+        event.defaultPrevented ||
+        isFullscreen() ||
+        inspectCard() !== null ||
+        props.tutorOpen
+      ) {
+        return;
+      }
+
+      if (selectedNode() !== null) {
+        const active = document.activeElement;
+        if (
+          active instanceof HTMLInputElement ||
+          active instanceof HTMLTextAreaElement ||
+          active instanceof HTMLSelectElement
+        ) {
+          return;
+        }
+        event.preventDefault();
+        clearSelection();
+      }
+    };
+
+    window.addEventListener("keydown", handleGlobalKeyDownCapture, true);
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    onCleanup(() => {
+      window.removeEventListener("keydown", handleGlobalKeyDownCapture, true);
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+    });
   });
 
   createEffect(() => {
@@ -207,6 +681,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       setSelectedNodeId(focusId);
       setSelectedDomain("");
       setFocusNeighborhood(false);
+      setFullscreenSidebarTab("selected");
+      cancelZoomAnimation();
       setManualCamera(null);
       props.onClearInitialFocus?.();
     }
@@ -214,6 +690,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
 
   onCleanup(() => {
     disposed = true;
+    cancelZoomAnimation();
+    cancelPendingFocusTap();
     loadAbort?.abort();
     inspectAbort?.abort();
     tutorAbort?.abort();
@@ -289,6 +767,10 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     tutorAbort = controller;
     const cachedCard = inspectCard()?.id === cardId ? inspectCard()! : null;
     closeInspectSheet();
+    // Exit fullscreen so the z-40 ChatSidebar renders cleanly above the page.
+    if (isFullscreen()) {
+      setFullscreenMode(false, false);
+    }
     try {
       const full = cachedCard ?? (await fetchCardById(cardId, controller.signal));
       if (disposed || controller.signal.aborted) return;
@@ -309,6 +791,13 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   };
 
   const thresholdRatio = createMemo(() => (minSimPercent()[0] ?? 12) / 100);
+
+  // Reset bridges pagination whenever domain scope or similarity threshold changes.
+  createEffect(() => {
+    selectedDomain();
+    thresholdRatio();
+    setBridgesLimit(INITIAL_BRIDGES_LIMIT);
+  });
 
   const nodeById = createMemo(() => {
     const map = new Map<number, GraphNodeDTO>();
@@ -333,10 +822,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     const allowed = domainScopedNodeIds();
     const minSim = thresholdRatio();
     return (graph()?.edges ?? []).filter(
-      (e) =>
-        e.similarity >= minSim &&
-        allowed.has(e.source) &&
-        allowed.has(e.target),
+      (e) => e.similarity >= minSim && allowed.has(e.source) && allowed.has(e.target),
     );
   });
 
@@ -407,19 +893,13 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     const matches = new Set<number>();
     if (!q) return matches;
     for (const node of domainScopedNodes()) {
-      const hay = `${node.term} ${node.shortDefinition} ${node.domainName} ${node.tags.join(" ")}`.toLowerCase();
+      const hay =
+        `${node.term} ${node.shortDefinition} ${node.domainName} ${node.tags.join(" ")}`.toLowerCase();
       if (hay.includes(q)) {
         matches.add(node.id);
       }
     }
     return matches;
-  });
-
-  // Reset directory pagination when search or domain filter changes.
-  createEffect(() => {
-    searchQuery();
-    selectedDomain();
-    setDirectoryLimit(INITIAL_DIRECTORY_LIMIT);
   });
 
   // Visible nodes & edges accounting for optional "Focus neighborhood" mode.
@@ -462,10 +942,6 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     return map;
   });
 
-  const visibleBridgeCount = createMemo(
-    () => visibleEdges().filter((e) => e.crossDomain).length,
-  );
-
   const visibleBridgeNodeIds = createMemo(() => {
     const ids = new Set<number>();
     for (const edge of visibleEdges()) {
@@ -481,7 +957,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   const worldLayout = createMemo(() =>
     computeGraphWorldLayout(visibleNodes(), visibleEdges(), {
       mode: isFocusModeActive() ? "focus" : "full",
-      focusNodeId: isFocusModeActive() ? selectedNode()?.id ?? null : null,
+      focusNodeId: isFocusModeActive() ? (selectedNode()?.id ?? null) : null,
       degreeById: visibleDegreeById(),
     }),
   );
@@ -493,26 +969,69 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     if (isFocusModeActive()) {
       selectedNode()?.id;
     }
+    cancelZoomAnimation();
+    cancelPendingFocusTap();
     setManualCamera(null);
   });
 
-  const fitCamera = createMemo(() =>
-    computeFitCamera(
-      worldLayout().bounds,
-      canvasSize().width,
-      canvasSize().height,
-      FIT_PADDING,
-    ),
+  // Shared breakpoint matching CSS `md:` (768px) and `lg:` (1024px) overlay width.
+  const hasDesktopNormalOverlay = createMemo(
+    () => !isFullscreen() && selectedNode() !== null && isDesktopViewport(),
+  );
+  const overlayInsetPx = createMemo(() =>
+    isLargeViewport() ? LG_OVERLAY_INSET : MD_OVERLAY_INSET,
   );
 
-  const effectiveCamera = createMemo(() => {
-    const custom = manualCamera();
-    if (!custom) return fitCamera();
-    return clampCameraPan(
-      custom,
-      worldLayout().bounds,
-      canvasSize().width,
-      canvasSize().height,
+  const fitCamera = createMemo(() => {
+    const basePadding = {
+      ...FIT_PADDING,
+      top: !isDesktopViewport() ? MOBILE_FIT_TOP_PADDING : FIT_PADDING.top,
+    };
+    const inset = overlayInsetPx();
+    const padding =
+      isFocusModeActive() && hasDesktopNormalOverlay()
+        ? normalOverlaySide() === "left"
+          ? { ...basePadding, left: basePadding.left + inset }
+          : { ...basePadding, right: basePadding.right + inset }
+        : basePadding;
+    return computeFitCamera(worldLayout().bounds, canvasSize().width, canvasSize().height, padding);
+  });
+
+  // Return exact anchored manual camera directly (pan constraints are applied during pan gestures,
+  // preserving 0px cursor-anchor drift during double-click and wheel zoom even near canvas edges).
+  const effectiveCamera = createMemo(() => manualCamera() ?? fitCamera());
+
+  // Reconcile manual camera scale across viewport/canvas resizes and breakpoint padding changes
+  // so relative zoom stays within [MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM] and world center stays steady.
+  createEffect(() => {
+    const size = canvasSize();
+    const nextFitScale = fitCamera().scale;
+    const prev = prevResizeMetrics;
+    prevResizeMetrics = { width: size.width, height: size.height, fitScale: nextFitScale };
+
+    if (!prev) return;
+    if (
+      prev.width === size.width &&
+      prev.height === size.height &&
+      Math.abs(prev.fitScale - nextFitScale) < 1e-6
+    ) {
+      return;
+    }
+
+    const currentManual = untrack(manualCamera);
+    if (!currentManual) return;
+
+    cancelZoomAnimation();
+    setManualCamera(
+      reconcileCameraForResize(
+        currentManual,
+        prev.fitScale,
+        nextFitScale,
+        prev.width,
+        prev.height,
+        size.width,
+        size.height,
+      ),
     );
   });
 
@@ -600,6 +1119,26 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     return map;
   });
 
+  // Reconcile desktop overlay side whenever selection, viewport size, or fullscreen state changes
+  // (including initialFocusCardId, exiting fullscreen, or resizing across 768px/1024px).
+  createEffect(() => {
+    if (!hasDesktopNormalOverlay() || isFocusModeActive()) return;
+    const sel = selectedNode();
+    if (!sel) return;
+    const width = canvasSize().width;
+    const inset = overlayInsetPx();
+    const pos = worldLayout().positions.get(sel.id);
+    if (!pos) return;
+    const cam = effectiveCamera();
+    const sx = pos.x * cam.scale + cam.tx;
+    const currentSide = untrack(normalOverlaySide);
+    if (currentSide === "right" && sx > width - inset - 24) {
+      setNormalOverlaySide("left");
+    } else if (currentSide === "left" && sx < inset + 24) {
+      setNormalOverlaySide("right");
+    }
+  });
+
   const highlightedVisibleEdges = createMemo(() =>
     visibleEdges().filter((edge) => isEdgeHighlighted(edge)),
   );
@@ -631,16 +1170,21 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       bridgesOnly: bridgesOnly(),
       degreeById: visibleDegreeById(),
       crossDegreeById: visibleCrossDegreeById(),
+      compactToolbar: !isDesktopViewport(),
+      reservedLeftInset:
+        hasDesktopNormalOverlay() && normalOverlaySide() === "left" ? overlayInsetPx() : 0,
+      reservedRightInset:
+        hasDesktopNormalOverlay() && normalOverlaySide() === "right" ? overlayInsetPx() : 0,
       formatClusterName: shortenDomainName,
     }),
   );
 
-  // Top cross-domain bridge pairs for discovery when no node is selected.
-  const topBridges = createMemo(() => {
+  // Sorted cross-domain bridge pairs for the Fullscreen Cross-Domain Bridges sidebar.
+  const allCrossDomainBridges = createMemo(() => {
     const map = nodeById();
     return thresholdEdges()
       .filter((e) => e.crossDomain)
-      .slice(0, 6)
+      .sort((a, b) => b.similarity - a.similarity)
       .map((edge) => ({
         edge,
         source: map.get(edge.source)!,
@@ -648,6 +1192,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       }))
       .filter((item) => Boolean(item.source && item.target));
   });
+
+  const visibleBridges = createMemo(() => allCrossDomainBridges().slice(0, bridgesLimit()));
 
   const selectedRelatedFromGraph = createMemo(() => {
     const sel = selectedNode();
@@ -661,50 +1207,79 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       .filter((item) => Boolean(item.node));
   });
 
-  // Sorted accessible concept directory list.
-  const directoryNodes = createMemo(() => {
-    const adj = adjacencyByNodeId();
-    const q = searchQuery();
-    const matches = searchMatchIds();
-    const base = q ? domainScopedNodes().filter((n) => matches.has(n.id)) : domainScopedNodes();
-    return [...base].sort((a, b) => {
-      const degA = adj.get(a.id)?.length ?? 0;
-      const degB = adj.get(b.id)?.length ?? 0;
-      const bridgeA = (adj.get(a.id) ?? []).filter((x) => x.edge.crossDomain).length;
-      const bridgeB = (adj.get(b.id) ?? []).filter((x) => x.edge.crossDomain).length;
-      return bridgeB - bridgeA || degB - degA || a.term.localeCompare(b.term);
-    });
-  });
-
-  const visibleDirectoryNodes = createMemo(() =>
-    directoryNodes().slice(0, directoryLimit()),
-  );
-
   // Camera zoom & fit controls
   const zoomAtPoint = (factor: number, anchorX: number, anchorY: number) => {
+    cancelZoomAnimation();
     const next = zoomCameraAtPoint(
       effectiveCamera(),
       factor,
       anchorX,
       anchorY,
       fitCamera().scale,
-      worldLayout().bounds,
-      canvasSize().width,
-      canvasSize().height,
     );
     setManualCamera(next);
   };
 
+  const smoothZoomAtPoint = (factor: number, anchorX: number, anchorY: number) => {
+    cancelZoomAnimation();
+    const startCamera = effectiveCamera();
+    const targetCamera = zoomCameraAtPoint(
+      startCamera,
+      factor,
+      anchorX,
+      anchorY,
+      fitCamera().scale,
+    );
+    if (Math.abs(targetCamera.scale - startCamera.scale) < 1e-4) {
+      return;
+    }
+
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (prefersReducedMotion || typeof requestAnimationFrame === "undefined") {
+      setManualCamera(targetCamera);
+      return;
+    }
+
+    const startTime = performance.now();
+    const step = (now: number) => {
+      if (disposed) {
+        zoomAnimFrame = null;
+        return;
+      }
+      const progress = clamp((now - startTime) / DOUBLE_CLICK_ZOOM_DURATION_MS, 0, 1);
+      const next = interpolateZoomAtPoint(
+        startCamera,
+        targetCamera,
+        anchorX,
+        anchorY,
+        progress,
+      );
+      setManualCamera(next);
+      if (progress < 1) {
+        zoomAnimFrame = requestAnimationFrame(step);
+      } else {
+        zoomAnimFrame = null;
+      }
+    };
+    zoomAnimFrame = requestAnimationFrame(step);
+  };
+
   const handleZoomBy = (factor: number) => {
+    cancelPendingFocusTap();
     const { width, height } = canvasSize();
     zoomAtPoint(factor, width * 0.5, height * 0.5);
   };
 
   const handleFitView = () => {
+    cancelZoomAnimation();
+    cancelPendingFocusTap();
     setManualCamera(null);
   };
 
   const selectNode = (id: number) => {
+    cancelPendingFocusTap();
     // Capture membership before synchronous SolidJS signal updates recompute visibleNodeIdSet.
     const inDomainScope = domainScopedNodeIds().has(id);
     const wasVisible = visibleNodeIdSet().has(id);
@@ -716,6 +1291,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       setFocusNeighborhood(false);
     }
     setSelectedNodeId(id);
+    setFullscreenSidebarTab("selected");
   };
 
   const getSvgLocalPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
@@ -732,6 +1308,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     if (event.pointerType === "mouse" && event.button !== 0) return;
     const pt = getSvgLocalPoint(event.clientX, event.clientY);
     if (!pt || !svgEl) return;
+
+    cancelZoomAnimation();
 
     try {
       svgEl.setPointerCapture(event.pointerId);
@@ -751,6 +1329,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       pinchGesture = null;
       setDragging(true);
     } else if (activePointers.size === 2) {
+      cancelPendingFocusTap();
       const [p1, p2] = [...activePointers.values()];
       if (p1 && p2) {
         setHoveredNodeId(null);
@@ -786,9 +1365,6 @@ export function GraphView(props: GraphViewProps): JSX.Element {
         pinchGesture.initialMidX,
         pinchGesture.initialMidY,
         fitCamera().scale,
-        worldLayout().bounds,
-        canvasSize().width,
-        canvasSize().height,
       );
       const panned = clampCameraPan(
         {
@@ -810,6 +1386,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       if (Math.hypot(dx, dy) > 6) {
         if (!dragGesture.moved) {
           setHoveredNodeId(null);
+          cancelPendingFocusTap();
         }
         dragGesture.moved = true;
       }
@@ -830,7 +1407,9 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     }
   };
 
-  const cleanupPointer = (event: PointerEvent): {
+  const cleanupPointer = (
+    event: PointerEvent,
+  ): {
     pt: { x: number; y: number } | null;
     wasSingleTap: boolean;
   } => {
@@ -879,23 +1458,87 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   const handlePointerUp = (event: PointerEvent) => {
     const { pt, wasSingleTap } = cleanupPointer(event);
     if (wasSingleTap && pt) {
-      // Nearest-node hit resolution gives >= 44px mobile touch targets without neighbor tap stealing.
+      const now = performance.now();
+      // Resolve hit identity BEFORE checking double-click so rapid taps on distinct nearby
+      // nodes (e.g. 10-18px apart in dense graphs) are never swallowed as a double-click.
       const hit = findNearestNodeAtScreenPoint(pt.x, pt.y, projectedNodes(), 24);
-      if (hit) {
-        selectNode(hit.node.id);
-      } else {
-        setSelectedNodeId(null);
-        setFocusNeighborhood(false);
+      const hitNodeId = hit?.node.id ?? null;
+
+      const tapDelta = lastTap
+        ? Math.hypot(event.clientX - lastTap.clientX, event.clientY - lastTap.clientY)
+        : Number.POSITIVE_INFINITY;
+      const isWithinDoubleClickWindow = lastTap !== null && now - lastTap.time < DOUBLE_CLICK_WINDOW_MS;
+      const isSameTargetDoubleClick =
+        isWithinDoubleClickWindow &&
+        tapDelta <= DOUBLE_CLICK_MAX_SLOP_PX &&
+        hitNodeId === lastTap?.hitNodeId;
+
+      if (isSameTargetDoubleClick) {
+        // Second click of the same double-click gesture: cancel any deferred Focus-mode
+        // layout shift and leave selection/camera untouched so dblclick zooms at exact anchor.
+        cancelPendingFocusTap();
+        suppressNextDblClick = false;
+        lastTap = null;
+        return;
       }
+
+      suppressNextDblClick = isWithinDoubleClickWindow;
+      lastTap = { clientX: event.clientX, clientY: event.clientY, time: now, hitNodeId };
+      cancelPendingFocusTap();
+
+      if (isFocusModeActive()) {
+        // In Focus mode, clicking a different neighbor or empty space changes worldLayout() and
+        // resets the camera. Defer briefly so a double-click cancels it and zooms cleanly on
+        // the original layout & cursor anchor with 0px drift.
+        if (hitNodeId !== null && hitNodeId === selectedNodeId()) {
+          return;
+        }
+        pendingFocusTapTimer = setTimeout(() => {
+          pendingFocusTapTimer = null;
+          if (disposed) return;
+          if (hitNodeId !== null) {
+            selectNode(hitNodeId);
+          } else {
+            clearSelection();
+          }
+        }, FOCUS_TAP_DEFER_MS);
+        return;
+      }
+
+      if (hitNodeId !== null) {
+        selectNode(hitNodeId);
+      } else {
+        clearSelection();
+      }
+    } else {
+      cancelPendingFocusTap();
+      lastTap = null;
+      suppressNextDblClick = false;
     }
   };
 
   const handlePointerCancel = (event: PointerEvent) => {
     cleanupPointer(event);
+    cancelPendingFocusTap();
+    lastTap = null;
+    suppressNextDblClick = false;
+  };
+
+  const handleDblClick = (event: MouseEvent) => {
+    cancelPendingFocusTap();
+    if (suppressNextDblClick) {
+      suppressNextDblClick = false;
+      return;
+    }
+    const pt = getSvgLocalPoint(event.clientX, event.clientY);
+    if (!pt) return;
+    event.preventDefault();
+    smoothZoomAtPoint(DOUBLE_CLICK_ZOOM_FACTOR, pt.x, pt.y);
   };
 
   const handleWheel = (event: WheelEvent) => {
     event.preventDefault();
+    cancelPendingFocusTap();
     setHoveredNodeId(null);
     const pt = getSvgLocalPoint(event.clientX, event.clientY);
     const factor = event.deltaY < 0 ? 1.14 : 0.88;
@@ -904,6 +1547,28 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     } else {
       handleZoomBy(factor);
     }
+  };
+
+  const bindSvgElement = (el: SVGSVGElement) => {
+    svgEl = el;
+    canvasResizeObserver?.disconnect();
+    wheelCleanup?.();
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setCanvasSize({
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        });
+      }
+    };
+    updateSize();
+    if (typeof ResizeObserver !== "undefined") {
+      canvasResizeObserver = new ResizeObserver(updateSize);
+      canvasResizeObserver.observe(el);
+    }
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    wheelCleanup = () => el.removeEventListener("wheel", handleWheel);
   };
 
   const backendLabel = createMemo(() =>
@@ -919,9 +1584,506 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     return { same: 0.36, bridge: 0.64 };
   });
 
+  const activeFullscreenTab = createMemo<"selected" | "bridges">(() =>
+    selectedNode() && fullscreenSidebarTab() === "selected" ? "selected" : "bridges",
+  );
+
+  const renderCanvasColumn = (inFullscreen: boolean): JSX.Element => (
+    <div
+      class={cn(
+        "flex min-w-0 flex-col bg-card",
+        inFullscreen && "min-h-0 flex-1 overflow-hidden",
+      )}
+    >
+      {/* Dedicated Focus Neighborhood Banner (never overlaps toolbar on mobile) */}
+      <Show when={isFocusModeActive() && selectedNode()}>
+        {(sel) => (
+          <div
+            data-testid="graph-focus-banner"
+            class="flex flex-wrap items-center justify-between gap-2 border-b border-primary/30 bg-primary/10 px-3.5 py-2 text-xs"
+          >
+            <span class="min-w-0 truncate font-medium text-foreground">
+              Focused neighborhood: {sel().term} ({selectedRelatedFromGraph().length} connected)
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setFocusNeighborhood(false)}
+              class="min-h-[44px] shrink-0 px-3 text-xs md:min-h-[30px]"
+              data-testid="graph-show-all-btn"
+            >
+              Show all
+            </Button>
+          </div>
+        )}
+      </Show>
+
+      <div class={cn("relative bg-card", inFullscreen && "flex min-h-0 flex-1 flex-col")}>
+        {/* 4 Canvas Toolbar Buttons: Zoom In, Zoom Out, Reset/Fit, Fullscreen Toggle */}
+        <div
+          class="absolute top-3 right-3 z-10 flex items-center gap-1 rounded-lg border border-border bg-card/90 p-1 shadow-sm backdrop-blur-sm"
+          role="group"
+          aria-label="Graph zoom controls"
+        >
+          <IconButton
+            label="Zoom in"
+            variant="ghost"
+            size="sm"
+            onClick={() => handleZoomBy(1.28)}
+            data-testid="graph-zoom-in-btn"
+          >
+            <IconZoomIn size={15} />
+          </IconButton>
+          <IconButton
+            label="Zoom out"
+            variant="ghost"
+            size="sm"
+            onClick={() => handleZoomBy(0.78)}
+            data-testid="graph-zoom-out-btn"
+          >
+            <IconZoomOut size={15} />
+          </IconButton>
+          <IconButton
+            label="Reset and fit graph to view"
+            variant="ghost"
+            size="sm"
+            onClick={handleFitView}
+            data-testid="graph-fit-view-btn"
+          >
+            <IconRotateCcw size={14} />
+          </IconButton>
+          <IconButton
+            ref={(el: HTMLButtonElement) => {
+              if (!inFullscreen) {
+                normalFullscreenBtnRef = el;
+              }
+            }}
+            label={inFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            aria-pressed={inFullscreen}
+            variant="ghost"
+            size="sm"
+            onClick={() => setFullscreenMode(!inFullscreen)}
+            data-testid="graph-fullscreen-btn"
+          >
+            <Show when={inFullscreen} fallback={<IconMaximize size={14} />}>
+              <IconMinimize size={14} />
+            </Show>
+          </IconButton>
+        </div>
+
+        <svg
+          ref={bindSvgElement}
+          data-testid="concept-graph-canvas"
+          data-camera-scale={effectiveCamera().scale.toFixed(6)}
+          data-camera-tx={effectiveCamera().tx.toFixed(2)}
+          data-camera-ty={effectiveCamera().ty.toFixed(2)}
+          viewBox={`0 0 ${canvasSize().width} ${canvasSize().height}`}
+          role="img"
+          aria-label={`Semantic concept graph showing ${visibleNodes().length} concepts and ${visibleEdges().length} semantic connections`}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onPointerLeave={() => setHoveredNodeId(null)}
+          onDblClick={handleDblClick}
+          class={cn(
+            "block w-full touch-none select-none",
+            inFullscreen ? "min-h-0 flex-1" : "h-[380px] sm:h-[490px] lg:h-[540px]",
+            dragging() ? "cursor-grabbing" : "cursor-grab",
+          )}
+        >
+          <defs>
+            <pattern
+              id={inFullscreen ? "voka-graph-grid-fs" : "voka-graph-grid"}
+              width="28"
+              height="28"
+              patternUnits="userSpaceOnUse"
+            >
+              <circle cx="14" cy="14" r="1" fill="var(--border)" opacity="0.45" />
+            </pattern>
+          </defs>
+
+          <rect
+            x="0"
+            y="0"
+            width={canvasSize().width}
+            height={canvasSize().height}
+            fill={inFullscreen ? "url(#voka-graph-grid-fs)" : "url(#voka-graph-grid)"}
+          />
+
+          {/* Layer 1: Semantic Edges */}
+          <g data-testid="graph-edges-layer">
+            <For each={visibleEdges()}>
+              {(edge) => {
+                const endpoints = () => {
+                  const s = projectedById().get(edge.source);
+                  const d = projectedById().get(edge.target);
+                  return s && d ? { src: s, dst: d } : null;
+                };
+                const highlighted = () => isEdgeHighlighted(edge);
+                const dimmed = () => isEdgeDimmed(edge);
+                const strokeWidth = () => {
+                  const denseScale =
+                    visibleEdges().length > 160
+                      ? 0.72
+                      : visibleEdges().length > 90
+                        ? 0.85
+                        : 1.05;
+                  return denseScale + Math.min(0.65, edge.similarity * 1.1);
+                };
+                const strokeOpacity = () => {
+                  if (highlighted()) return 0;
+                  if (dimmed()) return 0.05;
+                  const base = edgeBaseOpacity();
+                  return edge.crossDomain ? base.bridge : base.same;
+                };
+
+                return (
+                  <Show when={endpoints()}>
+                    {(pair) => (
+                      <line
+                        data-testid="graph-edge"
+                        data-cross-domain={edge.crossDomain ? "true" : "false"}
+                        data-highlighted={highlighted() ? "true" : "false"}
+                        x1={pair().src.sx}
+                        y1={pair().src.sy}
+                        x2={pair().dst.sx}
+                        y2={pair().dst.sy}
+                        stroke={
+                          edge.crossDomain ? "var(--primary)" : "var(--muted-foreground)"
+                        }
+                        stroke-width={strokeWidth()}
+                        stroke-opacity={strokeOpacity()}
+                        stroke-dasharray={edge.crossDomain ? "5 4" : undefined}
+                        stroke-linecap="round"
+                      />
+                    )}
+                  </Show>
+                );
+              }}
+            </For>
+
+            <For each={highlightedVisibleEdges()}>
+              {(edge) => {
+                const endpoints = () => {
+                  const s = projectedById().get(edge.source);
+                  const d = projectedById().get(edge.target);
+                  return s && d ? { src: s, dst: d } : null;
+                };
+                const strokeWidth = () => 1.7 + Math.min(1.3, edge.similarity * 2.4);
+
+                return (
+                  <Show when={endpoints()}>
+                    {(pair) => (
+                      <line
+                        class="pointer-events-none"
+                        x1={pair().src.sx}
+                        y1={pair().src.sy}
+                        x2={pair().dst.sx}
+                        y2={pair().dst.sy}
+                        stroke={edge.crossDomain ? "var(--primary)" : "var(--foreground)"}
+                        stroke-width={strokeWidth()}
+                        stroke-opacity="0.9"
+                        stroke-dasharray={edge.crossDomain ? "5 4" : undefined}
+                        stroke-linecap="round"
+                      />
+                    )}
+                  </Show>
+                );
+              }}
+            </For>
+          </g>
+
+          {/* Layer 2: Concept Nodes */}
+          <g data-testid="graph-nodes-layer">
+            <For each={visibleNodes()}>
+              {(node) => {
+                const projected = () => projectedById().get(node.id);
+                const sx = () => projected()?.sx ?? 0;
+                const sy = () => projected()?.sy ?? 0;
+                const rScreen = () => projected()?.rScreen ?? 6;
+                const dimmed = () => projected()?.dimmed ?? false;
+                const isSelected = () => selectedNodeId() === node.id;
+                const isHovered = () => activeHoveredNodeId() === node.id;
+                const isFocused = () => focusedNodeId() === node.id;
+                const isNeighbor = () =>
+                  selectedNeighborIds().has(node.id) ||
+                  (selectedNodeId() === null && hoveredNeighborIds().has(node.id));
+                const hasVisibleBridge = () => visibleBridgeNodeIds().has(node.id);
+                const accent = getDomainAccentColor(node.domainColor);
+                const hitR = () => Math.max(rScreen() + 6, 23);
+
+                return (
+                  <Show when={projected()}>
+                    <g
+                      data-testid="graph-node"
+                      data-node-id={node.id}
+                      data-dimmed={dimmed() ? "true" : "false"}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`${node.term}, ${node.domainName}, ${stateLabel(node.state)}`}
+                      aria-pressed={isSelected()}
+                      transform={`translate(${sx()}, ${sy()})`}
+                      opacity={dimmed() ? 0.17 : 1}
+                      class="cursor-pointer focus:outline-none"
+                      onFocus={() => setFocusedNodeId(node.id)}
+                      onBlur={() =>
+                        setFocusedNodeId((cur) => (cur === node.id ? null : cur))
+                      }
+                      onPointerEnter={(e) => {
+                        if (e.pointerType === "mouse") {
+                          setHoveredNodeId(node.id);
+                        }
+                      }}
+                      onPointerLeave={(e) => {
+                        if (e.pointerType === "mouse") {
+                          setHoveredNodeId((cur) => (cur === node.id ? null : cur));
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.code === "Space") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          selectNode(node.id);
+                        }
+                      }}
+                    >
+                      {/* >= 44px mobile touch target marker (actual hit resolved via nearest-node tap) */}
+                      <circle
+                        data-testid="graph-node-hit"
+                        r={hitR()}
+                        fill="transparent"
+                        pointer-events="none"
+                      />
+
+                      {/* Visible keyboard focus indicator (WCAG 2.4.7) */}
+                      <Show when={isFocused()}>
+                        <circle
+                          r={rScreen() + 6}
+                          fill="none"
+                          stroke="var(--ring)"
+                          stroke-width="2"
+                          stroke-dasharray="4 3"
+                        />
+                      </Show>
+
+                      {/* Selection / Hover / Mastered Ring */}
+                      <Show
+                        when={
+                          isSelected() ||
+                          isHovered() ||
+                          (isNeighbor() && !dimmed()) ||
+                          (node.mastered && !dimmed() && rScreen() >= 4.5)
+                        }
+                      >
+                        <circle
+                          r={rScreen() + (isSelected() ? 4.5 : 3)}
+                          fill="none"
+                          stroke={
+                            isSelected() || isHovered()
+                              ? "var(--foreground)"
+                              : node.mastered
+                                ? "var(--success)"
+                                : accent
+                          }
+                          stroke-width={isSelected() ? 2 : 1.3}
+                          stroke-dasharray={
+                            !isSelected() && !isHovered() && node.mastered
+                              ? "3 2"
+                              : undefined
+                          }
+                          opacity={isSelected() || isHovered() ? 0.95 : 0.72}
+                        />
+                      </Show>
+
+                      {/* Crisp Node Circle */}
+                      <circle
+                        data-testid="graph-node-circle"
+                        data-node-id={node.id}
+                        data-dimmed={dimmed() ? "true" : "false"}
+                        r={rScreen()}
+                        fill={accent}
+                        stroke="var(--card)"
+                        stroke-width={rScreen() < 4.5 ? 0.9 : 1.6}
+                        pointer-events="all"
+                      />
+
+                      {/* Subtle cross-domain bridge micro-badge when dot has room */}
+                      <Show when={hasVisibleBridge() && !dimmed() && rScreen() >= 6}>
+                        <circle
+                          cx={rScreen() * 0.74}
+                          cy={-rScreen() * 0.74}
+                          r="2.6"
+                          fill="var(--primary)"
+                          stroke="var(--card)"
+                          stroke-width="1.1"
+                        />
+                      </Show>
+                    </g>
+                  </Show>
+                );
+              }}
+            </For>
+          </g>
+
+          {/* Layer 3: Collision-checked Edge Similarity % Pills */}
+          <g data-testid="graph-edge-badges-layer" class="pointer-events-none">
+            <For each={lod().edgeBadges}>
+              {(badge) => (
+                <g
+                  class="voka-graph-edge-badge"
+                  data-testid="graph-edge-badge"
+                  data-edge-id={badge.edgeId}
+                  transform={`translate(${badge.x}, ${badge.y})`}
+                >
+                  <rect
+                    x="-19"
+                    y="-9"
+                    width="38"
+                    height="18"
+                    rx="9"
+                    fill="var(--card)"
+                    fill-opacity="0.94"
+                    stroke={badge.crossDomain ? "var(--primary)" : "var(--border)"}
+                    stroke-width="1.1"
+                  />
+                  <text
+                    x="0"
+                    y="0"
+                    text-anchor="middle"
+                    dominant-baseline="central"
+                    font-size="10.5"
+                    font-weight="700"
+                    fill="var(--foreground)"
+                  >
+                    {badge.text}
+                  </text>
+                </g>
+              )}
+            </For>
+          </g>
+
+          {/* Layer 4: Obsidian-Style LOD & Collision-Culled Labels (ZERO dimmed labels) */}
+          <g data-testid="graph-labels-layer" class="pointer-events-none">
+            <For each={lod().clusterLabels}>
+              {(cluster) => (
+                <text
+                  x={cluster.x}
+                  y={cluster.y}
+                  text-anchor="middle"
+                  dominant-baseline="central"
+                  font-size={`${cluster.fontSize}`}
+                  font-weight="700"
+                  fill="var(--foreground)"
+                  fill-opacity="0.92"
+                  data-label-kind="cluster"
+                  data-domain-slug={cluster.slug}
+                  class="voka-graph-label voka-graph-cluster-label"
+                >
+                  {cluster.text}
+                </text>
+              )}
+            </For>
+
+            <For each={lod().nodeLabels}>
+              {(label) => (
+                <text
+                  x={label.x}
+                  y={label.y}
+                  text-anchor={label.anchor}
+                  dominant-baseline="central"
+                  font-size={`${label.fontSize}`}
+                  font-weight={`${label.fontWeight}`}
+                  fill="var(--foreground)"
+                  fill-opacity={
+                    label.kind === "selected" || label.kind === "hovered"
+                      ? 1
+                      : label.kind === "neighbor"
+                        ? 0.94
+                        : 0.88
+                  }
+                  data-node-id={label.nodeId}
+                  data-label-kind={label.kind}
+                  class="voka-graph-label"
+                >
+                  {label.text}
+                </text>
+              )}
+            </For>
+          </g>
+        </svg>
+
+        {/* Normal-View Dismissible Selected-Node Overlay (desktop adaptive slide-over / mobile bottom panel; never shrinks idle graph) */}
+        <Show when={!inFullscreen && selectedNode()}>
+          {(node) => (
+            <aside
+              data-testid="graph-inspector-panel"
+              data-overlay-side={normalOverlaySide()}
+              aria-label={`Selected concept: ${node().term}`}
+              class={cn(
+                "flex flex-col border-t border-border bg-card md:absolute md:bottom-3 md:z-20 md:w-72 md:overflow-hidden md:rounded-xl md:border md:bg-card/95 md:shadow-lg md:backdrop-blur-md lg:w-80",
+                normalOverlaySide() === "left"
+                  ? "md:top-3 md:left-3"
+                  : "md:top-16 md:right-3",
+              )}
+            >
+              <SelectedNodeInspector
+                node={node()}
+                focusNeighborhood={focusNeighborhood()}
+                inspectLoading={inspectLoading()}
+                minSimPercent={minSimPercent()[0] ?? 12}
+                related={selectedRelatedFromGraph()}
+                onClearSelection={clearSelection}
+                onToggleFocus={() => setFocusNeighborhood((v) => !v)}
+                onInspectCard={(id) => void openFullCard(id)}
+                onStudyDomain={props.onStudyDomain}
+                onOpenTutor={(id) => void openTutorForNode(id)}
+                onSelectNeighbor={selectNode}
+              />
+            </aside>
+          )}
+        </Show>
+      </div>
+
+      {/* Canvas Footer Legend */}
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-muted/20 px-3.5 py-2 text-[11px] text-muted-foreground">
+        <div class="flex flex-wrap items-center gap-3">
+          <span class="inline-flex items-center gap-1.5">
+            <span
+              class="inline-block h-0.5 w-4 rounded bg-muted-foreground/70"
+              aria-hidden="true"
+            />
+            <span>Same domain</span>
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span
+              class="inline-block h-0.5 w-4 border-t-2 border-dashed border-primary"
+              aria-hidden="true"
+            />
+            <span>Cross-domain bridge</span>
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span
+              class="inline-block size-2.5 rounded-full border border-dashed border-success"
+              aria-hidden="true"
+            />
+            <span>Mastered</span>
+          </span>
+        </div>
+        <span class="tabular-nums" data-testid="graph-zoom-readout">
+          {Math.round(relativeZoom() * 100)}% zoom
+        </span>
+      </div>
+    </div>
+  );
+
   return (
     <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-      <div class="mx-auto flex w-full max-w-6xl flex-col gap-4 px-3 py-4 sm:px-6 sm:py-6">
+      <div
+        data-testid="graph-page-container"
+        class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-3 pt-4 pb-[calc(var(--pelen-launcher-inset,0px)+1.5rem)] sm:px-6 sm:pt-6"
+      >
         {/* Header + Glossary / Concept Graph Segmented Switch */}
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-2.5">
@@ -998,23 +2160,11 @@ export function GraphView(props: GraphViewProps): JSX.Element {
           )}
         </Show>
 
-        {/* Loading Skeleton */}
+        {/* Loading Skeleton (decluttered: canvas card only, zero KPI skeleton strip) */}
         <Show when={loading() && !graph()}>
-          <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <For each={[1, 2, 3, 4]}>
-              {() => (
-                <Card>
-                  <CardContent class="space-y-2 p-4">
-                    <Skeleton class="h-4 w-24" />
-                    <Skeleton class="h-8 w-16" />
-                  </CardContent>
-                </Card>
-              )}
-            </For>
-          </div>
           <Card>
             <CardContent class="p-4">
-              <Skeleton class="h-[360px] w-full rounded-lg sm:h-[480px]" />
+              <Skeleton class="h-[380px] w-full rounded-lg sm:h-[520px]" />
             </CardContent>
           </Card>
         </Show>
@@ -1040,36 +2190,6 @@ export function GraphView(props: GraphViewProps): JSX.Element {
         <Show when={!error() && graph() && graph()!.nodes.length > 0 ? graph() : null}>
           {(data) => (
             <>
-              {/* KPI Summary Strip */}
-              <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <MetricCard
-                  label="Concepts"
-                  value={visibleNodes().length}
-                  subtitle={
-                    selectedDomain()
-                      ? `of ${data().nodes.length} in deck`
-                      : `across ${data().domains.length} domains`
-                  }
-                />
-                <MetricCard
-                  label="Semantic Links"
-                  value={visibleEdges().length}
-                  subtitle={`at >= ${minSimPercent()[0] ?? 12}% similarity`}
-                />
-                <MetricCard
-                  label="Cross-Domain Bridges"
-                  value={visibleBridgeCount()}
-                  delta={visibleBridgeCount() > 0 ? "Active" : undefined}
-                  deltaTone="positive"
-                  subtitle="Links spanning domains"
-                />
-                <MetricCard
-                  label="Embedding Engine"
-                  value={backendLabel()}
-                  subtitle={`${data().status.dimensions}d · ${data().status.indexedCards}/${data().status.totalCards} indexed`}
-                />
-              </div>
-
               {/* Filter & Threshold Controls */}
               <Card>
                 <CardContent class="flex flex-col gap-3 p-3.5 sm:p-4">
@@ -1136,7 +2256,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                       setFocusNeighborhood(false);
                       setHoveredNodeId(null);
                       if (slug && selectedNode()?.domainSlug !== slug) {
-                        setSelectedNodeId(null);
+                        clearSelection();
                       }
                     }}
                     ariaLabel="Filter concept graph by domain"
@@ -1147,794 +2267,215 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                 </CardContent>
               </Card>
 
-              {/* Main Split: Interactive SVG Canvas + Selected Concept Inspector */}
-              <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start">
-                {/* Interactive Graph Canvas */}
-                <Card class="overflow-hidden">
-                  {/* Dedicated Focus Neighborhood Banner (never overlaps zoom controls on mobile) */}
-                  <Show when={isFocusModeActive() && selectedNode()}>
-                    {(sel) => (
-                      <div
-                        data-testid="graph-focus-banner"
-                        class="flex flex-wrap items-center justify-between gap-2 border-b border-primary/30 bg-primary/10 px-3.5 py-2 text-xs"
-                      >
-                        <span class="min-w-0 truncate font-medium text-foreground">
-                          Focused neighborhood: {sel().term} ({selectedRelatedFromGraph().length}{" "}
-                          connected)
-                        </span>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setFocusNeighborhood(false)}
-                          class="min-h-[44px] shrink-0 px-3 text-xs md:min-h-[30px]"
-                          data-testid="graph-show-all-btn"
-                        >
-                          Show all
-                        </Button>
-                      </div>
-                    )}
-                  </Show>
-
-                  <div class="relative bg-card">
-                    {/* Pan, Zoom & Fit View Controls */}
-                    <div
-                      class="absolute top-3 right-3 z-10 flex items-center gap-1 rounded-lg border border-border bg-card/90 p-1 shadow-sm backdrop-blur-sm"
-                      role="group"
-                      aria-label="Graph zoom controls"
-                    >
-                      <IconButton
-                        label="Zoom in"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleZoomBy(1.28)}
-                      >
-                        <IconZoomIn size={15} />
-                      </IconButton>
-                      <IconButton
-                        label="Zoom out"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleZoomBy(0.78)}
-                      >
-                        <IconZoomOut size={15} />
-                      </IconButton>
-                      <IconButton
-                        label="Fit graph to view"
-                        variant="ghost"
-                        size="sm"
-                        onClick={handleFitView}
-                        data-testid="graph-fit-view-btn"
-                      >
-                        <IconMaximize size={14} />
-                      </IconButton>
-                    </div>
-
-                    <svg
-                      ref={(el) => {
-                        svgEl = el;
-                        canvasResizeObserver?.disconnect();
-                        wheelCleanup?.();
-                        const updateSize = () => {
-                          const rect = el.getBoundingClientRect();
-                          if (rect.width > 0 && rect.height > 0) {
-                            setCanvasSize({
-                              width: Math.round(rect.width),
-                              height: Math.round(rect.height),
-                            });
-                          }
-                        };
-                        updateSize();
-                        if (typeof ResizeObserver !== "undefined") {
-                          canvasResizeObserver = new ResizeObserver(updateSize);
-                          canvasResizeObserver.observe(el);
-                        }
-                        el.addEventListener("wheel", handleWheel, { passive: false });
-                        wheelCleanup = () => el.removeEventListener("wheel", handleWheel);
-                      }}
-                      data-testid="concept-graph-canvas"
-                      viewBox={`0 0 ${canvasSize().width} ${canvasSize().height}`}
-                      role="img"
-                      aria-label={`Semantic concept graph showing ${visibleNodes().length} concepts and ${visibleEdges().length} semantic connections`}
-                      onPointerDown={handlePointerDown}
-                      onPointerMove={handlePointerMove}
-                      onPointerUp={handlePointerUp}
-                      onPointerCancel={handlePointerCancel}
-                      onPointerLeave={() => setHoveredNodeId(null)}
-                      class={cn(
-                        "block h-[360px] w-full touch-none select-none sm:h-[470px] lg:h-[510px]",
-                        dragging() ? "cursor-grabbing" : "cursor-grab",
-                      )}
-                    >
-                      <defs>
-                        <pattern
-                          id="voka-graph-grid"
-                          width="28"
-                          height="28"
-                          patternUnits="userSpaceOnUse"
-                        >
-                          <circle
-                            cx="14"
-                            cy="14"
-                            r="1"
-                            fill="var(--border)"
-                            opacity="0.45"
-                          />
-                        </pattern>
-                      </defs>
-
-                      <rect
-                        x="0"
-                        y="0"
-                        width={canvasSize().width}
-                        height={canvasSize().height}
-                        fill="url(#voka-graph-grid)"
-                      />
-
-                      {/* Layer 1: Semantic Edges (stable keyed nodes; highlighted neighborhood overlaid on top) */}
-                      <g data-testid="graph-edges-layer">
-                        <For each={visibleEdges()}>
-                          {(edge) => {
-                            const endpoints = () => {
-                              const s = projectedById().get(edge.source);
-                              const d = projectedById().get(edge.target);
-                              return s && d ? { src: s, dst: d } : null;
-                            };
-                            const highlighted = () => isEdgeHighlighted(edge);
-                            const dimmed = () => isEdgeDimmed(edge);
-                            const strokeWidth = () => {
-                              const denseScale =
-                                visibleEdges().length > 160
-                                  ? 0.72
-                                  : visibleEdges().length > 90
-                                    ? 0.85
-                                    : 1.05;
-                              return denseScale + Math.min(0.65, edge.similarity * 1.1);
-                            };
-                            const strokeOpacity = () => {
-                              if (highlighted()) return 0;
-                              if (dimmed()) return 0.05;
-                              const base = edgeBaseOpacity();
-                              return edge.crossDomain ? base.bridge : base.same;
-                            };
-
-                            return (
-                              <Show when={endpoints()}>
-                                {(pair) => (
-                                  <line
-                                    data-testid="graph-edge"
-                                    data-cross-domain={edge.crossDomain ? "true" : "false"}
-                                    data-highlighted={highlighted() ? "true" : "false"}
-                                    x1={pair().src.sx}
-                                    y1={pair().src.sy}
-                                    x2={pair().dst.sx}
-                                    y2={pair().dst.sy}
-                                    stroke={
-                                      edge.crossDomain
-                                        ? "var(--primary)"
-                                        : "var(--muted-foreground)"
-                                    }
-                                    stroke-width={strokeWidth()}
-                                    stroke-opacity={strokeOpacity()}
-                                    stroke-dasharray={edge.crossDomain ? "5 4" : undefined}
-                                    stroke-linecap="round"
-                                  />
-                                )}
-                              </Show>
-                            );
-                          }}
-                        </For>
-
-                        <For each={highlightedVisibleEdges()}>
-                          {(edge) => {
-                            const endpoints = () => {
-                              const s = projectedById().get(edge.source);
-                              const d = projectedById().get(edge.target);
-                              return s && d ? { src: s, dst: d } : null;
-                            };
-                            const strokeWidth = () =>
-                              1.7 + Math.min(1.3, edge.similarity * 2.4);
-
-                            return (
-                              <Show when={endpoints()}>
-                                {(pair) => (
-                                  <line
-                                    class="pointer-events-none"
-                                    x1={pair().src.sx}
-                                    y1={pair().src.sy}
-                                    x2={pair().dst.sx}
-                                    y2={pair().dst.sy}
-                                    stroke={
-                                      edge.crossDomain
-                                        ? "var(--primary)"
-                                        : "var(--foreground)"
-                                    }
-                                    stroke-width={strokeWidth()}
-                                    stroke-opacity="0.9"
-                                    stroke-dasharray={edge.crossDomain ? "5 4" : undefined}
-                                    stroke-linecap="round"
-                                  />
-                                )}
-                              </Show>
-                            );
-                          }}
-                        </For>
-                      </g>
-
-                      {/* Layer 2: Concept Nodes (stable keyed GraphNodeDTO references so hover/click never detaches DOM) */}
-                      <g data-testid="graph-nodes-layer">
-                        <For each={visibleNodes()}>
-                          {(node) => {
-                            const projected = () => projectedById().get(node.id);
-                            const sx = () => projected()?.sx ?? 0;
-                            const sy = () => projected()?.sy ?? 0;
-                            const rScreen = () => projected()?.rScreen ?? 6;
-                            const dimmed = () => projected()?.dimmed ?? false;
-                            const isSelected = () => selectedNodeId() === node.id;
-                            const isHovered = () => activeHoveredNodeId() === node.id;
-                            const isFocused = () => focusedNodeId() === node.id;
-                            const isNeighbor = () =>
-                              selectedNeighborIds().has(node.id) ||
-                              (selectedNodeId() === null && hoveredNeighborIds().has(node.id));
-                            const hasVisibleBridge = () => visibleBridgeNodeIds().has(node.id);
-                            const accent = getDomainAccentColor(node.domainColor);
-                            const hitR = () => Math.max(rScreen() + 6, 23);
-
-                            return (
-                              <Show when={projected()}>
-                                <g
-                                  data-testid="graph-node"
-                                  data-node-id={node.id}
-                                  data-dimmed={dimmed() ? "true" : "false"}
-                                  role="button"
-                                  tabIndex={0}
-                                  aria-label={`${node.term}, ${node.domainName}, ${stateLabel(node.state)}`}
-                                  aria-pressed={isSelected()}
-                                  transform={`translate(${sx()}, ${sy()})`}
-                                  opacity={dimmed() ? 0.17 : 1}
-                                  class="cursor-pointer focus:outline-none"
-                                  onFocus={() => setFocusedNodeId(node.id)}
-                                  onBlur={() =>
-                                    setFocusedNodeId((cur) => (cur === node.id ? null : cur))
-                                  }
-                                  onPointerEnter={(e) => {
-                                    if (e.pointerType === "mouse") {
-                                      setHoveredNodeId(node.id);
-                                    }
-                                  }}
-                                  onPointerLeave={(e) => {
-                                    if (e.pointerType === "mouse") {
-                                      setHoveredNodeId((cur) => (cur === node.id ? null : cur));
-                                    }
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter" || e.code === "Space") {
-                                      e.preventDefault();
-                                      e.stopPropagation();
-                                      selectNode(node.id);
-                                    }
-                                  }}
-                                >
-                                  {/* >= 44px mobile touch target marker (actual hit resolved via nearest-node tap) */}
-                                  <circle
-                                    data-testid="graph-node-hit"
-                                    r={hitR()}
-                                    fill="transparent"
-                                    pointer-events="none"
-                                  />
-
-                                  {/* Visible keyboard focus indicator (WCAG 2.4.7) */}
-                                  <Show when={isFocused()}>
-                                    <circle
-                                      r={rScreen() + 6}
-                                      fill="none"
-                                      stroke="var(--ring)"
-                                      stroke-width="2"
-                                      stroke-dasharray="4 3"
-                                    />
-                                  </Show>
-
-                                  {/* Selection / Hover / Mastered Ring */}
-                                  <Show
-                                    when={
-                                      isSelected() ||
-                                      isHovered() ||
-                                      (isNeighbor() && !dimmed()) ||
-                                      (node.mastered && !dimmed() && rScreen() >= 4.5)
-                                    }
-                                  >
-                                    <circle
-                                      r={rScreen() + (isSelected() ? 4.5 : 3)}
-                                      fill="none"
-                                      stroke={
-                                        isSelected() || isHovered()
-                                          ? "var(--foreground)"
-                                          : node.mastered
-                                            ? "var(--success)"
-                                            : accent
-                                      }
-                                      stroke-width={isSelected() ? 2 : 1.3}
-                                      stroke-dasharray={
-                                        !isSelected() && !isHovered() && node.mastered
-                                          ? "3 2"
-                                          : undefined
-                                      }
-                                      opacity={isSelected() || isHovered() ? 0.95 : 0.72}
-                                    />
-                                  </Show>
-
-                                  {/* Crisp Node Circle */}
-                                  <circle
-                                    data-testid="graph-node-circle"
-                                    data-node-id={node.id}
-                                    data-dimmed={dimmed() ? "true" : "false"}
-                                    r={rScreen()}
-                                    fill={accent}
-                                    stroke="var(--card)"
-                                    stroke-width={rScreen() < 4.5 ? 0.9 : 1.6}
-                                    pointer-events="all"
-                                  />
-
-                                  {/* Subtle cross-domain bridge micro-badge when dot has room */}
-                                  <Show
-                                    when={
-                                      hasVisibleBridge() &&
-                                      !dimmed() &&
-                                      rScreen() >= 6
-                                    }
-                                  >
-                                    <circle
-                                      cx={rScreen() * 0.74}
-                                      cy={-rScreen() * 0.74}
-                                      r="2.6"
-                                      fill="var(--primary)"
-                                      stroke="var(--card)"
-                                      stroke-width="1.1"
-                                    />
-                                  </Show>
-                                </g>
-                              </Show>
-                            );
-                          }}
-                        </For>
-                      </g>
-
-                      {/* Layer 3: Collision-checked Edge Similarity % Pills */}
-                      <g
-                        data-testid="graph-edge-badges-layer"
-                        class="pointer-events-none"
-                      >
-                        <For each={lod().edgeBadges}>
-                          {(badge) => (
-                            <g
-                              class="voka-graph-edge-badge"
-                              data-testid="graph-edge-badge"
-                              data-edge-id={badge.edgeId}
-                              transform={`translate(${badge.x}, ${badge.y})`}
-                            >
-                              <rect
-                                x="-19"
-                                y="-9"
-                                width="38"
-                                height="18"
-                                rx="9"
-                                fill="var(--card)"
-                                fill-opacity="0.94"
-                                stroke={
-                                  badge.crossDomain ? "var(--primary)" : "var(--border)"
-                                }
-                                stroke-width="1.1"
-                              />
-                              <text
-                                x="0"
-                                y="0"
-                                text-anchor="middle"
-                                dominant-baseline="central"
-                                font-size="10.5"
-                                font-weight="700"
-                                fill="var(--foreground)"
-                              >
-                                {badge.text}
-                              </text>
-                            </g>
-                          )}
-                        </For>
-                      </g>
-
-                      {/* Layer 4: Obsidian-Style LOD & Collision-Culled Labels (ZERO dimmed labels) */}
-                      <g
-                        data-testid="graph-labels-layer"
-                        class="pointer-events-none"
-                      >
-                        <For each={lod().clusterLabels}>
-                          {(cluster) => (
-                            <text
-                              x={cluster.x}
-                              y={cluster.y}
-                              text-anchor="middle"
-                              dominant-baseline="central"
-                              font-size={`${cluster.fontSize}`}
-                              font-weight="700"
-                              fill="var(--foreground)"
-                              fill-opacity="0.92"
-                              data-label-kind="cluster"
-                              data-domain-slug={cluster.slug}
-                              class="voka-graph-label voka-graph-cluster-label"
-                            >
-                              {cluster.text}
-                            </text>
-                          )}
-                        </For>
-
-                        <For each={lod().nodeLabels}>
-                          {(label) => (
-                            <text
-                              x={label.x}
-                              y={label.y}
-                              text-anchor={label.anchor}
-                              dominant-baseline="central"
-                              font-size={`${label.fontSize}`}
-                              font-weight={`${label.fontWeight}`}
-                              fill="var(--foreground)"
-                              fill-opacity={
-                                label.kind === "selected" || label.kind === "hovered"
-                                  ? 1
-                                  : label.kind === "neighbor"
-                                    ? 0.94
-                                    : 0.88
-                              }
-                              data-node-id={label.nodeId}
-                              data-label-kind={label.kind}
-                              class="voka-graph-label"
-                            >
-                              {label.text}
-                            </text>
-                          )}
-                        </For>
-                      </g>
-                    </svg>
-
-                    {/* Canvas Footer Legend */}
-                    <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-muted/20 px-3.5 py-2 text-[11px] text-muted-foreground">
-                      <div class="flex flex-wrap items-center gap-3">
-                        <span class="inline-flex items-center gap-1.5">
-                          <span
-                            class="inline-block h-0.5 w-4 rounded bg-muted-foreground/70"
-                            aria-hidden="true"
-                          />
-                          <span>Same domain</span>
-                        </span>
-                        <span class="inline-flex items-center gap-1.5">
-                          <span
-                            class="inline-block h-0.5 w-4 border-t-2 border-dashed border-primary"
-                            aria-hidden="true"
-                          />
-                          <span>Cross-domain bridge</span>
-                        </span>
-                        <span class="inline-flex items-center gap-1.5">
-                          <span
-                            class="inline-block size-2.5 rounded-full border border-dashed border-success"
-                            aria-hidden="true"
-                          />
-                          <span>Mastered</span>
-                        </span>
-                      </div>
-                      <span class="tabular-nums" data-testid="graph-zoom-readout">
-                        {Math.round(relativeZoom() * 100)}% zoom
-                      </span>
-                    </div>
-                  </div>
-                </Card>
-
-                {/* Docked Selected Concept Inspector / Bridge Discovery Panel */}
-                <Card data-testid="graph-inspector-panel">
-                  <Show
-                    when={selectedNode()}
-                    fallback={
-                      <>
-                        <CardHeader class="pb-3">
-                          <CardTitle class="text-base">Cross-Domain Bridges</CardTitle>
-                          <CardDescription>
-                            Tap any node on the graph or pick a bridge below to explore connections.
-                          </CardDescription>
-                        </CardHeader>
-                        <CardContent class="flex flex-col gap-2">
-                          <Show
-                            when={topBridges().length > 0}
-                            fallback={
-                              <p class="py-3 text-sm text-muted-foreground">
-                                Lower the similarity threshold or clear the domain filter to reveal cross-domain bridges.
-                              </p>
-                            }
-                          >
-                            <For each={topBridges()}>
-                              {({ edge, source, target }) => (
-                                <button
-                                  type="button"
-                                  onClick={() => selectNode(source.id)}
-                                  class="flex min-h-[44px] w-full flex-col gap-1 rounded-lg border border-border/75 bg-muted/20 p-2.5 text-left transition-colors hover:border-primary/50 hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                                >
-                                  <div class="flex items-center justify-between gap-2">
-                                    <span class="truncate text-xs font-semibold text-foreground">
-                                      {source.term}
-                                    </span>
-                                    <Badge
-                                      variant="info"
-                                      class="shrink-0 px-1.5 py-0 text-[10px] tabular-nums"
-                                    >
-                                      {Math.round(edge.similarity * 100)}%
-                                    </Badge>
-                                  </div>
-                                  <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                                    <span
-                                      class="size-1.5 shrink-0 rounded-full"
-                                      style={{
-                                        "background-color": getDomainAccentColor(
-                                          source.domainColor,
-                                        ),
-                                      }}
-                                    />
-                                    <span class="truncate">
-                                      {shortenDomainName(source.domainName)}
-                                    </span>
-                                    <IconArrowRight size={10} class="shrink-0" />
-                                    <span
-                                      class="size-1.5 shrink-0 rounded-full"
-                                      style={{
-                                        "background-color": getDomainAccentColor(
-                                          target.domainColor,
-                                        ),
-                                      }}
-                                    />
-                                    <span class="truncate font-medium text-foreground">
-                                      {target.term}
-                                    </span>
-                                  </div>
-                                </button>
-                              )}
-                            </For>
-                          </Show>
-                        </CardContent>
-                      </>
-                    }
-                  >
-                    {(node) => (
-                      <>
-                        <CardHeader class="pb-3">
-                          <div class="mb-1 flex flex-wrap items-center justify-between gap-2">
-                            <span class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-[11px] font-medium text-foreground">
-                              <span
-                                class="size-2 shrink-0 rounded-full"
-                                style={{
-                                  "background-color": getDomainAccentColor(node().domainColor),
-                                }}
-                                aria-hidden="true"
-                              />
-                              <Dynamic component={getDomainIcon(node().domainIcon)} size={12} />
-                              <span class="truncate">
-                                {shortenDomainName(node().domainName)}
-                              </span>
-                            </span>
-                            <div class="flex items-center gap-1.5">
-                              <Badge variant={stateBadgeVariant(node().state)} class="text-[11px]">
-                                {node().mastered ? "Mastered" : stateLabel(node().state)}
-                              </Badge>
-                              <IconButton
-                                label="Clear selection"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  setSelectedNodeId(null);
-                                  setFocusNeighborhood(false);
-                                }}
-                                class="md:size-7"
-                              >
-                                <IconX size={14} />
-                              </IconButton>
-                            </div>
-                          </div>
-                          <CardTitle class="text-lg leading-snug">{node().term}</CardTitle>
-                          <CardDescription class="line-clamp-3 text-xs leading-relaxed">
-                            {node().shortDefinition}
-                          </CardDescription>
-                        </CardHeader>
-
-                        <CardContent class="flex flex-col gap-3">
-                          {/* Quick Action Row */}
-                          <div class="grid grid-cols-2 gap-1.5">
-                            <Button
-                              size="sm"
-                              variant={focusNeighborhood() ? "default" : "outline"}
-                              onClick={() => setFocusNeighborhood((v) => !v)}
-                              class="gap-1 text-xs"
-                              data-testid="graph-focus-toggle-btn"
-                            >
-                              <IconEye size={13} />
-                              <span>{focusNeighborhood() ? "Show All" : "Focus"}</span>
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              loading={inspectLoading()}
-                              onClick={() => void openFullCard(node().id)}
-                              class="gap-1 text-xs"
-                            >
-                              <IconBookOpen size={13} />
-                              <span>Inspect Card</span>
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => props.onStudyDomain(node().domainSlug)}
-                              class="gap-1 text-xs"
-                            >
-                              <IconLayers size={13} />
-                              <span>Study Domain</span>
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => void openTutorForNode(node().id)}
-                              class="gap-1 text-xs"
-                            >
-                              <IconSparkles size={13} />
-                              <span>Ask AI</span>
-                            </Button>
-                          </div>
-
-                          {/* Connected Neighbors */}
-                          <div class="space-y-2 border-t border-border/70 pt-3">
-                            <div class="flex items-center justify-between text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                              <span>Connected Terms</span>
-                              <span class="tabular-nums">{selectedRelatedFromGraph().length}</span>
-                            </div>
-
-                            <Show
-                              when={selectedRelatedFromGraph().length > 0}
-                              fallback={
-                                <p class="text-xs text-muted-foreground">
-                                  No links above {minSimPercent()[0] ?? 12}% similarity. Lower the slider to reveal weaker neighbors.
-                                </p>
-                              }
-                            >
-                              <div class="flex max-h-60 flex-col gap-1.5 overflow-y-auto pr-0.5">
-                                <For each={selectedRelatedFromGraph()}>
-                                  {({ node: neighbor, edge }) => (
-                                    <button
-                                      type="button"
-                                      onClick={() => selectNode(neighbor.id)}
-                                      class="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/20 px-2.5 py-1.5 text-left transition-colors hover:border-primary/45 hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                                    >
-                                      <div class="min-w-0 flex-1">
-                                        <div class="flex items-center gap-1.5">
-                                          <span
-                                            class="size-2 shrink-0 rounded-full"
-                                            style={{
-                                              "background-color": getDomainAccentColor(
-                                                neighbor.domainColor,
-                                              ),
-                                            }}
-                                            aria-hidden="true"
-                                          />
-                                          <span class="truncate text-xs font-medium text-foreground">
-                                            {neighbor.term}
-                                          </span>
-                                        </div>
-                                        <p class="truncate text-[10px] text-muted-foreground">
-                                          {shortenDomainName(neighbor.domainName)}
-                                        </p>
-                                      </div>
-                                      <div class="flex shrink-0 items-center gap-1 tabular-nums">
-                                        <Show when={edge.crossDomain}>
-                                          <Badge variant="info" class="px-1.5 py-0 text-[10px]">
-                                            Bridge
-                                          </Badge>
-                                        </Show>
-                                        <Badge variant="secondary" class="px-1.5 py-0 text-[10px]">
-                                          {Math.round(edge.similarity * 100)}%
-                                        </Badge>
-                                      </div>
-                                    </button>
-                                  )}
-                                </For>
-                              </div>
-                            </Show>
-                          </div>
-                        </CardContent>
-                      </>
-                    )}
-                  </Show>
-                </Card>
-              </div>
-
-              {/* Accessible Keyboard-Navigable Concept Directory */}
-              <Card>
-                <CardHeader class="pb-3">
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <CardTitle class="text-base">Concept Directory</CardTitle>
-                      <CardDescription>
-                        Accessible list selector sorted by cross-domain bridges and semantic degree.
-                      </CardDescription>
-                    </div>
-                    <Badge variant="secondary" class="tabular-nums">
-                      {directoryNodes().length} concepts
-                    </Badge>
-                  </div>
-                </CardHeader>
-                <CardContent class="flex flex-col gap-3">
-                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                    <For each={visibleDirectoryNodes()}>
-                      {(node) => {
-                        const isSelected = () => selectedNodeId() === node.id;
-                        const links = () => adjacencyByNodeId().get(node.id) ?? [];
-                        const bridges = () =>
-                          links().filter((item) => item.edge.crossDomain).length;
-
-                        return (
-                          <button
-                            type="button"
-                            onClick={() => selectNode(node.id)}
-                            aria-pressed={isSelected()}
-                            class={cn(
-                              "flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                              isSelected()
-                                ? "border-primary bg-primary/10 text-foreground"
-                                : "border-border/75 bg-card text-foreground hover:border-primary/40 hover:bg-accent/40",
-                            )}
-                          >
-                            <div class="min-w-0 flex-1">
-                              <div class="flex items-center gap-1.5">
-                                <span
-                                  class="size-2 shrink-0 rounded-full"
-                                  style={{
-                                    "background-color": getDomainAccentColor(node.domainColor),
-                                  }}
-                                  aria-hidden="true"
-                                />
-                                <span class="truncate text-sm font-medium">{node.term}</span>
-                              </div>
-                              <p class="truncate text-[11px] text-muted-foreground">
-                                {shortenDomainName(node.domainName)}
-                              </p>
-                            </div>
-                            <div class="flex shrink-0 items-center gap-1 tabular-nums">
-                              <Show when={bridges() > 0}>
-                                <Badge variant="info" class="px-1.5 py-0 text-[10px]">
-                                  {bridges()} bridge{bridges() === 1 ? "" : "s"}
-                                </Badge>
-                              </Show>
-                              <Badge variant="outline" class="px-1.5 py-0 text-[10px]">
-                                {links().length}
-                              </Badge>
-                            </div>
-                          </button>
-                        );
-                      }}
-                    </For>
-                  </div>
-
-                  <Show when={directoryNodes().length > visibleDirectoryNodes().length}>
-                    <div class="flex justify-center pt-1">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          setDirectoryLimit((prev) => prev + DIRECTORY_PAGE_SIZE)
-                        }
-                      >
-                        Show more ({directoryNodes().length - visibleDirectoryNodes().length}{" "}
-                        remaining)
-                      </Button>
-                    </div>
-                  </Show>
-                </CardContent>
-              </Card>
+              {/* Normal-View Full-Width Interactive Graph Card */}
+              <Show when={!isFullscreen()}>
+                <div
+                  data-testid="graph-canvas-card"
+                  class="overflow-hidden rounded-xl border border-border bg-card shadow-sm"
+                >
+                  {renderCanvasColumn(false)}
+                </div>
+              </Show>
             </>
           )}
         </Show>
       </div>
+
+      {/* Modal Fullscreen Overlay (@pelen/kit/ui Dialog: focus trap, inert background, Escape dismiss, trigger focus restore) */}
+      <Dialog
+        open={isFullscreen()}
+        onOpenChange={(open) => {
+          setFullscreenMode(open);
+        }}
+      >
+        <DialogContent
+          hideCloseButton
+          initialFocus={() => fullscreenExitBtnRef}
+          onEscapeKeyDown={(event) => {
+            if (inspectCard() !== null) {
+              event.preventDefault();
+            }
+          }}
+          onCloseAutoFocus={(event) => {
+            if (normalFullscreenBtnRef && !props.tutorOpen) {
+              event.preventDefault();
+              restoreFullscreenTriggerFocus();
+            }
+          }}
+          data-testid="graph-fullscreen-overlay"
+          class="inset-0 top-0 left-0 z-50 flex h-dvh max-h-dvh w-screen max-w-none translate-x-0 translate-y-0 flex-col overflow-hidden rounded-none border-0 bg-background p-0 shadow-none data-[closed]:animate-none data-[expanded]:animate-none"
+        >
+          <DialogTitle class="sr-only">Concept Graph fullscreen view</DialogTitle>
+
+          {/* Fullscreen Top Bar */}
+          <div
+            data-testid="graph-fullscreen-header"
+            class="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card/95 px-3 py-2 backdrop-blur-sm sm:px-5"
+          >
+            <div class="flex min-w-0 items-center gap-2">
+              <IconNetwork size={16} class="shrink-0 text-primary" />
+              <span class="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base">
+                Concept Graph
+              </span>
+              <Badge
+                variant="secondary"
+                class="hidden text-[11px] tabular-nums sm:inline-flex"
+              >
+                {visibleNodes().length} concepts · {visibleEdges().length} links
+              </Badge>
+            </div>
+
+            <div class="flex shrink-0 items-center gap-2">
+              <span class="hidden items-center gap-1 text-xs text-muted-foreground sm:inline-flex">
+                <Kbd>Esc</Kbd>
+                <span>to exit</span>
+              </span>
+              <Button
+                ref={(el: HTMLButtonElement) => {
+                  fullscreenExitBtnRef = el;
+                }}
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setFullscreenMode(false)}
+                class="gap-1.5"
+                data-testid="graph-fullscreen-exit-btn"
+              >
+                <IconMinimize size={14} />
+                <span>Exit</span>
+              </Button>
+            </div>
+          </div>
+
+          {/* Fullscreen Body: Canvas + Right Cross-Domain Bridges Sidebar */}
+          <div class="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+            {renderCanvasColumn(true)}
+
+            <aside
+              data-testid="graph-fullscreen-sidebar"
+              aria-label="Cross-Domain Bridges and concept inspector"
+              class="flex max-h-[42%] min-h-0 shrink-0 flex-col overflow-hidden border-t border-border bg-card lg:max-h-none lg:w-80 lg:border-t-0 lg:border-l xl:w-96"
+            >
+              <Show
+                when={selectedNode()}
+                fallback={
+                  <>
+                    <div class="shrink-0 border-b border-border/70 px-3.5 py-2.5">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <h2 class="text-sm font-semibold tracking-tight text-foreground">
+                            Cross-Domain Bridges
+                          </h2>
+                          <p class="text-[11px] text-muted-foreground">
+                            Click any bridged term to inspect its neighborhood.
+                          </p>
+                        </div>
+                        <Badge variant="info" class="shrink-0 tabular-nums">
+                          {allCrossDomainBridges().length}
+                        </Badge>
+                      </div>
+                    </div>
+                    <div class="min-h-0 flex-1 overflow-y-auto p-3.5">
+                      <CrossDomainBridgesList
+                        bridges={visibleBridges()}
+                        totalCount={allCrossDomainBridges().length}
+                        selectedNodeId={selectedNodeId()}
+                        hasDomainFilter={selectedDomain().length > 0}
+                        onSelectTerm={selectNode}
+                        onClearDomainFilter={() => {
+                          setSelectedDomain("");
+                          setFocusNeighborhood(false);
+                        }}
+                        onShowMore={() => setBridgesLimit((prev) => prev + BRIDGES_PAGE_SIZE)}
+                      />
+                    </div>
+                  </>
+                }
+              >
+                {(node) => (
+                  <Tabs
+                    value={activeFullscreenTab()}
+                    onChange={(val) => {
+                      if (val === "selected" || val === "bridges") {
+                        setFullscreenSidebarTab(val);
+                      }
+                    }}
+                    class="flex min-h-0 flex-1 flex-col gap-0"
+                  >
+                    <div class="shrink-0 border-b border-border/70 px-3.5 py-2.5">
+                      <TabsList
+                        aria-label="Fullscreen sidebar view"
+                        class="grid w-full grid-cols-2"
+                      >
+                        <TabsTrigger
+                          value="selected"
+                          data-testid="fullscreen-tab-selected"
+                          class="w-full text-xs sm:text-xs"
+                        >
+                          Selected Concept
+                        </TabsTrigger>
+                        <TabsTrigger
+                          value="bridges"
+                          data-testid="fullscreen-tab-bridges"
+                          class="w-full gap-1.5 text-xs sm:text-xs"
+                        >
+                          <span>Bridges</span>
+                          <Badge variant="info" class="px-1.5 py-0 text-[10px] tabular-nums">
+                            {allCrossDomainBridges().length}
+                          </Badge>
+                        </TabsTrigger>
+                      </TabsList>
+                    </div>
+
+                    <TabsContent
+                      value="selected"
+                      class="mt-0 flex min-h-0 flex-1 flex-col overflow-hidden"
+                    >
+                      <div
+                        data-testid="graph-inspector-panel"
+                        class="flex min-h-0 flex-1 flex-col overflow-hidden"
+                      >
+                        <SelectedNodeInspector
+                          node={node()}
+                          focusNeighborhood={focusNeighborhood()}
+                          inspectLoading={inspectLoading()}
+                          minSimPercent={minSimPercent()[0] ?? 12}
+                          related={selectedRelatedFromGraph()}
+                          onClearSelection={clearSelection}
+                          onToggleFocus={() => setFocusNeighborhood((v) => !v)}
+                          onInspectCard={(id) => void openFullCard(id)}
+                          onStudyDomain={props.onStudyDomain}
+                          onOpenTutor={(id) => void openTutorForNode(id)}
+                          onSelectNeighbor={selectNode}
+                          compactHeader
+                        />
+                      </div>
+                    </TabsContent>
+
+                    <TabsContent
+                      value="bridges"
+                      class="mt-0 min-h-0 flex-1 overflow-y-auto p-3.5"
+                    >
+                      <CrossDomainBridgesList
+                        bridges={visibleBridges()}
+                        totalCount={allCrossDomainBridges().length}
+                        selectedNodeId={selectedNodeId()}
+                        hasDomainFilter={selectedDomain().length > 0}
+                        onSelectTerm={selectNode}
+                        onClearDomainFilter={() => {
+                          setSelectedDomain("");
+                          setFocusNeighborhood(false);
+                        }}
+                        onShowMore={() => setBridgesLimit((prev) => prev + BRIDGES_PAGE_SIZE)}
+                      />
+                    </TabsContent>
+                  </Tabs>
+                )}
+              </Show>
+            </aside>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Full Card Detail Sheet */}
       <Sheet
