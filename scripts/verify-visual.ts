@@ -2088,8 +2088,27 @@ export async function runVisualVerification(
               }
 
               if (theme.name === "dark") {
-                await page.screenshot({
-                  path: join(outDir, `chat-desktop-resized-${theme.name}.png`),
+                const resizedShotPath = join(outDir, `chat-desktop-resized-${theme.name}.png`);
+                await page.screenshot({ path: resizedShotPath });
+                checks.push({
+                  id: `chat-desktop-resized-${theme.name}`,
+                  viewport: viewport.name,
+                  theme: theme.name,
+                  view: "chat",
+                  screenshot: toRepoRelativePath(resizedShotPath, repoRoot),
+                  layout: resizedLayout,
+                  ...diagnostics.snapshot(),
+                  assertions: {
+                    desktopDraggedWidth,
+                    persistedWidth: Number(persistedRaw),
+                  },
+                  failures:
+                    resizedLayout.scrollWidth > resizedLayout.innerWidth
+                      ? [
+                          `Horizontal overflow in resized desktop chat: scrollWidth=${resizedLayout.scrollWidth}`,
+                        ]
+                      : [],
+                  passed: resizedLayout.scrollWidth <= resizedLayout.innerWidth,
                 });
               }
 
@@ -2129,8 +2148,31 @@ export async function runVisualVerification(
               }
 
               if (theme.name === "dark") {
-                await page.screenshot({
-                  path: join(outDir, `chat-desktop-collapsed-${theme.name}.png`),
+                const collapsedShotPath = join(
+                  outDir,
+                  `chat-desktop-collapsed-${theme.name}.png`,
+                );
+                await page.screenshot({ path: collapsedShotPath });
+                checks.push({
+                  id: `chat-desktop-collapsed-${theme.name}`,
+                  viewport: viewport.name,
+                  theme: theme.name,
+                  view: "chat",
+                  screenshot: toRepoRelativePath(collapsedShotPath, repoRoot),
+                  layout: collapsedLayout,
+                  ...diagnostics.snapshot(),
+                  assertions: {
+                    desktopCollapsedWidth,
+                    handleHiddenCollapsed,
+                    expandBtnVisible,
+                  },
+                  failures:
+                    collapsedLayout.scrollWidth > collapsedLayout.innerWidth
+                      ? [
+                          `Horizontal overflow in collapsed desktop chat: scrollWidth=${collapsedLayout.scrollWidth}`,
+                        ]
+                      : [],
+                  passed: collapsedLayout.scrollWidth <= collapsedLayout.innerWidth,
                 });
               }
 
@@ -2166,14 +2208,57 @@ export async function runVisualVerification(
               await page.keyboard.press("Home");
               await waitForStableFrame(page);
               const afterHome = Math.round((await sidebarLocator.boundingBox())?.width ?? 0);
-              const narrowAtMin = await sidebarLocator.getAttribute("data-narrow");
               const storedAfterHome = await page.evaluate(() =>
                 window.localStorage.getItem("voka-chat-sidebar-width"),
               );
+
+              // Verify bulk-delete confirmation text stays completely unclipped at 200px minimum width
+              if (theme.name === "dark") {
+                await page.locator(chatInputSelector).fill("Narrow sidebar bulk delete test");
+                await page.locator(chatSendSelector).click();
+                await page
+                  .locator('.voka-chat-panel [role="log"]')
+                  .getByText('You said: "Narrow sidebar bulk delete test"', { exact: false })
+                  .waitFor({ state: "visible" });
+                await page.waitForFunction(
+                  () =>
+                    document
+                      .querySelector('.voka-chat-panel [role="log"]')
+                      ?.getAttribute("aria-busy") !== "true",
+                );
+                const selectBtn = sidebarLocator.locator('button[data-slot="selection-enter"]');
+                await selectBtn.waitFor({ state: "visible" });
+                await selectBtn.click();
+                await sidebarLocator.getByRole("checkbox", { name: "Select all" }).check();
+                await sidebarLocator.locator('button[data-slot="bulk-delete-trigger"]').click();
+                const bulkBarText = sidebarLocator.locator('[data-slot="bulk-delete-bar"] span');
+                await bulkBarText.waitFor({ state: "visible" });
+                const bulkTextMetrics = await bulkBarText.evaluate((el) => ({
+                  text: (el.textContent ?? "").trim(),
+                  scrollWidth: el.scrollWidth,
+                  clientWidth: el.clientWidth,
+                }));
+                if (
+                  !bulkTextMetrics.text.includes("Delete 1 chat") ||
+                  bulkTextMetrics.scrollWidth > bulkTextMetrics.clientWidth + 1
+                ) {
+                  chatFailures.push(
+                    `Narrow 200px bulk-delete confirmation clipped or malformed: ${JSON.stringify(bulkTextMetrics)}`,
+                  );
+                }
+                // Confirm deletion to keep verify DB clean (0 sessions) for subsequent checks
+                await sidebarLocator
+                  .locator('[data-slot="bulk-delete-bar"] button[aria-label^="Confirm"]')
+                  .click();
+                await sidebarLocator.locator('[data-slot="empty-state"]').waitFor({
+                  state: "visible",
+                });
+                await handleLocator.focus();
+              }
+
               await page.keyboard.press("End");
               await waitForStableFrame(page);
               const afterEnd = Math.round((await sidebarLocator.boundingBox())?.width ?? 0);
-              const narrowAtMax = await sidebarLocator.getAttribute("data-narrow");
               const endAriaNow = Number(await handleLocator.getAttribute("aria-valuenow"));
               const storedAfterEnd = await page.evaluate(() =>
                 window.localStorage.getItem("voka-chat-sidebar-width"),
@@ -2184,15 +2269,53 @@ export async function runVisualVerification(
                 afterAltArrowLeft === afterArrowLeft &&
                 afterShiftArrowRight > afterArrowLeft &&
                 afterHome === 200 &&
-                narrowAtMin === "true" &&
                 storedAfterHome === "200" &&
                 afterEnd === 460 &&
-                narrowAtMax === null &&
                 endAriaNow === 460 &&
                 storedAfterEnd === "460";
               if (!desktopKeyboardResizedOk) {
                 chatFailures.push(
-                  `Keyboard resize checks failed: start=${desktopExpandedWidth} left=${afterArrowLeft} altLeft=${afterAltArrowLeft} shiftRight=${afterShiftArrowRight} home=${afterHome}(narrow=${narrowAtMin}/${storedAfterHome}) end=${afterEnd}(narrow=${narrowAtMax}/${endAriaNow}/${storedAfterEnd})`,
+                  `Keyboard resize checks failed: start=${desktopExpandedWidth} left=${afterArrowLeft} altLeft=${afterAltArrowLeft} shiftRight=${afterShiftArrowRight} home=${afterHome}(${storedAfterHome}) end=${afterEnd}(${endAriaNow}/${storedAfterEnd})`,
+                );
+              }
+
+              // Regression: at 768px (clamped to 408px), vertical no-op drag, outward capped drag,
+              // and capped ArrowRight/End must NOT overwrite the preferred 460px desktop width.
+              await page.setViewportSize({ width: 768, height: 800 });
+              await waitForStableFrame(page);
+              const narrowHandleBox = await handleLocator.boundingBox();
+              if (narrowHandleBox) {
+                const nx = narrowHandleBox.x + narrowHandleBox.width / 2;
+                const ny = narrowHandleBox.y + narrowHandleBox.height / 2;
+                // Vertical no-op drag
+                await page.mouse.move(nx, ny);
+                await page.mouse.down();
+                await page.mouse.move(nx, ny + 40, { steps: 3 });
+                await page.mouse.up();
+                // Outward drag against cap
+                await page.mouse.move(nx, ny);
+                await page.mouse.down();
+                await page.mouse.move(nx + 40, ny, { steps: 3 });
+                await page.mouse.up();
+                // Keyboard press against cap
+                await handleLocator.focus();
+                await page.keyboard.press("ArrowRight");
+                await page.keyboard.press("End");
+              }
+              await page.setViewportSize({ width: viewport.width, height: viewport.height });
+              await waitForStableFrame(page);
+              const widthAfterCappedNoop = Math.round(
+                (await sidebarLocator.boundingBox())?.width ?? 0,
+              );
+              const storageAfterCappedNoop = await page.evaluate(() =>
+                window.localStorage.getItem("voka-chat-sidebar-width"),
+              );
+              if (
+                Math.abs(widthAfterCappedNoop - 460) > 4 ||
+                storageAfterCappedNoop !== "460"
+              ) {
+                chatFailures.push(
+                  `No-op or capped drag/keyboard at 768px discarded preferred 460px width: width=${widthAfterCappedNoop}px storage="${storageAfterCappedNoop}"`,
                 );
               }
 
@@ -2212,8 +2335,8 @@ export async function runVisualVerification(
                 );
               }
 
-              // Mid-drag cancellation tests: (a) pointercancel/lostpointercapture reverts uncommitted width,
-              // (b) crossing into mobile (<768px) mid-drag cancels drag, clears resizing attr, and preserves storage.
+              // Double-click reset + mid-drag cancellation tests:
+              // (a) pointercancel, (b) lostpointercapture, (c) keyboard ignored during drag + mobile crossing
               await handleLocator.dblclick();
               await waitForStableFrame(page);
               desktopResetWidth = Math.round(
@@ -2291,7 +2414,7 @@ export async function runVisualVerification(
                   }
                 }
 
-                // Crossing into mobile viewport mid-drag must cancel drag and preserve 272px preference
+                // Keyboard resize during active drag must be ignored, and crossing to mobile must cancel cleanly
                 const hx2Box = await handleLocator.boundingBox();
                 if (hx2Box) {
                   const hx2 = hx2Box.x + hx2Box.width / 2;
@@ -2299,6 +2422,7 @@ export async function runVisualVerification(
                   await page.mouse.move(hx2, hy2);
                   await page.mouse.down();
                   await page.mouse.move(hx2 + 80, hy2, { steps: 4 });
+                  await page.keyboard.press("ArrowRight");
                   await page.setViewportSize({ width: 390, height: 844 });
                   await waitForStableFrame(page);
                   const resizingClearedOnMobile = await page.evaluate(
@@ -2320,7 +2444,7 @@ export async function runVisualVerification(
                     storageAfterMobileDrag !== "272"
                   ) {
                     chatFailures.push(
-                      `Crossing to mobile mid-drag leaked state: cleared=${resizingClearedOnMobile} width=${widthAfterMobileDrag}px storage="${storageAfterMobileDrag}"`,
+                      `Active-drag ArrowRight + mobile crossing leaked state: cleared=${resizingClearedOnMobile} width=${widthAfterMobileDrag}px storage="${storageAfterMobileDrag}"`,
                     );
                   }
                 }

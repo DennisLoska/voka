@@ -152,7 +152,6 @@ export function ChatView(props: ChatViewProps): JSX.Element {
     const preDragPreferredWidth = sidebarWidth();
     const startWidth = effectiveSidebarWidth();
     let latestWidth = startWidth;
-    let moved = false;
 
     setIsResizing(true);
     document.documentElement.dataset.vokaSidebarResizing = "true";
@@ -170,11 +169,10 @@ export function ChatView(props: ChatViewProps): JSX.Element {
       }
       if (!Number.isFinite(ev.clientX)) return;
       const delta = ev.clientX - startX;
-      if (delta !== 0) {
-        moved = true;
-      }
-      latestWidth = clampChatSidebarWidth(startWidth + delta, viewportWidth());
-      setSidebarWidth(latestWidth);
+      const nextWidth = clampChatSidebarWidth(startWidth + delta, viewportWidth());
+      if (nextWidth === latestWidth) return;
+      latestWidth = nextWidth;
+      setSidebarWidth(nextWidth);
     };
 
     const endDrag = (persist: boolean) => {
@@ -193,10 +191,10 @@ export function ChatView(props: ChatViewProps): JSX.Element {
         // Ignore release failures on detached elements.
       }
       stopResizeDrag = null;
-      if (persist && moved) {
+      if (persist && latestWidth !== startWidth) {
         const saved = writeStoredChatSidebarWidth(latestWidth, undefined, viewportWidth());
         setSidebarWidth(saved);
-      } else if (!persist) {
+      } else {
         setSidebarWidth(preDragPreferredWidth);
       }
     };
@@ -240,14 +238,11 @@ export function ChatView(props: ChatViewProps): JSX.Element {
 
   const handleResizeKeyDown = (e: KeyboardEvent) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    const next = stepChatSidebarWidth(
-      effectiveSidebarWidth(),
-      e.key,
-      e.shiftKey,
-      viewportWidth(),
-    );
+    const current = effectiveSidebarWidth();
+    const next = stepChatSidebarWidth(current, e.key, e.shiftKey, viewportWidth());
     if (next === null) return;
     e.preventDefault();
+    if (stopResizeDrag !== null || next === current) return;
     const saved = writeStoredChatSidebarWidth(next, undefined, viewportWidth());
     setSidebarWidth(saved);
   };
@@ -460,7 +455,6 @@ export function ChatView(props: ChatViewProps): JSX.Element {
       <aside
         id="voka-chat-history-sidebar"
         aria-label="Recent chats"
-        data-narrow={!sessionsCollapsed() && effectiveSidebarWidth() <= 240 ? "true" : undefined}
         style={sessionsCollapsed() ? undefined : { width: `${effectiveSidebarWidth()}px` }}
         class={cn(
           "relative hidden min-h-0 shrink-0 border-r border-border bg-card/40 md:flex",
