@@ -1397,6 +1397,93 @@ export async function runVisualVerification(
           const reviewShotPath = join(outDir, `review-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: reviewShotPath });
 
+          // Exercise multiline active recall input (Shift+Enter) and verify textarea auto-growth,
+          // clamping <= 120px, zero horizontal overflow, and dynamic ChatLauncher clearance above the expanded bottom bar.
+          const recallTextarea = page.locator('[data-testid="active-recall-input"]');
+          await recallTextarea.click();
+          const multilineLines = [
+            "First line of active recall explanation",
+            "Second line adding concrete context",
+            "Third line describing failure modes",
+            "Fourth line checking vertical growth",
+            "Fifth line verifying max-height clamp",
+            "Sixth line confirming scroll behavior",
+          ];
+          for (let lineIdx = 0; lineIdx < multilineLines.length; lineIdx += 1) {
+            if (lineIdx > 0) {
+              await page.keyboard.press("Shift+Enter");
+            }
+            await page.keyboard.type(multilineLines[lineIdx]!);
+          }
+          await waitForStableFrame(page);
+
+          const multilineInputBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="active-recall-input"]',
+          );
+          const multilineComposerBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="active-recall-composer"]',
+          );
+          const multilineBottomBarBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="review-bottom-bar"]',
+          );
+          const multilineLauncherBox = await getBoundingBoxSummary(page, CHAT_LAUNCHER_SELECTOR);
+          const multilineLayout = await measureLayoutMetrics(page);
+          const multilineGrew = Boolean(
+            multilineInputBox &&
+              multilineInputBox.height > 44 &&
+              multilineInputBox.height <= 122,
+          );
+          if (!multilineGrew) {
+            reviewFailures.push(
+              `Multiline active recall textarea did not auto-grow within (44px, 122px]: ${JSON.stringify(multilineInputBox)}`,
+            );
+          }
+          if (
+            multilineLayout.scrollWidth > multilineLayout.innerWidth ||
+            multilineLayout.overflowContainers.length > 0
+          ) {
+            reviewFailures.push(
+              `Multiline active recall caused horizontal overflow: scrollWidth=${multilineLayout.scrollWidth} innerWidth=${multilineLayout.innerWidth} containers=${multilineLayout.overflowContainers.join(",")}`,
+            );
+          }
+          if (multilineLauncherBox && multilineComposerBox) {
+            const mOverlapX =
+              Math.min(
+                multilineLauncherBox.x + multilineLauncherBox.width,
+                multilineComposerBox.x + multilineComposerBox.width,
+              ) - Math.max(multilineLauncherBox.x, multilineComposerBox.x);
+            const mOverlapY =
+              Math.min(
+                multilineLauncherBox.y + multilineLauncherBox.height,
+                multilineComposerBox.y + multilineComposerBox.height,
+              ) - Math.max(multilineLauncherBox.y, multilineComposerBox.y);
+            if (mOverlapX > 0 && mOverlapY > 0) {
+              reviewFailures.push(
+                `ChatLauncher overlapped expanded multiline composer: launcher=${JSON.stringify(multilineLauncherBox)}, composer=${JSON.stringify(multilineComposerBox)}`,
+              );
+            }
+          }
+          if (
+            viewport.isMobile &&
+            multilineLauncherBox &&
+            multilineBottomBarBox &&
+            multilineLauncherBox.y + multilineLauncherBox.height > multilineBottomBarBox.y + 2
+          ) {
+            reviewFailures.push(
+              `Mobile ChatLauncher did not rise dynamically above expanded multiline bottom bar: launcher=${JSON.stringify(multilineLauncherBox)}, bottomBar=${JSON.stringify(multilineBottomBarBox)}`,
+            );
+          }
+          if (viewport.isMobile && theme.name === "dark") {
+            await page.screenshot({
+              path: join(outDir, "review-multiline-mobile-dark.png"),
+            });
+          }
+          await recallTextarea.fill("");
+          await waitForStableFrame(page);
+
           // Verify header flip direction toggle switches mode, clears in-flight recall draft,
           // updates title/aria-pressed, and does not clip placeholder, then restore.
           await page.locator('[data-testid="active-recall-input"]').fill("temporary draft");
@@ -1473,6 +1560,8 @@ export async function runVisualVerification(
               cardHeight: reviewCardBox?.height ?? 0,
               bottomBarHeight: bottomBarBox?.height ?? 0,
               recallInputFontPx,
+              multilineInputHeightPx: multilineInputBox?.height ?? 0,
+              multilineGrewAndClamped: multilineGrew,
               recallSubmitSize: recallSubmitBox
                 ? `${recallSubmitBox.width}x${recallSubmitBox.height}`
                 : "none",
@@ -4067,8 +4156,40 @@ export async function runVisualVerification(
               "";
             const filteredTotal = Number(filteredProgressText.split("/")[1]?.trim() ?? "0");
             const filteredLayout = await measureLayoutMetrics(page);
+            const metadataRowCheck = await page.evaluate(() => {
+              const card = document.querySelector<HTMLElement>('[data-testid="review-flashcard"]');
+              const chip = document.querySelector<HTMLElement>(
+                '[data-testid="review-active-domain-chip"]',
+              );
+              const label = document.querySelector<HTMLElement>(
+                '[data-testid="review-progress-label"]',
+              );
+              if (!card || !chip || !label) return { ok: false, reason: "missing elements" };
+              const row = label.parentElement;
+              const rightCell = row?.children[2] as HTMLElement | undefined;
+              const chipRect = chip.getBoundingClientRect();
+              const labelRect = label.getBoundingClientRect();
+              const rightRect = rightCell?.getBoundingClientRect();
+              const cardRect = card.getBoundingClientRect();
+              const chipHitsLabel = chipRect.right > labelRect.left + 1;
+              const labelHitsRight = Boolean(rightRect && labelRect.right > rightRect.left + 1);
+              const insideCard =
+                chipRect.left >= cardRect.left - 1 &&
+                (!rightRect || rightRect.right <= cardRect.right + 1);
+              return {
+                ok: !chipHitsLabel && !labelHitsRight && insideCard,
+                chipHitsLabel,
+                labelHitsRight,
+                insideCard,
+              };
+            });
             if (!chipLabel) {
               statsFailures.push("Stats filtered Review domain chip rendered empty text");
+            }
+            if (!metadataRowCheck.ok) {
+              statsFailures.push(
+                `Filtered Review card metadata row overlapped or overflowed: ${JSON.stringify(metadataRowCheck)}`,
+              );
             }
             if (filteredDomainBarCount !== 0) {
               statsFailures.push(
@@ -5279,6 +5400,61 @@ export async function runVisualVerification(
           progressFailures.push(
             `Expected info fill tone in Cram mode, got "${cramHalfMetrics.fillClass}"`,
           );
+        }
+
+        // Also stress-test the mobile 390x844 card metadata row with active domain chip + Cram badge + progress counter
+        if (theme.name === "dark") {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await waitForStableFrame(page);
+          const mobileCramLayout = await measureLayoutMetrics(page);
+          const mobileCramMeta = await page.evaluate(() => {
+            const card = document.querySelector<HTMLElement>('[data-testid="review-flashcard"]');
+            const chip = document.querySelector<HTMLElement>(
+              '[data-testid="review-active-domain-chip"]',
+            );
+            const label = document.querySelector<HTMLElement>(
+              '[data-testid="review-progress-label"]',
+            );
+            if (!card || !chip || !label) return { ok: false, reason: "missing elements" };
+            const row = label.parentElement;
+            const rightCell = row?.children[2] as HTMLElement | undefined;
+            const chipRect = chip.getBoundingClientRect();
+            const labelRect = label.getBoundingClientRect();
+            const rightRect = rightCell?.getBoundingClientRect();
+            const cardRect = card.getBoundingClientRect();
+            return {
+              ok:
+                chipRect.right <= labelRect.left + 1 &&
+                (!rightRect || labelRect.right <= rightRect.left + 1) &&
+                chipRect.left >= cardRect.left - 1 &&
+                (!rightRect || rightRect.right <= cardRect.right + 1),
+              chipRight: Math.round(chipRect.right),
+              labelLeft: Math.round(labelRect.left),
+              labelRight: Math.round(labelRect.right),
+              rightLeft: rightRect ? Math.round(rightRect.left) : -1,
+            };
+          });
+          if (
+            mobileCramLayout.scrollWidth > mobileCramLayout.innerWidth ||
+            mobileCramLayout.overflowContainers.length > 0
+          ) {
+            progressFailures.push(
+              `Mobile Cram + active domain chip overflowed horizontally: ${JSON.stringify(mobileCramLayout)}`,
+            );
+          }
+          if (!mobileCramMeta.ok) {
+            progressFailures.push(
+              `Mobile Cram + active domain chip metadata row collided: ${JSON.stringify(mobileCramMeta)}`,
+            );
+          }
+          await page.screenshot({
+            path: join(outDir, "review-cram-domain-mobile-dark.png"),
+          });
+          await page.setViewportSize({
+            width: desktopViewport.width,
+            height: desktopViewport.height,
+          });
+          await waitForStableFrame(page);
         }
 
         checks.push({

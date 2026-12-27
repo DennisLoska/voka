@@ -331,6 +331,60 @@ async function runSingleMotionScenario(options: {
     await page.screenshot({ path: frontShot });
     screenshots.flipFront = toRepoRelativePath(frontShot, repoRoot);
 
+    // Exercise multiline Shift+Enter recall composer growth and dynamic ChatLauncher clearance
+    const initialRecallInput = page.locator('[data-testid="active-recall-input"]');
+    await initialRecallInput.click();
+    for (let i = 0; i < 5; i += 1) {
+      if (i > 0) await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type(`Multiline recall check line ${i + 1}`);
+    }
+    await waitForStableFrame(page);
+    const multilineBox = await initialRecallInput.boundingBox();
+    const multilineComposerBox = await page
+      .locator('[data-testid="active-recall-composer"]')
+      .first()
+      .boundingBox();
+    const multilineBottomBarBox = await page
+      .locator('[data-testid="review-bottom-bar"]')
+      .first()
+      .boundingBox();
+    const multilineLauncherBox = await page.locator(chatLauncherSelector).first().boundingBox();
+    const multilineLayout = await measureLayoutMetrics(page);
+    const multilineClearedLauncher = Boolean(
+      multilineBox &&
+        multilineBox.height > 44 &&
+        multilineBox.height <= 122 &&
+        multilineLayout.scrollWidth <= multilineLayout.innerWidth &&
+        multilineLayout.overflowContainers.length === 0 &&
+        (!multilineLauncherBox ||
+          !multilineComposerBox ||
+          Math.min(
+            multilineLauncherBox.x + multilineLauncherBox.width,
+            multilineComposerBox.x + multilineComposerBox.width,
+          ) <= Math.max(multilineLauncherBox.x, multilineComposerBox.x) ||
+          Math.min(
+            multilineLauncherBox.y + multilineLauncherBox.height,
+            multilineComposerBox.y + multilineComposerBox.height,
+          ) <= Math.max(multilineLauncherBox.y, multilineComposerBox.y)),
+    );
+    if (!multilineClearedLauncher) {
+      failures.push(
+        `Multiline active recall growth/clearance failed: input=${JSON.stringify(multilineBox)} composer=${JSON.stringify(multilineComposerBox)} launcher=${JSON.stringify(multilineLauncherBox)} overflowX=${multilineLayout.overflowX}`,
+      );
+    }
+    if (
+      viewport.isMobile &&
+      multilineLauncherBox &&
+      multilineBottomBarBox &&
+      multilineLauncherBox.y + multilineLauncherBox.height > multilineBottomBarBox.y + 2
+    ) {
+      failures.push(
+        `Mobile ChatLauncher failed to clear expanded multiline bottom bar: launcher=${JSON.stringify(multilineLauncherBox)} bottomBar=${JSON.stringify(multilineBottomBarBox)}`,
+      );
+    }
+    await initialRecallInput.fill("");
+    await waitForStableFrame(page);
+
     // Trigger 3D card flip by clicking/tapping the flashcard surface directly
     await page.locator('[data-testid="review-flashcard"] h1').first().click();
 
@@ -962,6 +1016,7 @@ async function runSingleMotionScenario(options: {
       zeroRecallLabels: recallLabelCount === 0,
       recallOutsideCardInBottomBar:
         recallPlacement.outsideCard && recallPlacement.insideBottomBar,
+      multilineClearedLauncher,
       spaceKeyFlipVerified: spaceFlippedToBack && spaceFlippedBackToFront,
       reducedMotionMatched: mediaMatchesReduced,
       flippedClassApplied: afterFlip.hasFlippedClass,

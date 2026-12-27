@@ -51,6 +51,7 @@ function AppContent(): JSX.Element {
   const [generalDraft, setGeneralDraft] = createSignal("");
   const [tutorDraft, setTutorDraft] = createSignal("");
   const [reviewActiveCard, setReviewActiveCard] = createSignal<TutorCardContext | null>(null);
+  const [reviewBottomBarHeight, setReviewBottomBarHeight] = createSignal<number>(0);
   const [glossaryInspectedCard, setGlossaryInspectedCard] = createSignal<TutorCardContext | null>(
     null,
   );
@@ -189,6 +190,7 @@ function AppContent(): JSX.Element {
     }
     if (path !== "/") {
       setReviewActiveCard(null);
+      setReviewBottomBarHeight(0);
     }
     if (path !== "/glossary" && path !== "/graph") {
       setGlossaryInspectedCard(null);
@@ -197,6 +199,11 @@ function AppContent(): JSX.Element {
   });
 
   const hasReviewBottomBar = () => currentPath() === "/" && Boolean(reviewActiveCard());
+  const reviewLauncherBottomOffset = () => {
+    if (!hasReviewBottomBar()) return undefined;
+    const measured = reviewBottomBarHeight();
+    return measured > 0 ? `${measured + 4}px` : "5rem";
+  };
   const backgroundInert = () => chatOpen() && isMobileViewport();
 
   const handleStudyDomain = (domainSlug: string) => {
@@ -360,6 +367,7 @@ function AppContent(): JSX.Element {
                 onOpenGraphForCard={(cardId) => handleOpenGraph(cardId)}
                 tutorOpen={chatOpen()}
                 onActiveCardChange={setReviewActiveCard}
+                onBottomBarHeightChange={setReviewBottomBarHeight}
               />
             </Match>
             <Match when={currentPath() === "/glossary"}>
@@ -423,7 +431,7 @@ function AppContent(): JSX.Element {
         hidden={isFullChatRoute() || Boolean(glossaryInspectedCard())}
         onOpen={() => setChatOpen(true)}
         label={activeChatCard() ? `Ask AI Tutor: ${activeChatCard()!.term}` : "Ask AI Tutor"}
-        bottomOffset={hasReviewBottomBar() ? "5rem" : undefined}
+        bottomOffset={reviewLauncherBottomOffset()}
         class={cn(
           "md:right-[calc(1.5rem+var(--pelen-chat-inset,0px))]",
           hasReviewBottomBar() ? "lg:bottom-6" : "md:bottom-6",

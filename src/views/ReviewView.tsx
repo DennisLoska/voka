@@ -63,6 +63,7 @@ export interface ReviewViewProps {
   onOpenGraphForCard?: (cardId: number) => void;
   tutorOpen?: boolean;
   onActiveCardChange?: (card: TutorCardContext | null) => void;
+  onBottomBarHeightChange?: (heightPx: number) => void;
 }
 
 interface RatingButtonSpec {
@@ -158,8 +159,12 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
   const [autoEasyPending, setAutoEasyPending] = createSignal(false);
   const [autoEasyCancelled, setAutoEasyCancelled] = createSignal(false);
   const [recallHistoryOpen, setRecallHistoryOpen] = createSignal(false);
+  const [bottomBarEl, setBottomBarEl] = createSignal<HTMLDivElement | null>(null);
 
   let stageEl: HTMLDivElement | undefined;
+  let frontFaceEl: HTMLElement | undefined;
+  let backFaceEl: HTMLElement | undefined;
+  let frontFlipBtnEl: HTMLButtonElement | undefined;
   let backFlipBtnEl: HTMLButtonElement | undefined;
   let cancelAutoEasyBtnEl: HTMLButtonElement | undefined;
   let loadAbort: AbortController | null = null;
@@ -221,6 +226,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
   };
 
   const activeCard = createMemo<CardWithPreviewsDTO | null>(() => queue()[0] ?? null);
+  const hasBottomBar = createMemo(() => !loading() && !error() && Boolean(activeCard()));
 
   const totalDueAllDomains = createMemo(() =>
     domains().reduce((sum, d) => sum + d.dueCards, 0),
@@ -317,12 +323,37 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
     }
   });
 
+  // Dynamically measure the bottom bar height (composer multiline growth, errors, FSRS ratings)
+  // so App's floating ChatLauncher always clears it cleanly on mobile and tablet viewports.
+  createEffect(() => {
+    if (!hasBottomBar()) {
+      props.onBottomBarHeightChange?.(0);
+      return;
+    }
+    const el = bottomBarEl();
+    if (!el) {
+      props.onBottomBarHeightChange?.(0);
+      return;
+    }
+    const reportHeight = () => {
+      props.onBottomBarHeightChange?.(Math.ceil(el.getBoundingClientRect().height));
+    };
+    reportHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => reportHeight());
+    observer.observe(el);
+    onCleanup(() => {
+      observer.disconnect();
+    });
+  });
+
   onCleanup(() => {
     disposed = true;
     loadAbort?.abort();
     clearPendingAdvance();
     resetRecallState();
     props.onActiveCardChange?.(null);
+    props.onBottomBarHeightChange?.(0);
   });
 
   const handleFlip = () => {
@@ -336,7 +367,33 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
       cancelAutoEasy();
       return;
     }
-    setFlipped((prev) => !prev);
+    const wasFlipped = flipped();
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    const leavingFace = wasFlipped ? backFaceEl : frontFaceEl;
+    const focusWasInsideLeavingFace = Boolean(
+      activeEl instanceof HTMLElement && leavingFace?.contains(activeEl),
+    );
+    const wasKeyboardFocus = Boolean(
+      activeEl instanceof HTMLElement &&
+        typeof activeEl.matches === "function" &&
+        activeEl.matches(":focus-visible"),
+    );
+
+    const nextFlipped = !wasFlipped;
+    setFlipped(nextFlipped);
+
+    if (focusWasInsideLeavingFace) {
+      if (wasKeyboardFocus) {
+        const epoch = sessionEpoch;
+        queueMicrotask(() => {
+          if (disposed || epoch !== sessionEpoch || flipped() !== nextFlipped) return;
+          const target = nextFlipped ? backFlipBtnEl : frontFlipBtnEl;
+          target?.focus({ preventScroll: true });
+        });
+      } else if (activeEl instanceof HTMLElement) {
+        activeEl.blur();
+      }
+    }
   };
 
   const handleGradeExplanation = async () => {
@@ -812,16 +869,19 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                       >
                         {/* FRONT FACE */}
                         <section
+                          ref={(el) => {
+                            frontFaceEl = el;
+                          }}
                           aria-hidden={flipped()}
                           inert={flipped()}
-                          class="voka-card-face voka-card-face-front flex min-h-[340px] cursor-pointer flex-col justify-between gap-5 rounded-2xl border border-border bg-card p-5 shadow-md sm:min-h-[430px] sm:p-9"
+                          class="voka-card-face voka-card-face-front flex min-h-[340px] cursor-pointer flex-col justify-between gap-5 rounded-2xl border border-border bg-card p-4 shadow-md sm:min-h-[430px] sm:p-9"
                         >
-                          <div class="grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+                          <div class="grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:gap-2">
                             <div class="flex min-w-0 items-center justify-start">
                               <Show
                                 when={props.selectedDomain}
                                 fallback={
-                                  <span class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground">
+                                  <span class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-muted/60 px-2 py-1 text-xs font-medium text-foreground sm:px-2.5">
                                     <span
                                       class="size-2 shrink-0 rounded-full"
                                       style={{
@@ -834,7 +894,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                                     <Dynamic
                                       component={getDomainIcon(card().domainIcon)}
                                       size={13}
-                                      class="shrink-0 text-muted-foreground"
+                                      class="hidden shrink-0 text-muted-foreground sm:inline-block"
                                     />
                                     <span class="truncate">
                                       {shortenDomainName(card().domainName)}
@@ -851,7 +911,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                                   }}
                                   aria-label={`Clear domain filter: ${activeDomainMeta() ? shortenDomainName(activeDomainMeta()!.name) : shortenDomainName(card().domainName)}`}
                                   title="Clear domain filter and study all cards"
-                                  class="inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border border-border bg-muted/70 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[28px]"
+                                  class="inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border border-border bg-muted/70 px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:px-2.5 md:min-h-[28px]"
                                 >
                                   <span
                                     class="size-2 shrink-0 rounded-full"
@@ -879,7 +939,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                               {reviewedCount()} / {sessionTotal()}
                             </span>
 
-                            <div class="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                            <div class="flex min-w-0 flex-wrap items-center justify-end gap-1 sm:gap-1.5">
                               <Show when={cramMode()}>
                                 <Badge variant="info" class="shrink-0 text-[10px]">
                                   Cram
@@ -926,6 +986,9 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
 
                             {/* Keyboard & screen-reader flip control (visually hidden until keyboard-focused) */}
                             <button
+                              ref={(el) => {
+                                frontFlipBtnEl = el;
+                              }}
                               type="button"
                               data-testid="flashcard-flip-surface"
                               aria-pressed={flipped()}
@@ -946,17 +1009,20 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
 
                         {/* BACK FACE */}
                         <section
+                          ref={(el) => {
+                            backFaceEl = el;
+                          }}
                           aria-hidden={!flipped()}
                           inert={!flipped()}
                           class={cn(
-                            "voka-card-face voka-card-face-back flex min-h-[340px] cursor-pointer flex-col gap-4 rounded-2xl border bg-card p-5 shadow-md sm:min-h-[430px] sm:p-8",
+                            "voka-card-face voka-card-face-back flex min-h-[340px] cursor-pointer flex-col gap-4 rounded-2xl border bg-card p-4 shadow-md sm:min-h-[430px] sm:p-8",
                             gradeResult()?.correct
                               ? "voka-card-celebrate border-success/55"
                               : "border-primary/35",
                           )}
                         >
                           <div class="flex w-full flex-col gap-2 border-b border-border/70 pb-3">
-                            <div class="grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+                            <div class="grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:gap-2">
                               <div class="flex min-w-0 items-center justify-start">
                                 <Show
                                   when={props.selectedDomain}
@@ -988,7 +1054,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                                     }}
                                     aria-label={`Clear domain filter: ${activeDomainMeta() ? shortenDomainName(activeDomainMeta()!.name) : shortenDomainName(card().domainName)}`}
                                     title="Clear domain filter and study all cards"
-                                    class="inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border border-border bg-muted/70 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[28px]"
+                                    class="inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border border-border bg-muted/70 px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:px-2.5 md:min-h-[28px]"
                                   >
                                     <span
                                       class="size-2 shrink-0 rounded-full"
@@ -1032,7 +1098,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                                       : `${card().term} answer shown. Activate to flip back to prompt.`
                                   }
                                   onClick={handleFlip}
-                                  class="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-lg px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:min-h-[32px]"
+                                  class="inline-flex min-h-[44px] max-w-full cursor-pointer items-center justify-end rounded-lg px-2 py-1 text-right text-[11px] leading-tight font-medium text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:min-h-[32px]"
                                 >
                                   {autoEasyPending() ? "Tap card to stay" : "Tap to flip back"}
                                 </button>
@@ -1278,6 +1344,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
       <Show when={!loading() && !error() && activeCard()}>
         {(card) => (
           <div
+            ref={(el) => setBottomBarEl(el)}
             data-testid="review-bottom-bar"
             class="shrink-0 bg-background/95 px-3 pt-1.5 pb-2.5 sm:bg-transparent sm:px-6 sm:pt-1 sm:pb-5"
           >
