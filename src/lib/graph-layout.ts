@@ -818,7 +818,9 @@ export function clampCameraPan(
 }
 
 /**
- * Zooms the camera by `factor` anchored at screen point `(anchorX, anchorY)`.
+ * Zooms the camera by `factor` anchored at screen point `(anchorX, anchorY)`,
+ * clamping scale cleanly to `[MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM]` while keeping
+ * the world coordinate under the cursor strictly stationary (0px drift even near edges).
  */
 export function zoomCameraAtPoint(
   camera: CameraTransform,
@@ -826,9 +828,6 @@ export function zoomCameraAtPoint(
   anchorX: number,
   anchorY: number,
   fitScale: number,
-  bounds: WorldBounds,
-  viewportW: number,
-  viewportH: number,
 ): CameraTransform {
   const minScale = Math.max(0.04, fitScale * MIN_RELATIVE_ZOOM);
   const maxScale = Math.max(minScale * 2, fitScale * MAX_RELATIVE_ZOOM);
@@ -837,18 +836,16 @@ export function zoomCameraAtPoint(
   const worldX = (anchorX - camera.tx) / camera.scale;
   const worldY = (anchorY - camera.ty) / camera.scale;
 
-  const next: CameraTransform = {
+  return {
     scale: nextScale,
     tx: anchorX - worldX * nextScale,
     ty: anchorY - worldY * nextScale,
   };
-
-  return clampCameraPan(next, bounds, viewportW, viewportH);
 }
 
 /**
  * Interpolates smoothly between `startCamera` and `targetCamera` at progress `t` in [0, 1]
- * while keeping the world coordinate anchored at `(anchorX, anchorY)` stationary on every frame.
+ * while keeping the world coordinate anchored at `(anchorX, anchorY)` strictly stationary on every frame.
  */
 export function interpolateZoomAtPoint(
   startCamera: CameraTransform,
@@ -856,9 +853,6 @@ export function interpolateZoomAtPoint(
   anchorX: number,
   anchorY: number,
   t: number,
-  bounds: WorldBounds,
-  viewportW: number,
-  viewportH: number,
 ): CameraTransform {
   const clampedT = clamp(t, 0, 1);
   const eased = 1 - (1 - clampedT) ** 3;
@@ -866,16 +860,11 @@ export function interpolateZoomAtPoint(
   const worldY = (anchorY - startCamera.ty) / startCamera.scale;
   const scale = startCamera.scale + (targetCamera.scale - startCamera.scale) * eased;
 
-  return clampCameraPan(
-    {
-      scale,
-      tx: anchorX - worldX * scale,
-      ty: anchorY - worldY * scale,
-    },
-    bounds,
-    viewportW,
-    viewportH,
-  );
+  return {
+    scale,
+    tx: anchorX - worldX * scale,
+    ty: anchorY - worldY * scale,
+  };
 }
 
 /**

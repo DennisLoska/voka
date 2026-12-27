@@ -1663,7 +1663,16 @@ export async function runVisualVerification(
             (await page.locator('[data-testid="graph-fit-view-btn"]').isVisible()) &&
             (await page.locator('[data-testid="graph-fullscreen-btn"]').isVisible());
 
-          // Verify smooth double-click zoom anchored at cursor, then reset via Fit View button.
+          // Scroll canvas into view before measuring/double-clicking so mobile never clips near bottom nav.
+          await page.locator('[data-testid="concept-graph-canvas"]').scrollIntoViewIfNeeded();
+          await waitForStableFrame(page);
+          const dblCanvasBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="concept-graph-canvas"]',
+          );
+
+          // Verify smooth double-click zoom anchored at cursor (including near canvas edge on desktop),
+          // then reset via Fit View button.
           const readCamera = async () => {
             const svg = page!.locator('[data-testid="concept-graph-canvas"]');
             const scale = Number.parseFloat((await svg.getAttribute("data-camera-scale")) ?? "0");
@@ -1672,18 +1681,35 @@ export async function runVisualVerification(
             return { scale, tx, ty };
           };
           const camBeforeDbl = await readCamera();
-          const dblLocalX = graphCanvasBox ? Math.round(graphCanvasBox.width * 0.36) : 120;
-          const dblLocalY = graphCanvasBox ? Math.round(graphCanvasBox.height * 0.42) : 140;
+          const dblLocalX = dblCanvasBox
+            ? viewport.isMobile
+              ? Math.round(dblCanvasBox.width * 0.36)
+              : 14
+            : 120;
+          const dblLocalY = dblCanvasBox ? Math.round(dblCanvasBox.height * 0.32) : 140;
           const worldAtCursorX =
             camBeforeDbl.scale > 0 ? (dblLocalX - camBeforeDbl.tx) / camBeforeDbl.scale : 0;
           const worldAtCursorY =
             camBeforeDbl.scale > 0 ? (dblLocalY - camBeforeDbl.ty) / camBeforeDbl.scale : 0;
-          if (graphCanvasBox) {
+          if (dblCanvasBox) {
             await page.mouse.dblclick(
-              graphCanvasBox.x + dblLocalX,
-              graphCanvasBox.y + dblLocalY,
+              dblCanvasBox.x + dblLocalX,
+              dblCanvasBox.y + dblLocalY,
             );
-            await page.waitForTimeout(280);
+            await page.waitForTimeout(260);
+            if (!viewport.isMobile) {
+              // Repeated edge double-clicks all the way to 400% max zoom must stay anchored with zero drift.
+              await page.mouse.dblclick(
+                dblCanvasBox.x + dblLocalX,
+                dblCanvasBox.y + dblLocalY,
+              );
+              await page.waitForTimeout(260);
+              await page.mouse.dblclick(
+                dblCanvasBox.x + dblLocalX,
+                dblCanvasBox.y + dblLocalY,
+              );
+              await page.waitForTimeout(260);
+            }
             await waitForStableFrame(page);
           }
           const camAfterDbl = await readCamera();
@@ -1701,8 +1727,52 @@ export async function runVisualVerification(
           const resetZoomReadout =
             (await page.locator('[data-testid="graph-zoom-readout"]').textContent())?.trim() ?? "";
 
-          // Click the first concept node to verify interactive neighborhood & dismissible inspector overlay.
-          await page.locator('[data-testid="graph-node"]').first().click();
+          // Rapid clicks on two distinct nodes must select cleanly without accidentally zooming.
+          const graphNodes = page.locator('[data-testid="graph-node"]');
+          if ((await graphNodes.count()) >= 2) {
+            await graphNodes.nth(1).click();
+            await graphNodes.first().click();
+            await waitForStableFrame(page);
+          } else {
+            await graphNodes.first().click();
+            await waitForStableFrame(page);
+          }
+          const zoomAfterRapidNodeClicks =
+            (await page.locator('[data-testid="graph-zoom-readout"]').textContent())?.trim() ?? "";
+
+          // Verify double-clicking a neighbor in Focus mode preserves Focus mode and does not deselect.
+          let focusDblClickKeptFocus = true;
+          let focusDblClickZoomed = true;
+          if (!viewport.isMobile) {
+            await page.locator('[data-testid="graph-focus-toggle-btn"]').click();
+            await page.locator('[data-testid="graph-focus-banner"]').waitFor({ state: "visible" });
+            await waitForStableFrame(page);
+            const focusNeighborBox = await page
+              .locator('[data-testid="graph-node-circle"]')
+              .nth(1)
+              .boundingBox();
+            const camBeforeFocusDbl = await readCamera();
+            if (focusNeighborBox) {
+              await page.mouse.dblclick(
+                focusNeighborBox.x + focusNeighborBox.width * 0.5,
+                focusNeighborBox.y + focusNeighborBox.height * 0.5,
+              );
+              await page.waitForTimeout(260);
+              await waitForStableFrame(page);
+            }
+            const camAfterFocusDbl = await readCamera();
+            focusDblClickKeptFocus =
+              (await page.locator('[data-testid="graph-focus-banner"]').isVisible()) &&
+              (await page.locator('[data-testid="graph-inspector-panel"]').isVisible());
+            focusDblClickZoomed = camAfterFocusDbl.scale > camBeforeFocusDbl.scale * 1.4;
+            await page.locator('[data-testid="graph-show-all-btn"]').click();
+            await waitForStableFrame(page);
+            await graphNodes.first().click();
+            await waitForStableFrame(page);
+          }
+
+          // Scroll back to top before taking the normal view screenshot.
+          await page.locator('h1:has-text("Concept Graph")').scrollIntoViewIfNeeded();
           await waitForStableFrame(page);
 
           const graphClearSelectionBox = await getBoundingBoxSummary(
@@ -1782,6 +1852,16 @@ export async function runVisualVerification(
           if (!resetZoomReadout.includes("100%")) {
             graphFailures.push(
               `Reset/Fit button did not restore 100% zoom after double-click (got "${resetZoomReadout}")`,
+            );
+          }
+          if (!zoomAfterRapidNodeClicks.includes("100%")) {
+            graphFailures.push(
+              `Rapid clicks on two distinct nodes unexpectedly changed zoom (got "${zoomAfterRapidNodeClicks}")`,
+            );
+          }
+          if (!focusDblClickKeptFocus || !focusDblClickZoomed) {
+            graphFailures.push(
+              `Double-clicking neighbor in Focus mode broke focus or zoom (keptFocus=${focusDblClickKeptFocus}, zoomed=${focusDblClickZoomed})`,
             );
           }
           if (graphNodeCount < 15) {
@@ -2022,7 +2102,41 @@ export async function runVisualVerification(
           );
           await page.screenshot({ path: fsShotPath });
 
-          // Clicking a bridged term selects it cleanly in the fullscreen inspector and allows switching back to Bridges.
+          // Keyboard focus containment: Shift+Tab from initial Exit button must stay inside fullscreen Dialog.
+          await page.keyboard.press("Shift+Tab");
+          const focusInsideFullscreenAfterShiftTab = await page.evaluate(() => {
+            const overlay = document.querySelector('[data-testid="graph-fullscreen-overlay"]');
+            return Boolean(overlay && document.activeElement && overlay.contains(document.activeElement));
+          });
+          if (!focusInsideFullscreenAfterShiftTab) {
+            fsFailures.push(
+              "Shift+Tab inside fullscreen Dialog escaped to obscured background controls",
+            );
+          }
+
+          if (viewport.isMobile) {
+            const fsExitBox = await getBoundingBoxSummary(
+              page,
+              '[data-testid="graph-fullscreen-exit-btn"]',
+            );
+            const fsBridgeBtns = await getMinControlHeightPx(
+              page,
+              '[data-testid="graph-bridge-term-btn"]',
+            );
+            if (!fsExitBox || fsExitBox.height < 44) {
+              fsFailures.push(
+                `Mobile fullscreen Exit button height < 44px: ${JSON.stringify(fsExitBox)}`,
+              );
+            }
+            if (fsBridgeBtns.count < 2 || fsBridgeBtns.minHeight < 44) {
+              fsFailures.push(
+                `Mobile fullscreen bridge term buttons height < 44px (minHeight=${fsBridgeBtns.minHeight}px)`,
+              );
+            }
+          }
+
+          // Clicking a bridged term selects it cleanly in the fullscreen Pelen Tabs inspector,
+          // and ArrowRight keyboard navigation switches to the Bridges tabpanel cleanly.
           await page.locator('[data-testid="graph-bridge-term-btn"]').first().click();
           await page
             .locator('[data-testid="graph-inspector-panel"]')
@@ -2036,17 +2150,46 @@ export async function runVisualVerification(
               "Clicking a bridged term in fullscreen sidebar did not open Selected Concept panel",
             );
           }
-          await page.locator('[data-testid="fullscreen-tab-bridges"]').click();
+          if (viewport.isMobile) {
+            const fsTabs = await getMinControlHeightPx(
+              page,
+              '[aria-label="Fullscreen sidebar view"] [role="tab"]',
+            );
+            if (fsTabs.count !== 2 || fsTabs.minHeight < 44) {
+              fsFailures.push(
+                `Mobile fullscreen sidebar tabs height < 44px (count=${fsTabs.count}, minHeight=${fsTabs.minHeight}px)`,
+              );
+            }
+          }
+          await page.locator('[data-testid="fullscreen-tab-selected"]').focus();
+          await page.keyboard.press("ArrowRight");
           await page
             .locator('[data-testid="graph-bridges-sidebar"]')
             .waitFor({ state: "visible" });
+          const bridgesTabSelectedAfterArrow = await page
+            .locator('[data-testid="fullscreen-tab-bridges"]')
+            .getAttribute("aria-selected");
+          if (bridgesTabSelectedAfterArrow !== "true") {
+            fsFailures.push(
+              `ArrowRight on fullscreen sidebar Tabs did not select Bridges tab (aria-selected="${bridgesTabSelectedAfterArrow}")`,
+            );
+          }
 
-          // Escape cleanly exits fullscreen overlay.
+          // Escape cleanly exits fullscreen Dialog AND restores focus to the fullscreen trigger button.
           await page.keyboard.press("Escape");
           await page
             .locator('[data-testid="graph-fullscreen-overlay"]')
             .waitFor({ state: "hidden" });
           await waitForStableFrame(page);
+          const focusRestoredToFullscreenBtn = await page.evaluate(() => {
+            const active = document.activeElement;
+            return active?.getAttribute("data-testid") === "graph-fullscreen-btn";
+          });
+          if (!focusRestoredToFullscreenBtn) {
+            fsFailures.push(
+              "Exiting fullscreen via Escape did not restore keyboard focus to graph-fullscreen-btn",
+            );
+          }
 
           checks.push({
             id: `graph-fullscreen-${viewport.name}-${theme.name}`,
@@ -2057,14 +2200,11 @@ export async function runVisualVerification(
             layout: fsLayout,
             ...fsDiag,
             assertions: {
-              coversFullViewport: Boolean(
-                fsOverlayBox &&
-                  fsOverlayBox.x === 0 &&
-                  fsOverlayBox.y === 0 &&
-                  fsOverlayBox.width === viewport.width &&
-                  fsOverlayBox.height === viewport.height,
-              ),
+              coversFullViewport: Boolean(coversFullViewport),
               bridgeItemCount: fsBridgeItemCount,
+              focusInsideFullscreenAfterShiftTab,
+              bridgesTabSelectedAfterArrow: bridgesTabSelectedAfterArrow === "true",
+              focusRestoredToFullscreenBtn,
               overlappingNodes: fsGeometry.overlappingNodePairs.length,
               overlappingLabels: fsGeometry.overlappingLabelPairs.length,
               dimmedLabeledNodes: fsGeometry.dimmedLabeledNodeIds.length,
@@ -3360,7 +3500,7 @@ export async function runVisualVerification(
             .click();
           await waitForStableFrame(page);
 
-          // Select a connected concept via the visible graph or directory so neighborhood pops.
+          // Select a connected concept on the visible graph so its neighborhood pops.
           await page
             .locator('[data-testid="graph-node"]')
             .first()

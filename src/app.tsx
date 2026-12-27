@@ -406,6 +406,7 @@ function AppContent(): JSX.Element {
                 onOpenGlossary={() => navigate("/glossary")}
                 onStudyDomain={handleStudyDomain}
                 onOpenTutorForCard={handleOpenGlossaryTutor}
+                tutorOpen={chatOpen()}
               />
             </Show>
           </TabsContent>

@@ -247,16 +247,7 @@ describe("graph-layout collision-free world layout", () => {
     const worldBeforeX = (anchorX - fit.tx) / fit.scale;
     const worldBeforeY = (anchorY - fit.ty) / fit.scale;
 
-    const zoomed = zoomCameraAtPoint(
-      fit,
-      2.0,
-      anchorX,
-      anchorY,
-      fit.scale,
-      layout.bounds,
-      860,
-      500,
-    );
+    const zoomed = zoomCameraAtPoint(fit, 2.0, anchorX, anchorY, fit.scale);
     expect(zoomed.scale / fit.scale).toBeCloseTo(2.0, 2);
     const screenAfterX = worldBeforeX * zoomed.scale + zoomed.tx;
     const screenAfterY = worldBeforeY * zoomed.scale + zoomed.ty;
@@ -264,8 +255,8 @@ describe("graph-layout collision-free world layout", () => {
     expect(screenAfterY).toBeCloseTo(anchorY, 1);
 
     // Zoom clamps cleanly to [MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM]
-    const minZ = zoomCameraAtPoint(fit, 0.01, 430, 250, fit.scale, layout.bounds, 860, 500);
-    const maxZ = zoomCameraAtPoint(fit, 100, 430, 250, fit.scale, layout.bounds, 860, 500);
+    const minZ = zoomCameraAtPoint(fit, 0.01, 430, 250, fit.scale);
+    const maxZ = zoomCameraAtPoint(fit, 100, 430, 250, fit.scale);
     expect(minZ.scale / fit.scale).toBeCloseTo(MIN_RELATIVE_ZOOM, 2);
     expect(maxZ.scale / fit.scale).toBeCloseTo(MAX_RELATIVE_ZOOM, 2);
 
@@ -306,74 +297,59 @@ describe("graph-layout collision-free world layout", () => {
     expect(findNearestNodeAtScreenPoint(200, 200, projected, 24)).toBeNull();
   });
 
-  test("smooth double-click zoom interpolation keeps cursor world point stationary and clamps to max zoom", () => {
+  test("smooth double-click zoom interpolation keeps cursor world point stationary (including canvas edges) and clamps to max zoom", () => {
     const { nodes, edges } = makeSyntheticGraph([
       { slug: "d1", name: "Domain One", color: "blue", count: 24 },
       { slug: "d2", name: "Domain Two", color: "emerald", count: 24 },
     ]);
     const layout = computeGraphWorldLayout(nodes, edges, { mode: "full" });
     const fit = computeFitCamera(layout.bounds, 960, 540);
-    const anchorX = 310;
-    const anchorY = 215;
 
-    const worldBeforeX = (anchorX - fit.tx) / fit.scale;
-    const worldBeforeY = (anchorY - fit.ty) / fit.scale;
+    // Test both interior and extreme canvas-edge anchors (e.g. (10, 120) near left edge).
+    for (const anchor of [
+      { x: 310, y: 215 },
+      { x: 10, y: 120 },
+      { x: 945, y: 520 },
+    ]) {
+      const worldBeforeX = (anchor.x - fit.tx) / fit.scale;
+      const worldBeforeY = (anchor.y - fit.ty) / fit.scale;
 
-    const target = zoomCameraAtPoint(
-      fit,
-      DOUBLE_CLICK_ZOOM_FACTOR,
-      anchorX,
-      anchorY,
-      fit.scale,
-      layout.bounds,
-      960,
-      540,
-    );
-    expect(target.scale / fit.scale).toBeCloseTo(DOUBLE_CLICK_ZOOM_FACTOR, 2);
+      let current = fit;
+      for (let click = 0; click < 5; click += 1) {
+        const target = zoomCameraAtPoint(
+          current,
+          DOUBLE_CLICK_ZOOM_FACTOR,
+          anchor.x,
+          anchor.y,
+          fit.scale,
+        );
 
-    // Every intermediate animation frame must keep the world coordinate pinned under the cursor.
-    let prevScale = fit.scale;
-    for (const t of [0, 0.25, 0.5, 0.75, 1]) {
-      const frame = interpolateZoomAtPoint(
-        fit,
-        target,
-        anchorX,
-        anchorY,
-        t,
-        layout.bounds,
-        960,
-        540,
-      );
-      expect(frame.scale).toBeGreaterThanOrEqual(prevScale - 1e-9);
-      prevScale = frame.scale;
+        let prevScale = current.scale;
+        for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+          const frame = interpolateZoomAtPoint(current, target, anchor.x, anchor.y, t);
+          expect(frame.scale).toBeGreaterThanOrEqual(prevScale - 1e-9);
+          prevScale = frame.scale;
 
-      const screenX = worldBeforeX * frame.scale + frame.tx;
-      const screenY = worldBeforeY * frame.scale + frame.ty;
-      expect(screenX).toBeCloseTo(anchorX, 1);
-      expect(screenY).toBeCloseTo(anchorY, 1);
+          const screenX = worldBeforeX * frame.scale + frame.tx;
+          const screenY = worldBeforeY * frame.scale + frame.ty;
+          expect(screenX).toBeCloseTo(anchor.x, 4);
+          expect(screenY).toBeCloseTo(anchor.y, 4);
+        }
+
+        // Out-of-range t values clamp cleanly to start and target cameras.
+        const clampedLow = interpolateZoomAtPoint(current, target, anchor.x, anchor.y, -0.5);
+        const clampedHigh = interpolateZoomAtPoint(current, target, anchor.x, anchor.y, 1.5);
+        expect(clampedLow.scale).toBeCloseTo(current.scale, 5);
+        expect(clampedHigh.scale).toBeCloseTo(target.scale, 5);
+
+        current = target;
+      }
+
+      // Repeated double-clicks clamp cleanly at MAX_RELATIVE_ZOOM with 0px anchor drift.
+      expect(current.scale / fit.scale).toBeCloseTo(MAX_RELATIVE_ZOOM, 2);
+      expect(worldBeforeX * current.scale + current.tx).toBeCloseTo(anchor.x, 4);
+      expect(worldBeforeY * current.scale + current.ty).toBeCloseTo(anchor.y, 4);
     }
-
-    // Out-of-range t values clamp cleanly to start and target cameras.
-    const clampedLow = interpolateZoomAtPoint(fit, target, anchorX, anchorY, -0.5, layout.bounds, 960, 540);
-    const clampedHigh = interpolateZoomAtPoint(fit, target, anchorX, anchorY, 1.5, layout.bounds, 960, 540);
-    expect(clampedLow.scale).toBeCloseTo(fit.scale, 5);
-    expect(clampedHigh.scale).toBeCloseTo(target.scale, 5);
-
-    // Repeated double-click zooms clamp cleanly to MAX_RELATIVE_ZOOM.
-    let current = fit;
-    for (let i = 0; i < 6; i += 1) {
-      current = zoomCameraAtPoint(
-        current,
-        DOUBLE_CLICK_ZOOM_FACTOR,
-        anchorX,
-        anchorY,
-        fit.scale,
-        layout.bounds,
-        960,
-        540,
-      );
-    }
-    expect(current.scale / fit.scale).toBeCloseTo(MAX_RELATIVE_ZOOM, 2);
   });
 });
 
@@ -427,9 +403,6 @@ describe("graph-lod Obsidian zoom LOD and screen-space label collision culling",
             opts.viewportW * 0.5,
             opts.viewportH * 0.5,
             fit.scale,
-            layout.bounds,
-            opts.viewportW,
-            opts.viewportH,
           )
         : fit;
 
@@ -802,6 +775,57 @@ describe("graph-lod Obsidian zoom LOD and screen-space label collision culling",
     ]) {
       expect(rectsIntersect(rect, toolbarRect, 0)).toBe(false);
       expect(rectsIntersect(rect, leftOverlayRect, 0)).toBe(false);
+    }
+
+    // Mid-width mobile/landscape viewport (640px < 768px md breakpoint) must reserve the 44px mobile toolbar (228x70).
+    const compactW = 640;
+    const compactH = 440;
+    const compactFit = computeFitCamera(layout.bounds, compactW, compactH, {
+      top: 78,
+      right: 28,
+      bottom: 32,
+      left: 28,
+    });
+    const compactProjected: ProjectedNode[] = nodes.map((node) => {
+      const pos = layout.positions.get(node.id)!;
+      return {
+        node,
+        wx: pos.x,
+        wy: pos.y,
+        worldRadius: pos.worldRadius,
+        sx: pos.x * compactFit.scale + compactFit.tx,
+        sy: pos.y * compactFit.scale + compactFit.ty,
+        rScreen: computeScreenNodeRadius(pos.worldRadius, compactFit.scale),
+        dimmed: false,
+      };
+    });
+    const compactLod = computeGraphLod({
+      projectedNodes: compactProjected,
+      visibleEdges: edges,
+      domainClusters: layout.domainClusters,
+      camera: compactFit,
+      fitScale: compactFit.scale,
+      viewportW: compactW,
+      viewportH: compactH,
+      mode: "full",
+      selectedNodeId: null,
+      hoveredNodeId: null,
+      selectedNeighborIds: new Set(),
+      hoveredNeighborIds: new Set(),
+      searchActive: false,
+      searchMatchIds: new Set(),
+      bridgesOnly: false,
+      degreeById: new Map(),
+      crossDegreeById: new Map(),
+      compactToolbar: true,
+    });
+    const compactToolbarRect: ScreenRect = { x: compactW - 228, y: 0, width: 228, height: 70 };
+    for (const rect of [
+      ...compactLod.clusterLabels.map((c) => c.rect),
+      ...compactLod.nodeLabels.map((l) => l.rect),
+      ...compactLod.edgeBadges.map((b) => b.rect),
+    ]) {
+      expect(rectsIntersect(rect, compactToolbarRect, 0)).toBe(false);
     }
   });
 

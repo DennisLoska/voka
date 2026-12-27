@@ -63,6 +63,7 @@ export interface GraphLodInput {
   bridgesOnly: boolean;
   degreeById: ReadonlyMap<number, number>;
   crossDegreeById: ReadonlyMap<number, number>;
+  compactToolbar?: boolean;
   reservedLeftInset?: number;
   reservedRightInset?: number;
   formatClusterName?: (name: string) => string;
@@ -214,6 +215,7 @@ export function computeGraphLod(input: GraphLodInput): GraphLodResult {
     bridgesOnly,
     degreeById,
     crossDegreeById,
+    compactToolbar = viewportW < 768,
     reservedLeftInset = 0,
     reservedRightInset = 0,
   } = input;
@@ -230,9 +232,9 @@ export function computeGraphLod(input: GraphLodInput): GraphLodResult {
   }
 
   // Reserve top-right 4-button toolbar box (zoom in, zoom out, reset/fit, fullscreen)
-  // so labels never hide underneath controls.
-  const toolbarWidth = viewportW < 520 ? 228 : 192;
-  const toolbarHeight = viewportW < 520 ? 70 : 54;
+  // matching Tailwind md (768px) touch-target sizing so labels never hide underneath controls.
+  const toolbarWidth = compactToolbar ? 228 : 192;
+  const toolbarHeight = compactToolbar ? 70 : 54;
   const reservedUiRects: ScreenRect[] = [
     {
       x: Math.max(0, viewportW - toolbarWidth),
