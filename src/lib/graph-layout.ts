@@ -868,6 +868,37 @@ export function interpolateZoomAtPoint(
 }
 
 /**
+ * Reconciles a manual camera across viewport/canvas resizes so relative zoom stays
+ * bounded within `[MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM]` and the visible world center stays steady.
+ */
+export function reconcileCameraForResize(
+  camera: CameraTransform,
+  prevFitScale: number,
+  nextFitScale: number,
+  prevViewportW: number,
+  prevViewportH: number,
+  nextViewportW: number,
+  nextViewportH: number,
+): CameraTransform {
+  if (prevFitScale <= 0 || nextFitScale <= 0 || camera.scale <= 0) {
+    return camera;
+  }
+  const relZoom = clamp(camera.scale / prevFitScale, MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM);
+  const minScale = Math.max(0.04, nextFitScale * MIN_RELATIVE_ZOOM);
+  const maxScale = Math.max(minScale * 2, nextFitScale * MAX_RELATIVE_ZOOM);
+  const nextScale = clamp(relZoom * nextFitScale, minScale, maxScale);
+
+  const centerWorldX = (prevViewportW * 0.5 - camera.tx) / camera.scale;
+  const centerWorldY = (prevViewportH * 0.5 - camera.ty) / camera.scale;
+
+  return {
+    scale: nextScale,
+    tx: nextViewportW * 0.5 - centerWorldX * nextScale,
+    ty: nextViewportH * 0.5 - centerWorldY * nextScale,
+  };
+}
+
+/**
  * Resolves a tap/click at `(screenX, screenY)` to the strictly nearest visible node
  * within `maxHitDistancePx` (>= 22px radius = >= 44px touch target diameter) without
  * letting neighboring invisible hit circles steal taps from closer nodes.

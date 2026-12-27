@@ -84,6 +84,7 @@ import {
   DOUBLE_CLICK_ZOOM_FACTOR,
   findNearestNodeAtScreenPoint,
   interpolateZoomAtPoint,
+  reconcileCameraForResize,
   zoomCameraAtPoint,
   type CameraTransform,
   type ProjectedNode,
@@ -104,6 +105,9 @@ const DEFAULT_CANVAS_H = 520;
 const FIT_PADDING = { top: 48, right: 28, bottom: 32, left: 28 };
 const MOBILE_FIT_TOP_PADDING = 78;
 const DOUBLE_CLICK_ZOOM_DURATION_MS = 200;
+const FOCUS_TAP_DEFER_MS = 240;
+const DOUBLE_CLICK_MAX_SLOP_PX = 8;
+const DOUBLE_CLICK_WINDOW_MS = 500;
 const MD_OVERLAY_INSET = 304;
 const LG_OVERLAY_INSET = 336;
 const INITIAL_BRIDGES_LIMIT = 24;
@@ -468,16 +472,24 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   let canvasResizeObserver: ResizeObserver | null = null;
   let wheelCleanup: (() => void) | null = null;
   let zoomAnimFrame: number | null = null;
+  let pendingFocusTapTimer: ReturnType<typeof setTimeout> | null = null;
+  let suppressedEscapeEvent: KeyboardEvent | null = null;
   let disposed = false;
   let svgEl: SVGSVGElement | undefined;
   let normalFullscreenBtnRef: HTMLButtonElement | undefined;
   let fullscreenExitBtnRef: HTMLButtonElement | undefined;
   let initializedThreshold = false;
 
-  // Track recent single-tap in viewport coordinates (immune to mobile focus-banner shifts)
-  // so double-click resolves selection once and rapid clicks on distant nodes never trigger zoom.
-  let lastTap: { clientX: number; clientY: number; time: number } | null = null;
+  // Track recent single-tap in viewport coordinates + resolved node identity so double-click
+  // never discards nearby distinct-node taps and never mutates Focus layout before dblclick.
+  let lastTap: {
+    clientX: number;
+    clientY: number;
+    time: number;
+    hitNodeId: number | null;
+  } | null = null;
   let suppressNextDblClick = false;
+  let prevResizeMetrics: { width: number; height: number; fitScale: number } | null = null;
 
   // Unified pointer state supporting single-pointer pan/tap AND 2-finger pinch-zoom
   const activePointers = new Map<number, { x: number; y: number }>();
@@ -502,10 +514,17 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     }
   };
 
+  const cancelPendingFocusTap = () => {
+    if (pendingFocusTapTimer !== null) {
+      clearTimeout(pendingFocusTapTimer);
+      pendingFocusTapTimer = null;
+    }
+  };
+
   const restoreFullscreenTriggerFocus = () => {
     queueMicrotask(() => {
       if (!disposed && !isFullscreen() && !props.tutorOpen) {
-        normalFullscreenBtnRef?.focus();
+        normalFullscreenBtnRef?.focus({ preventScroll: true });
       }
     });
   };
@@ -513,6 +532,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   const setFullscreenMode = (next: boolean, restoreFocus = true) => {
     if (isFullscreen() === next) return;
     cancelZoomAnimation();
+    cancelPendingFocusTap();
     setHoveredNodeId(null);
     activePointers.clear();
     dragGesture = null;
@@ -603,10 +623,24 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       });
     }
 
-    // Normal-view Escape dismisses the floating inspector (Dialog handles fullscreen Escape,
-    // Sheet handles inspectCard Escape, and ChatSidebar handles tutorOpen Escape).
+    // Capture-phase listener records Escape events while a higher-priority overlay
+    // (ChatSidebar, fullscreen Dialog, or inspectCard Sheet) is open. Because ChatSidebar
+    // closes synchronously on document bubble without calling preventDefault(), checking
+    // props.tutorOpen only in the window bubble listener would arrive too late.
+    const handleGlobalKeyDownCapture = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (props.tutorOpen || isFullscreen() || inspectCard() !== null) {
+        suppressedEscapeEvent = event;
+      }
+    };
+
+    // Normal-view Escape dismisses the floating inspector only when no overlay handled it.
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (event === suppressedEscapeEvent) {
+        suppressedEscapeEvent = null;
+        return;
+      }
       if (
         event.defaultPrevented ||
         isFullscreen() ||
@@ -630,8 +664,12 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       }
     };
 
+    window.addEventListener("keydown", handleGlobalKeyDownCapture, true);
     window.addEventListener("keydown", handleGlobalKeyDown);
-    onCleanup(() => window.removeEventListener("keydown", handleGlobalKeyDown));
+    onCleanup(() => {
+      window.removeEventListener("keydown", handleGlobalKeyDownCapture, true);
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+    });
   });
 
   createEffect(() => {
@@ -651,6 +689,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   onCleanup(() => {
     disposed = true;
     cancelZoomAnimation();
+    cancelPendingFocusTap();
     loadAbort?.abort();
     inspectAbort?.abort();
     tutorAbort?.abort();
@@ -959,6 +998,34 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   // preserving 0px cursor-anchor drift during double-click and wheel zoom even near canvas edges).
   const effectiveCamera = createMemo(() => manualCamera() ?? fitCamera());
 
+  // Reconcile manual camera scale across viewport/canvas resizes so relative zoom stays within
+  // [MIN_RELATIVE_ZOOM, MAX_RELATIVE_ZOOM] and the visible world center stays steady.
+  createEffect(() => {
+    const size = canvasSize();
+    const nextFitScale = fitCamera().scale;
+    const prev = prevResizeMetrics;
+    prevResizeMetrics = { width: size.width, height: size.height, fitScale: nextFitScale };
+
+    if (!prev) return;
+    if (prev.width === size.width && prev.height === size.height) return;
+
+    const currentManual = untrack(manualCamera);
+    if (!currentManual) return;
+
+    cancelZoomAnimation();
+    setManualCamera(
+      reconcileCameraForResize(
+        currentManual,
+        prev.fitScale,
+        nextFitScale,
+        prev.width,
+        prev.height,
+        size.width,
+        size.height,
+      ),
+    );
+  });
+
   const relativeZoom = createMemo(() => {
     const fit = fitCamera().scale;
     return fit > 0 ? effectiveCamera().scale / fit : 1;
@@ -1191,12 +1258,14 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   };
 
   const handleZoomBy = (factor: number) => {
+    cancelPendingFocusTap();
     const { width, height } = canvasSize();
     zoomAtPoint(factor, width * 0.5, height * 0.5);
   };
 
   const handleFitView = () => {
     cancelZoomAnimation();
+    cancelPendingFocusTap();
     setManualCamera(null);
   };
 
@@ -1306,6 +1375,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       if (Math.hypot(dx, dy) > 6) {
         if (!dragGesture.moved) {
           setHoveredNodeId(null);
+          cancelPendingFocusTap();
         }
         dragGesture.moved = true;
       }
@@ -1378,30 +1448,59 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     const { pt, wasSingleTap } = cleanupPointer(event);
     if (wasSingleTap && pt) {
       const now = performance.now();
+      // Resolve hit identity BEFORE checking double-click so rapid taps on distinct nearby
+      // nodes (e.g. 10-18px apart in dense graphs) are never swallowed as a double-click.
+      const hit = findNearestNodeAtScreenPoint(pt.x, pt.y, projectedNodes(), 24);
+      const hitNodeId = hit?.node.id ?? null;
+
       const tapDelta = lastTap
         ? Math.hypot(event.clientX - lastTap.clientX, event.clientY - lastTap.clientY)
         : Number.POSITIVE_INFINITY;
-      const isWithinDoubleClickWindow = lastTap !== null && now - lastTap.time < 450;
+      const isWithinDoubleClickWindow = lastTap !== null && now - lastTap.time < DOUBLE_CLICK_WINDOW_MS;
+      const isSameTargetDoubleClick =
+        isWithinDoubleClickWindow &&
+        tapDelta <= DOUBLE_CLICK_MAX_SLOP_PX &&
+        hitNodeId === lastTap?.hitNodeId;
 
-      if (isWithinDoubleClickWindow && tapDelta <= 20) {
-        // Second click of the same double-click gesture: keep the first click's selection &
-        // Focus mode intact so double-clicking a node or focused neighbor never deselects it.
+      if (isSameTargetDoubleClick) {
+        // Second click of the same double-click gesture: cancel any deferred Focus-mode
+        // layout shift and leave selection/camera untouched so dblclick zooms at exact anchor.
+        cancelPendingFocusTap();
         suppressNextDblClick = false;
         lastTap = null;
         return;
       }
 
-      suppressNextDblClick = isWithinDoubleClickWindow && tapDelta > 20;
-      lastTap = { clientX: event.clientX, clientY: event.clientY, time: now };
+      suppressNextDblClick = isWithinDoubleClickWindow;
+      lastTap = { clientX: event.clientX, clientY: event.clientY, time: now, hitNodeId };
+      cancelPendingFocusTap();
 
-      // Nearest-node hit resolution gives >= 44px mobile touch targets without neighbor tap stealing.
-      const hit = findNearestNodeAtScreenPoint(pt.x, pt.y, projectedNodes(), 24);
-      if (hit) {
-        selectNode(hit.node.id);
+      if (isFocusModeActive()) {
+        // In Focus mode, clicking a different neighbor or empty space changes worldLayout() and
+        // resets the camera. Defer briefly so a double-click cancels it and zooms cleanly on
+        // the original layout & cursor anchor with 0px drift.
+        if (hitNodeId !== null && hitNodeId === selectedNodeId()) {
+          return;
+        }
+        pendingFocusTapTimer = setTimeout(() => {
+          pendingFocusTapTimer = null;
+          if (disposed) return;
+          if (hitNodeId !== null) {
+            selectNode(hitNodeId);
+          } else {
+            clearSelection();
+          }
+        }, FOCUS_TAP_DEFER_MS);
+        return;
+      }
+
+      if (hitNodeId !== null) {
+        selectNode(hitNodeId);
       } else {
         clearSelection();
       }
     } else {
+      cancelPendingFocusTap();
       lastTap = null;
       suppressNextDblClick = false;
     }
@@ -1409,11 +1508,13 @@ export function GraphView(props: GraphViewProps): JSX.Element {
 
   const handlePointerCancel = (event: PointerEvent) => {
     cleanupPointer(event);
+    cancelPendingFocusTap();
     lastTap = null;
     suppressNextDblClick = false;
   };
 
   const handleDblClick = (event: MouseEvent) => {
+    cancelPendingFocusTap();
     if (suppressNextDblClick) {
       suppressNextDblClick = false;
       return;
@@ -1426,6 +1527,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
 
   const handleWheel = (event: WheelEvent) => {
     event.preventDefault();
+    cancelPendingFocusTap();
     setHoveredNodeId(null);
     const pt = getSvgLocalPoint(event.clientX, event.clientY);
     const factor = event.deltaY < 0 ? 1.14 : 0.88;

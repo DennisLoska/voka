@@ -1727,12 +1727,15 @@ export async function runVisualVerification(
           const resetZoomReadout =
             (await page.locator('[data-testid="graph-zoom-readout"]').textContent())?.trim() ?? "";
 
-          // Rapid clicks on two distinct nodes must select cleanly without accidentally zooming.
+          // Rapid clicks on two distinct nodes must select the second node cleanly without zooming.
           const graphNodes = page.locator('[data-testid="graph-node"]');
+          let rapidSecondNodeSelected = true;
           if ((await graphNodes.count()) >= 2) {
             await graphNodes.nth(1).click();
             await graphNodes.first().click();
             await waitForStableFrame(page);
+            rapidSecondNodeSelected =
+              (await graphNodes.first().getAttribute("aria-pressed")) === "true";
           } else {
             await graphNodes.first().click();
             await waitForStableFrame(page);
@@ -1740,36 +1743,82 @@ export async function runVisualVerification(
           const zoomAfterRapidNodeClicks =
             (await page.locator('[data-testid="graph-zoom-readout"]').textContent())?.trim() ?? "";
 
-          // Verify double-clicking a neighbor in Focus mode preserves Focus mode and does not deselect.
-          let focusDblClickKeptFocus = true;
-          let focusDblClickZoomed = true;
-          if (!viewport.isMobile) {
-            await page.locator('[data-testid="graph-focus-toggle-btn"]').click();
-            await page.locator('[data-testid="graph-focus-banner"]').waitFor({ state: "visible" });
-            await waitForStableFrame(page);
-            const focusNeighborBox = await page
-              .locator('[data-testid="graph-node-circle"]')
-              .nth(1)
-              .boundingBox();
-            const camBeforeFocusDbl = await readCamera();
-            if (focusNeighborBox) {
-              await page.mouse.dblclick(
-                focusNeighborBox.x + focusNeighborBox.width * 0.5,
-                focusNeighborBox.y + focusNeighborBox.height * 0.5,
-              );
-              await page.waitForTimeout(260);
-              await waitForStableFrame(page);
-            }
-            const camAfterFocusDbl = await readCamera();
-            focusDblClickKeptFocus =
-              (await page.locator('[data-testid="graph-focus-banner"]').isVisible()) &&
-              (await page.locator('[data-testid="graph-inspector-panel"]').isVisible());
-            focusDblClickZoomed = camAfterFocusDbl.scale > camBeforeFocusDbl.scale * 1.4;
-            await page.locator('[data-testid="graph-show-all-btn"]').click();
-            await waitForStableFrame(page);
-            await graphNodes.first().click();
+          // Verify Escape closing AI Tutor drawer does NOT clear the selected graph node.
+          let tutorEscapeKeptSelection = true;
+          await page
+            .locator('[data-testid="graph-inspector-panel"] button:has-text("Ask AI")')
+            .click();
+          await page.locator(TUTOR_SIDEBAR_SELECTOR).waitFor({ state: "visible" });
+          await page.keyboard.press("Escape");
+          await page.locator(TUTOR_SIDEBAR_SELECTOR).waitFor({ state: "hidden" });
+          await waitForStableFrame(page);
+          tutorEscapeKeptSelection = await page
+            .locator('[data-testid="graph-inspector-panel"]')
+            .isVisible();
+
+          // Verify double-clicking a neighbor in Focus mode (BOTH desktop and mobile)
+          // preserves Focus mode, keeps the original focal node identity, and zooms anchored at cursor.
+          const focusFocalTermBefore =
+            (
+              await page.locator('[data-testid="graph-inspector-panel"] h2').first().textContent()
+            )?.trim() ?? "";
+          await page.locator('[data-testid="graph-focus-toggle-btn"]').click();
+          await page.locator('[data-testid="graph-focus-banner"]').waitFor({ state: "visible" });
+          await page.locator('[data-testid="concept-graph-canvas"]').scrollIntoViewIfNeeded();
+          await waitForStableFrame(page);
+          const focusCanvasBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="concept-graph-canvas"]',
+          );
+          const focusNeighborBox = await page
+            .locator('[data-testid="graph-node-circle"]')
+            .nth(1)
+            .boundingBox();
+          const camBeforeFocusDbl = await readCamera();
+          const focusLocalX =
+            focusCanvasBox && focusNeighborBox
+              ? focusNeighborBox.x + focusNeighborBox.width * 0.5 - focusCanvasBox.x
+              : 0;
+          const focusLocalY =
+            focusCanvasBox && focusNeighborBox
+              ? focusNeighborBox.y + focusNeighborBox.height * 0.5 - focusCanvasBox.y
+              : 0;
+          const focusWorldX =
+            camBeforeFocusDbl.scale > 0
+              ? (focusLocalX - camBeforeFocusDbl.tx) / camBeforeFocusDbl.scale
+              : 0;
+          const focusWorldY =
+            camBeforeFocusDbl.scale > 0
+              ? (focusLocalY - camBeforeFocusDbl.ty) / camBeforeFocusDbl.scale
+              : 0;
+          if (focusNeighborBox) {
+            await page.mouse.dblclick(
+              focusNeighborBox.x + focusNeighborBox.width * 0.5,
+              focusNeighborBox.y + focusNeighborBox.height * 0.5,
+            );
+            await page.waitForTimeout(260);
             await waitForStableFrame(page);
           }
+          const camAfterFocusDbl = await readCamera();
+          const focusFocalTermAfter =
+            (
+              await page.locator('[data-testid="graph-inspector-panel"] h2').first().textContent()
+            )?.trim() ?? "";
+          const focusDblAnchorDriftPx = Math.hypot(
+            focusWorldX * camAfterFocusDbl.scale + camAfterFocusDbl.tx - focusLocalX,
+            focusWorldY * camAfterFocusDbl.scale + camAfterFocusDbl.ty - focusLocalY,
+          );
+          const focusDblClickKeptFocus =
+            (await page.locator('[data-testid="graph-focus-banner"]').isVisible()) &&
+            (await page.locator('[data-testid="graph-inspector-panel"]').isVisible()) &&
+            focusFocalTermBefore.length > 0 &&
+            focusFocalTermAfter === focusFocalTermBefore;
+          const focusDblClickZoomed =
+            camAfterFocusDbl.scale > camBeforeFocusDbl.scale * 1.4 && focusDblAnchorDriftPx <= 4;
+          await page.locator('[data-testid="graph-show-all-btn"]').click();
+          await waitForStableFrame(page);
+          await graphNodes.first().click();
+          await waitForStableFrame(page);
 
           // Scroll back to top before taking the normal view screenshot.
           await page.locator('h1:has-text("Concept Graph")').scrollIntoViewIfNeeded();
@@ -1854,14 +1903,19 @@ export async function runVisualVerification(
               `Reset/Fit button did not restore 100% zoom after double-click (got "${resetZoomReadout}")`,
             );
           }
-          if (!zoomAfterRapidNodeClicks.includes("100%")) {
+          if (!zoomAfterRapidNodeClicks.includes("100%") || !rapidSecondNodeSelected) {
             graphFailures.push(
-              `Rapid clicks on two distinct nodes unexpectedly changed zoom (got "${zoomAfterRapidNodeClicks}")`,
+              `Rapid clicks on two distinct nodes failed (zoom="${zoomAfterRapidNodeClicks}", secondSelected=${rapidSecondNodeSelected})`,
+            );
+          }
+          if (!tutorEscapeKeptSelection) {
+            graphFailures.push(
+              "Pressing Escape to close AI Tutor unexpectedly cleared the selected Concept Graph node",
             );
           }
           if (!focusDblClickKeptFocus || !focusDblClickZoomed) {
             graphFailures.push(
-              `Double-clicking neighbor in Focus mode broke focus or zoom (keptFocus=${focusDblClickKeptFocus}, zoomed=${focusDblClickZoomed})`,
+              `Double-clicking neighbor in Focus mode broke focus, identity, or anchor (keptFocus=${focusDblClickKeptFocus}, zoomed=${focusDblClickZoomed}, driftPx=${focusDblAnchorDriftPx.toFixed(1)}, before="${focusFocalTermBefore}", after="${focusFocalTermAfter}")`,
             );
           }
           if (graphNodeCount < 15) {
@@ -3455,6 +3509,70 @@ export async function runVisualVerification(
             overviewFailures.push(
               `Fit View button did not restore 100% zoom (got "${fitZoomReadout}")`,
             );
+          }
+
+          // Rapidly tap two nearby distinct nodes (< 20px apart on dense graph) and verify the
+          // second node is selected (aria-pressed="true") rather than discarded as a double-click.
+          const closestPair = await page.evaluate(() => {
+            const circles = Array.from(
+              document.querySelectorAll<SVGCircleElement>('[data-testid="graph-node-circle"]'),
+            ).map((el) => {
+              const r = el.getBoundingClientRect();
+              return {
+                id: el.getAttribute("data-node-id") ?? "",
+                cx: r.left + r.width * 0.5,
+                cy: r.top + r.height * 0.5,
+              };
+            });
+            let best: {
+              aId: string;
+              bId: string;
+              ax: number;
+              ay: number;
+              bx: number;
+              by: number;
+              dist: number;
+            } | null = null;
+            for (let i = 0; i < circles.length; i += 1) {
+              const a = circles[i]!;
+              for (let j = i + 1; j < circles.length; j += 1) {
+                const b = circles[j]!;
+                const d = Math.hypot(a.cx - b.cx, a.cy - b.cy);
+                if (d > 4 && (!best || d < best.dist)) {
+                  best = { aId: a.id, bId: b.id, ax: a.cx, ay: a.cy, bx: b.cx, by: b.cy, dist: d };
+                }
+              }
+            }
+            return best;
+          });
+          if (closestPair) {
+            await page.mouse.click(closestPair.ax, closestPair.ay);
+            await page.mouse.click(closestPair.bx, closestPair.by);
+            await waitForStableFrame(page);
+            const secondPressed = await page
+              .locator(`[data-testid="graph-node"][data-node-id="${closestPair.bId}"]`)
+              .getAttribute("aria-pressed");
+            const denseRapidZoom =
+              (await page.locator('[data-testid="graph-zoom-readout"]').textContent())?.trim() ??
+              "";
+            if (secondPressed !== "true") {
+              overviewFailures.push(
+                `Rapid click on nearby dense node ${closestPair.bId} (${closestPair.dist.toFixed(1)}px from ${closestPair.aId}) was discarded (aria-pressed="${secondPressed}")`,
+              );
+            }
+            if (!denseRapidZoom.includes("100%")) {
+              overviewFailures.push(
+                `Rapid click on nearby dense nodes unexpectedly zoomed (got "${denseRapidZoom}")`,
+              );
+            }
+            // Clear selection cleanly before continuing to 8b.
+            const clearBtn = page.locator(
+              '[data-testid="graph-inspector-panel"] button[aria-label="Clear selection"]',
+            );
+            if ((await clearBtn.count()) > 0 && (await clearBtn.isVisible())) {
+              await clearBtn.click();
+              await waitForStableFrame(page);
+            }
           }
 
           checks.push({

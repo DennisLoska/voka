@@ -12,6 +12,7 @@ import {
   computeScreenNodeRadius,
   findNearestNodeAtScreenPoint,
   interpolateZoomAtPoint,
+  reconcileCameraForResize,
   zoomCameraAtPoint,
   type ProjectedNode,
 } from "../src/lib/graph-layout.ts";
@@ -350,6 +351,44 @@ describe("graph-layout collision-free world layout", () => {
       expect(worldBeforeX * current.scale + current.tx).toBeCloseTo(anchor.x, 4);
       expect(worldBeforeY * current.scale + current.ty).toBeCloseTo(anchor.y, 4);
     }
+  });
+
+  test("reconcileCameraForResize preserves relative zoom within bounds and keeps world center steady", () => {
+    const { nodes, edges } = makeSyntheticGraph([
+      { slug: "d1", name: "Domain One", color: "blue", count: 15 },
+      { slug: "d2", name: "Domain Two", color: "emerald", count: 15 },
+    ]);
+    const layout = computeGraphWorldLayout(nodes, edges, { mode: "full" });
+    const desktopFit = computeFitCamera(layout.bounds, 976, 540);
+    const mobileFit = computeFitCamera(layout.bounds, 366, 380, {
+      top: 78,
+      right: 28,
+      bottom: 32,
+      left: 28,
+    });
+
+    // Zoom to 400% max zoom on desktop, then resize to mobile.
+    const desktopMax = zoomCameraAtPoint(desktopFit, 10, 400, 220, desktopFit.scale);
+    expect(desktopMax.scale / desktopFit.scale).toBeCloseTo(MAX_RELATIVE_ZOOM, 2);
+
+    const worldCenterBeforeX = (976 * 0.5 - desktopMax.tx) / desktopMax.scale;
+    const worldCenterBeforeY = (540 * 0.5 - desktopMax.ty) / desktopMax.scale;
+
+    const reconciled = reconcileCameraForResize(
+      desktopMax,
+      desktopFit.scale,
+      mobileFit.scale,
+      976,
+      540,
+      366,
+      380,
+    );
+
+    // Relative zoom must remain cleanly at 400% (never exploding to >600%).
+    expect(reconciled.scale / mobileFit.scale).toBeCloseTo(MAX_RELATIVE_ZOOM, 2);
+    // Visible world center must stay centered in the new viewport.
+    expect(worldCenterBeforeX * reconciled.scale + reconciled.tx).toBeCloseTo(366 * 0.5, 4);
+    expect(worldCenterBeforeY * reconciled.scale + reconciled.ty).toBeCloseTo(380 * 0.5, 4);
   });
 });
 
