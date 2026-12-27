@@ -44,6 +44,7 @@ export interface VisualCheckRecord {
     | "tutor-drawer"
     | "glossary"
     | "graph"
+    | "graph-fullscreen"
     | "graph-dense"
     | "chat"
     | "stats"
@@ -1504,6 +1505,10 @@ export async function runVisualVerification(
           await waitForStableFrame(page);
 
           const glossaryCardCount = await page.locator("article").count();
+          const glossaryContainerBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="glossary-page-container"]',
+          );
           const glossaryFirstCardBox = await getBoundingBoxSummary(page, "article");
           const glossarySearchFontPx = await getComputedFontSizePx(page, 'input[type="search"]');
           const glossaryLauncherVisible = await page.locator(CHAT_LAUNCHER_SELECTOR).isVisible();
@@ -1606,6 +1611,12 @@ export async function runVisualVerification(
           await page.locator('[data-testid="graph-node"]').first().waitFor({ state: "visible" });
           await waitForStableFrame(page);
 
+          const graphContainerBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="graph-page-container"]',
+          );
+          const graphPageText =
+            (await page.locator('[data-testid="graph-page-container"]').textContent()) ?? "";
           const graphNodeCount = await page.locator('[data-testid="graph-node"]').count();
           const graphEdgeCount = await page.locator('[data-testid="graph-edge"]').count();
           const graphBridgeCount = await page
@@ -1635,8 +1646,62 @@ export async function runVisualVerification(
             page,
             '[aria-label="Graph zoom controls"] button',
           );
+          const idleInspectorCount = await page
+            .locator('[data-testid="graph-inspector-panel"]')
+            .count();
+          const normalFullscreenSidebarCount = await page
+            .locator('[data-testid="graph-fullscreen-sidebar"]')
+            .count();
+          const hasKpiCardText =
+            graphPageText.includes("Embedding Engine") ||
+            graphPageText.includes("Semantic Links") ||
+            graphPageText.includes("Cross-Domain Bridges");
+          const hasConceptDirectory = graphPageText.includes("Concept Directory");
+          const hasAllFourToolbarButtons =
+            (await page.locator('[data-testid="graph-zoom-in-btn"]').isVisible()) &&
+            (await page.locator('[data-testid="graph-zoom-out-btn"]').isVisible()) &&
+            (await page.locator('[data-testid="graph-fit-view-btn"]').isVisible()) &&
+            (await page.locator('[data-testid="graph-fullscreen-btn"]').isVisible());
 
-          // Click the first concept node to verify interactive neighborhood & inspector selection.
+          // Verify smooth double-click zoom anchored at cursor, then reset via Fit View button.
+          const readCamera = async () => {
+            const svg = page!.locator('[data-testid="concept-graph-canvas"]');
+            const scale = Number.parseFloat((await svg.getAttribute("data-camera-scale")) ?? "0");
+            const tx = Number.parseFloat((await svg.getAttribute("data-camera-tx")) ?? "0");
+            const ty = Number.parseFloat((await svg.getAttribute("data-camera-ty")) ?? "0");
+            return { scale, tx, ty };
+          };
+          const camBeforeDbl = await readCamera();
+          const dblLocalX = graphCanvasBox ? Math.round(graphCanvasBox.width * 0.36) : 120;
+          const dblLocalY = graphCanvasBox ? Math.round(graphCanvasBox.height * 0.42) : 140;
+          const worldAtCursorX =
+            camBeforeDbl.scale > 0 ? (dblLocalX - camBeforeDbl.tx) / camBeforeDbl.scale : 0;
+          const worldAtCursorY =
+            camBeforeDbl.scale > 0 ? (dblLocalY - camBeforeDbl.ty) / camBeforeDbl.scale : 0;
+          if (graphCanvasBox) {
+            await page.mouse.dblclick(
+              graphCanvasBox.x + dblLocalX,
+              graphCanvasBox.y + dblLocalY,
+            );
+            await page.waitForTimeout(280);
+            await waitForStableFrame(page);
+          }
+          const camAfterDbl = await readCamera();
+          const dblZoomRatio =
+            camBeforeDbl.scale > 0 ? camAfterDbl.scale / camBeforeDbl.scale : 0;
+          const screenAfterX = worldAtCursorX * camAfterDbl.scale + camAfterDbl.tx;
+          const screenAfterY = worldAtCursorY * camAfterDbl.scale + camAfterDbl.ty;
+          const dblAnchorDriftPx = Math.hypot(
+            screenAfterX - dblLocalX,
+            screenAfterY - dblLocalY,
+          );
+
+          await page.locator('[data-testid="graph-fit-view-btn"]').click();
+          await waitForStableFrame(page);
+          const resetZoomReadout =
+            (await page.locator('[data-testid="graph-zoom-readout"]').textContent())?.trim() ?? "";
+
+          // Click the first concept node to verify interactive neighborhood & dismissible inspector overlay.
           await page.locator('[data-testid="graph-node"]').first().click();
           await waitForStableFrame(page);
 
@@ -1662,6 +1727,63 @@ export async function runVisualVerification(
             `sample-graph-${viewport.name}-${theme.name}`,
           );
 
+          if (
+            !glossaryContainerBox ||
+            !graphContainerBox ||
+            Math.abs(graphContainerBox.width - glossaryContainerBox.width) > 1 ||
+            Math.abs(graphContainerBox.x - glossaryContainerBox.x) > 1
+          ) {
+            graphFailures.push(
+              `Concept Graph container width/x did not match Glossary (glossary=${JSON.stringify(glossaryContainerBox)}, graph=${JSON.stringify(graphContainerBox)})`,
+            );
+          }
+          if (hasKpiCardText) {
+            graphFailures.push(
+              "Concept Graph normal view unexpectedly rendered removed KPI MetricCard or Bridges sidebar copy",
+            );
+          }
+          if (hasConceptDirectory) {
+            graphFailures.push("Concept Graph unexpectedly rendered removed Concept Directory");
+          }
+          if (idleInspectorCount !== 0) {
+            graphFailures.push(
+              `Expected zero idle inspector panel before node selection, found ${idleInspectorCount}`,
+            );
+          }
+          if (normalFullscreenSidebarCount !== 0) {
+            graphFailures.push(
+              `Expected Cross-Domain Bridges sidebar hidden in normal view, found ${normalFullscreenSidebarCount}`,
+            );
+          }
+          if (
+            graphContainerBox &&
+            graphCanvasBox &&
+            graphCanvasBox.width < graphContainerBox.width - 64
+          ) {
+            graphFailures.push(
+              `Concept Graph canvas did not span full container width (canvas=${graphCanvasBox.width}px, container=${graphContainerBox.width}px)`,
+            );
+          }
+          if (graphZoomButtons.count !== 4 || !hasAllFourToolbarButtons) {
+            graphFailures.push(
+              `Expected exactly 4 canvas toolbar buttons (zoom in, zoom out, reset/fit, fullscreen), got count=${graphZoomButtons.count}`,
+            );
+          }
+          if (dblZoomRatio < 1.4) {
+            graphFailures.push(
+              `Double-click did not zoom in smoothly (scale ratio=${dblZoomRatio.toFixed(2)})`,
+            );
+          }
+          if (dblAnchorDriftPx > 4) {
+            graphFailures.push(
+              `Double-click zoom drifted away from cursor anchor by ${dblAnchorDriftPx.toFixed(1)}px`,
+            );
+          }
+          if (!resetZoomReadout.includes("100%")) {
+            graphFailures.push(
+              `Reset/Fit button did not restore 100% zoom after double-click (got "${resetZoomReadout}")`,
+            );
+          }
           if (graphNodeCount < 15) {
             graphFailures.push(`Expected >= 15 concept graph nodes, got ${graphNodeCount}`);
           }
@@ -1707,9 +1829,13 @@ export async function runVisualVerification(
                 `Mobile Concept Graph Reindex button height < 44px: ${JSON.stringify(graphReindexBox)}`,
               );
             }
-            if (graphZoomButtons.count < 3 || graphZoomButtons.minHeight < 44) {
+            if (
+              graphZoomButtons.count !== 4 ||
+              graphZoomButtons.minHeight < 44 ||
+              graphZoomButtons.anyClippedRight
+            ) {
               graphFailures.push(
-                `Mobile Concept Graph zoom buttons height < 44px (count=${graphZoomButtons.count}, minHeight=${graphZoomButtons.minHeight}px)`,
+                `Mobile Concept Graph 4 toolbar buttons invalid (count=${graphZoomButtons.count}, minHeight=${graphZoomButtons.minHeight}px, clipped=${graphZoomButtons.anyClippedRight})`,
               );
             }
             if (
@@ -1786,6 +1912,16 @@ export async function runVisualVerification(
             layout: graphLayout,
             ...graphDiag,
             assertions: {
+              widthMatchesGlossary: Boolean(
+                glossaryContainerBox &&
+                  graphContainerBox &&
+                  Math.abs(graphContainerBox.width - glossaryContainerBox.width) <= 1,
+              ),
+              zeroKpiCards: !hasKpiCardText,
+              zeroConceptDirectory: !hasConceptDirectory,
+              toolbarButtonCount: graphZoomButtons.count,
+              dblClickZoomRatio: Math.round(dblZoomRatio * 100) / 100,
+              dblClickAnchorDriftPx: Math.round(dblAnchorDriftPx * 10) / 10,
               nodeCount: graphNodeCount,
               edgeCount: graphEdgeCount,
               crossDomainBridgeCount: graphBridgeCount,
@@ -1802,6 +1938,139 @@ export async function runVisualVerification(
             },
             failures: graphFailures,
             passed: graphFailures.length === 0,
+          });
+
+          // 3c. Concept Graph Fullscreen Mode + Cross-Domain Bridges Right Sidebar
+          currentView = "graph-fullscreen";
+          diagnostics.reset();
+          // Clear selection first so fullscreen opens directly on the Cross-Domain Bridges sidebar.
+          await page
+            .locator('[data-testid="graph-inspector-panel"] button[aria-label="Clear selection"]')
+            .click();
+          await waitForStableFrame(page);
+
+          await page.locator('[data-testid="graph-fullscreen-btn"]').click();
+          await page
+            .locator('[data-testid="graph-fullscreen-overlay"]')
+            .waitFor({ state: "visible" });
+          await page
+            .locator('[data-testid="graph-fullscreen-sidebar"]')
+            .waitFor({ state: "visible" });
+          await waitForStableFrame(page);
+
+          const fsOverlayBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="graph-fullscreen-overlay"]',
+          );
+          const fsCanvasBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="concept-graph-canvas"]',
+          );
+          const fsSidebarBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="graph-fullscreen-sidebar"]',
+          );
+          const fsSidebarText =
+            (
+              await page.locator('[data-testid="graph-fullscreen-sidebar"]').textContent()
+            )?.trim() ?? "";
+          const fsBridgeItemCount = await page
+            .locator('[data-testid="graph-bridge-item"]')
+            .count();
+          const fsGeometry = await measureGraphGeometry(page);
+          const fsLayout = await measureLayoutMetrics(page);
+          const fsDiag = diagnostics.snapshot();
+          const fsFailures = evaluateBaseFailures(fsLayout, theme, fsDiag);
+          appendGraphGeometryFailures(
+            fsFailures,
+            fsGeometry,
+            `graph-fullscreen-${viewport.name}-${theme.name}`,
+          );
+
+          const coversFullViewport =
+            fsOverlayBox?.x === 0 &&
+            fsOverlayBox.y === 0 &&
+            fsOverlayBox.width === viewport.width &&
+            fsOverlayBox.height === viewport.height;
+          if (!coversFullViewport) {
+            fsFailures.push(
+              `Fullscreen overlay did not cover full viewport (${viewport.width}x${viewport.height}): ${JSON.stringify(fsOverlayBox)}`,
+            );
+          }
+          if (!fsSidebarText.includes("Cross-Domain Bridges")) {
+            fsFailures.push("Fullscreen sidebar did not display Cross-Domain Bridges heading");
+          }
+          if (fsBridgeItemCount < 1) {
+            fsFailures.push(
+              `Expected >= 1 clickable bridge item in fullscreen sidebar, got ${fsBridgeItemCount}`,
+            );
+          }
+          if (
+            !viewport.isMobile &&
+            fsCanvasBox &&
+            fsSidebarBox &&
+            fsSidebarBox.x < fsCanvasBox.x + fsCanvasBox.width - 2
+          ) {
+            fsFailures.push(
+              `Desktop fullscreen sidebar was not positioned to the right of canvas (canvas=${JSON.stringify(fsCanvasBox)}, sidebar=${JSON.stringify(fsSidebarBox)})`,
+            );
+          }
+
+          const fsShotPath = join(
+            outDir,
+            `graph-fullscreen-${viewport.name}-${theme.name}.png`,
+          );
+          await page.screenshot({ path: fsShotPath });
+
+          // Clicking a bridged term selects it cleanly in the fullscreen inspector and allows switching back to Bridges.
+          await page.locator('[data-testid="graph-bridge-term-btn"]').first().click();
+          await page
+            .locator('[data-testid="graph-inspector-panel"]')
+            .waitFor({ state: "visible" });
+          await waitForStableFrame(page);
+          const fsInspectorVisible = await page
+            .locator('[data-testid="graph-inspector-panel"]')
+            .isVisible();
+          if (!fsInspectorVisible) {
+            fsFailures.push(
+              "Clicking a bridged term in fullscreen sidebar did not open Selected Concept panel",
+            );
+          }
+          await page.locator('[data-testid="fullscreen-tab-bridges"]').click();
+          await page
+            .locator('[data-testid="graph-bridges-sidebar"]')
+            .waitFor({ state: "visible" });
+
+          // Escape cleanly exits fullscreen overlay.
+          await page.keyboard.press("Escape");
+          await page
+            .locator('[data-testid="graph-fullscreen-overlay"]')
+            .waitFor({ state: "hidden" });
+          await waitForStableFrame(page);
+
+          checks.push({
+            id: `graph-fullscreen-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "graph-fullscreen",
+            screenshot: toRepoRelativePath(fsShotPath, repoRoot),
+            layout: fsLayout,
+            ...fsDiag,
+            assertions: {
+              coversFullViewport: Boolean(
+                fsOverlayBox &&
+                  fsOverlayBox.x === 0 &&
+                  fsOverlayBox.y === 0 &&
+                  fsOverlayBox.width === viewport.width &&
+                  fsOverlayBox.height === viewport.height,
+              ),
+              bridgeItemCount: fsBridgeItemCount,
+              overlappingNodes: fsGeometry.overlappingNodePairs.length,
+              overlappingLabels: fsGeometry.overlappingLabelPairs.length,
+              dimmedLabeledNodes: fsGeometry.dimmedLabeledNodeIds.length,
+            },
+            failures: fsFailures,
+            passed: fsFailures.length === 0,
           });
 
           // 4. Dedicated Full-Page Chat view (/chat) + ChatLauncher hidden

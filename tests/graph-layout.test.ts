@@ -3,6 +3,7 @@ import { openDb, upsertDeck } from "../server/db.ts";
 import { getConceptGraph } from "../server/embeddings.ts";
 import type { GraphEdgeDTO, GraphNodeDTO } from "../src/lib/api.ts";
 import {
+  DOUBLE_CLICK_ZOOM_FACTOR,
   MAX_RELATIVE_ZOOM,
   MIN_RELATIVE_ZOOM,
   clampCameraPan,
@@ -10,6 +11,7 @@ import {
   computeGraphWorldLayout,
   computeScreenNodeRadius,
   findNearestNodeAtScreenPoint,
+  interpolateZoomAtPoint,
   zoomCameraAtPoint,
   type ProjectedNode,
 } from "../src/lib/graph-layout.ts";
@@ -302,6 +304,76 @@ describe("graph-layout collision-free world layout", () => {
     expect(findNearestNodeAtScreenPoint(106, 100, projected, 24)?.node.id).toBe(nodes[0]!.id);
     expect(findNearestNodeAtScreenPoint(115, 100, projected, 24)?.node.id).toBe(nodes[1]!.id);
     expect(findNearestNodeAtScreenPoint(200, 200, projected, 24)).toBeNull();
+  });
+
+  test("smooth double-click zoom interpolation keeps cursor world point stationary and clamps to max zoom", () => {
+    const { nodes, edges } = makeSyntheticGraph([
+      { slug: "d1", name: "Domain One", color: "blue", count: 24 },
+      { slug: "d2", name: "Domain Two", color: "emerald", count: 24 },
+    ]);
+    const layout = computeGraphWorldLayout(nodes, edges, { mode: "full" });
+    const fit = computeFitCamera(layout.bounds, 960, 540);
+    const anchorX = 310;
+    const anchorY = 215;
+
+    const worldBeforeX = (anchorX - fit.tx) / fit.scale;
+    const worldBeforeY = (anchorY - fit.ty) / fit.scale;
+
+    const target = zoomCameraAtPoint(
+      fit,
+      DOUBLE_CLICK_ZOOM_FACTOR,
+      anchorX,
+      anchorY,
+      fit.scale,
+      layout.bounds,
+      960,
+      540,
+    );
+    expect(target.scale / fit.scale).toBeCloseTo(DOUBLE_CLICK_ZOOM_FACTOR, 2);
+
+    // Every intermediate animation frame must keep the world coordinate pinned under the cursor.
+    let prevScale = fit.scale;
+    for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+      const frame = interpolateZoomAtPoint(
+        fit,
+        target,
+        anchorX,
+        anchorY,
+        t,
+        layout.bounds,
+        960,
+        540,
+      );
+      expect(frame.scale).toBeGreaterThanOrEqual(prevScale - 1e-9);
+      prevScale = frame.scale;
+
+      const screenX = worldBeforeX * frame.scale + frame.tx;
+      const screenY = worldBeforeY * frame.scale + frame.ty;
+      expect(screenX).toBeCloseTo(anchorX, 1);
+      expect(screenY).toBeCloseTo(anchorY, 1);
+    }
+
+    // Out-of-range t values clamp cleanly to start and target cameras.
+    const clampedLow = interpolateZoomAtPoint(fit, target, anchorX, anchorY, -0.5, layout.bounds, 960, 540);
+    const clampedHigh = interpolateZoomAtPoint(fit, target, anchorX, anchorY, 1.5, layout.bounds, 960, 540);
+    expect(clampedLow.scale).toBeCloseTo(fit.scale, 5);
+    expect(clampedHigh.scale).toBeCloseTo(target.scale, 5);
+
+    // Repeated double-click zooms clamp cleanly to MAX_RELATIVE_ZOOM.
+    let current = fit;
+    for (let i = 0; i < 6; i += 1) {
+      current = zoomCameraAtPoint(
+        current,
+        DOUBLE_CLICK_ZOOM_FACTOR,
+        anchorX,
+        anchorY,
+        fit.scale,
+        layout.bounds,
+        960,
+        540,
+      );
+    }
+    expect(current.scale / fit.scale).toBeCloseTo(MAX_RELATIVE_ZOOM, 2);
   });
 });
 
@@ -633,6 +705,104 @@ describe("graph-lod Obsidian zoom LOD and screen-space label collision culling",
     });
     expect(lodSearch.nodeLabels.length).toBeGreaterThanOrEqual(1);
     expect(lodSearch.nodeLabels.every((l) => searchMatchIds.has(l.nodeId))).toBe(true);
+  });
+
+  test("reserves 4-button toolbar area and optional right overlay inset so labels never collide", () => {
+    const { nodes, edges } = makeSyntheticGraph([
+      { slug: "alpha", name: "Alpha Domain", color: "blue", count: 12 },
+      { slug: "beta", name: "Beta Domain", color: "emerald", count: 12 },
+    ]);
+    const layout = computeGraphWorldLayout(nodes, edges, { mode: "full" });
+    const viewportW = 960;
+    const viewportH = 540;
+    const fit = computeFitCamera(layout.bounds, viewportW, viewportH);
+    const projected: ProjectedNode[] = nodes.map((node) => {
+      const pos = layout.positions.get(node.id)!;
+      return {
+        node,
+        wx: pos.x,
+        wy: pos.y,
+        worldRadius: pos.worldRadius,
+        sx: pos.x * fit.scale + fit.tx,
+        sy: pos.y * fit.scale + fit.ty,
+        rScreen: computeScreenNodeRadius(pos.worldRadius, fit.scale),
+        dimmed: false,
+      };
+    });
+
+    const rightInset = 336;
+    const lod = computeGraphLod({
+      projectedNodes: projected,
+      visibleEdges: edges,
+      domainClusters: layout.domainClusters,
+      camera: fit,
+      fitScale: fit.scale,
+      viewportW,
+      viewportH,
+      mode: "full",
+      selectedNodeId: null,
+      hoveredNodeId: null,
+      selectedNeighborIds: new Set(),
+      hoveredNeighborIds: new Set(),
+      searchActive: false,
+      searchMatchIds: new Set(),
+      bridgesOnly: false,
+      degreeById: new Map(),
+      crossDegreeById: new Map(),
+      reservedRightInset: rightInset,
+    });
+
+    const toolbarRect: ScreenRect = { x: viewportW - 192, y: 0, width: 192, height: 54 };
+    const overlayRect: ScreenRect = {
+      x: viewportW - rightInset,
+      y: 54,
+      width: rightInset,
+      height: viewportH - 54,
+    };
+
+    for (const rect of [
+      ...lod.clusterLabels.map((c) => c.rect),
+      ...lod.nodeLabels.map((l) => l.rect),
+      ...lod.edgeBadges.map((b) => b.rect),
+    ]) {
+      expect(rectsIntersect(rect, toolbarRect, 0)).toBe(false);
+      expect(rectsIntersect(rect, overlayRect, 0)).toBe(false);
+    }
+
+    const lodLeft = computeGraphLod({
+      projectedNodes: projected,
+      visibleEdges: edges,
+      domainClusters: layout.domainClusters,
+      camera: fit,
+      fitScale: fit.scale,
+      viewportW,
+      viewportH,
+      mode: "full",
+      selectedNodeId: null,
+      hoveredNodeId: null,
+      selectedNeighborIds: new Set(),
+      hoveredNeighborIds: new Set(),
+      searchActive: false,
+      searchMatchIds: new Set(),
+      bridgesOnly: false,
+      degreeById: new Map(),
+      crossDegreeById: new Map(),
+      reservedLeftInset: rightInset,
+    });
+    const leftOverlayRect: ScreenRect = {
+      x: 0,
+      y: 0,
+      width: rightInset,
+      height: viewportH,
+    };
+    for (const rect of [
+      ...lodLeft.clusterLabels.map((c) => c.rect),
+      ...lodLeft.nodeLabels.map((l) => l.rect),
+      ...lodLeft.edgeBadges.map((b) => b.rect),
+    ]) {
+      expect(rectsIntersect(rect, toolbarRect, 0)).toBe(false);
+      expect(rectsIntersect(rect, leftOverlayRect, 0)).toBe(false);
+    }
   });
 
   test("server-side getConceptGraph produces well-separated coordinates in [0, 1] for dense single domain", async () => {

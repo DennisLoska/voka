@@ -66,6 +66,7 @@ export interface FitPadding {
 
 export const MIN_RELATIVE_ZOOM = 0.2;
 export const MAX_RELATIVE_ZOOM = 4.0;
+export const DOUBLE_CLICK_ZOOM_FACTOR = 1.75;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 const MAX_SCREEN_NODE_RADIUS = 18;
 
@@ -843,6 +844,38 @@ export function zoomCameraAtPoint(
   };
 
   return clampCameraPan(next, bounds, viewportW, viewportH);
+}
+
+/**
+ * Interpolates smoothly between `startCamera` and `targetCamera` at progress `t` in [0, 1]
+ * while keeping the world coordinate anchored at `(anchorX, anchorY)` stationary on every frame.
+ */
+export function interpolateZoomAtPoint(
+  startCamera: CameraTransform,
+  targetCamera: CameraTransform,
+  anchorX: number,
+  anchorY: number,
+  t: number,
+  bounds: WorldBounds,
+  viewportW: number,
+  viewportH: number,
+): CameraTransform {
+  const clampedT = clamp(t, 0, 1);
+  const eased = 1 - (1 - clampedT) ** 3;
+  const worldX = (anchorX - startCamera.tx) / startCamera.scale;
+  const worldY = (anchorY - startCamera.ty) / startCamera.scale;
+  const scale = startCamera.scale + (targetCamera.scale - startCamera.scale) * eased;
+
+  return clampCameraPan(
+    {
+      scale,
+      tx: anchorX - worldX * scale,
+      ty: anchorY - worldY * scale,
+    },
+    bounds,
+    viewportW,
+    viewportH,
+  );
 }
 
 /**

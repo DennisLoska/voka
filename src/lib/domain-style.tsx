@@ -101,6 +101,22 @@ export const IconNetwork = createIcon("IconNetwork", () => (
   </>
 ));
 
+export const IconRotateCcw = createIcon("IconRotateCcw", () => (
+  <>
+    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+    <path d="M3 3v5h5" />
+  </>
+));
+
+export const IconMinimize = createIcon("IconMinimize", () => (
+  <>
+    <polyline points="19.5 10 14 10 14 4.5" />
+    <line x1="20" y1="4" x2="14" y2="10" />
+    <polyline points="4.5 14 10 14 10 19.5" />
+    <line x1="4" y1="20" x2="10" y2="14" />
+  </>
+));
+
 const DOMAIN_ICON_MAP: Record<string, Component<IconProps>> = {
   // Built-in @pelen/kit/ui icons (ICON_CATALOG)
   server: IconServer,
