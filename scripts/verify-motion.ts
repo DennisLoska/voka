@@ -496,6 +496,7 @@ async function runSingleMotionScenario(options: {
     const tutorSidebarSelector = "aside.voka-tutor-sidebar";
     const tutorInputSelector = `${tutorSidebarSelector} textarea`;
     const tutorSendSelector = `${tutorSidebarSelector} button[aria-label="Send message"]`;
+    const tutorVoiceMicSelector = `${tutorSidebarSelector} button[aria-label="Start voice input"]`;
     const tutorMessagesSelector = `${tutorSidebarSelector} [role="log"]`;
     const tutorExpandSelector = `${tutorSidebarSelector} a[href="/chat"]`;
 
@@ -503,6 +504,7 @@ async function runSingleMotionScenario(options: {
     await page.locator(tutorSidebarSelector).waitFor({ state: "visible" });
     await page.locator('[data-testid="ai-tutor-card-context"]').waitFor({ state: "visible" });
     await page.locator(tutorInputSelector).waitFor({ state: "visible" });
+    await page.locator(tutorVoiceMicSelector).waitFor({ state: "visible" });
     await waitForFiniteAnimations(page, tutorSidebarSelector);
 
     const cardContextText =

@@ -21,6 +21,7 @@ export default defineConfig(({ mode }) => {
     // @hono/vite-dev-server serves /api/* from server/dev.ts; everything else is the Vite app.
     plugins: [solid(), tailwindcss(), devServer({ entry: "server/dev.ts", exclude: [/^(?!\/api\/).*/] }), prepaint],
     resolve: { dedupe: ["solid-js", "@kobalte/core"] },
+    optimizeDeps: { exclude: ["onnxruntime-web"] },
     // Loopback only. Vite's Host header check also blocks DNS-rebinding requests in dev.
     server: { host: "127.0.0.1", cors: false },
     build: { outDir: "dist" },

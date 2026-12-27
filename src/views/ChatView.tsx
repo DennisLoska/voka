@@ -23,6 +23,7 @@ import {
   SheetContent,
   SheetTitle,
   toast,
+  type ComposerVoice,
   type PelenChat,
 } from "@pelen/kit/ui";
 import {
@@ -51,6 +52,8 @@ export interface ChatViewProps {
   generalChat: PelenChat;
   draft: string;
   onDraftChange: (value: string) => void;
+  voice?: ComposerVoice;
+  onCancelVoice?: () => void;
   attachedCard: TutorCardContext | null;
   onClearAttachedCard: () => void;
   onClearGeneralDraft?: () => void;
@@ -281,6 +284,7 @@ export function ChatView(props: ChatViewProps): JSX.Element {
 
   const handleNewChat = () => {
     cancelPendingSessionLoad();
+    props.onCancelVoice?.();
     props.onNewChat();
     setMobileSessionsOpen(false);
   };
@@ -292,12 +296,14 @@ export function ChatView(props: ChatViewProps): JSX.Element {
     // even when switching back from an expanded card tutor.
     if (props.generalChat.sessionId() === id) {
       cancelPendingSessionLoad();
+      props.onCancelVoice?.();
       props.onClearAttachedCard();
       setMobileSessionsOpen(false);
       return;
     }
 
     cancelPendingSessionLoad();
+    props.onCancelVoice?.();
     const controller = new AbortController();
     loadSessionAbort = controller;
     loadingTargetId = id;
@@ -349,6 +355,9 @@ export function ChatView(props: ChatViewProps): JSX.Element {
         cancelPendingSessionLoad();
       }
       if (props.generalChat.sessionId() === id) {
+        if (!props.attachedCard) {
+          props.onCancelVoice?.();
+        }
         props.onClearGeneralDraft?.();
         props.generalChat.reset();
         lastSessionId = undefined;
@@ -398,6 +407,9 @@ export function ChatView(props: ChatViewProps): JSX.Element {
       }
       const currentSid = props.generalChat.sessionId();
       if (currentSid && deletedIds.has(currentSid)) {
+        if (!props.attachedCard) {
+          props.onCancelVoice?.();
+        }
         props.onClearGeneralDraft?.();
         props.generalChat.reset();
         lastSessionId = undefined;
@@ -442,6 +454,31 @@ export function ChatView(props: ChatViewProps): JSX.Element {
   };
 
   const activeSessionId = () => (props.attachedCard ? undefined : props.generalChat.sessionId());
+
+  // Stable getter-backed composer object so 60fps voice level updates do not re-trigger
+  // unrelated ChatComposer effects (such as textarea autosize reflows).
+  const composerProps = {
+    get value() {
+      return props.draft;
+    },
+    get onInput() {
+      return props.onDraftChange;
+    },
+    get voice() {
+      return props.voice;
+    },
+    get disabled() {
+      return switchingSession();
+    },
+    get placeholder() {
+      return switchingSession()
+        ? "Loading conversation..."
+        : props.attachedCard
+          ? `Ask about ${props.attachedCard.term}...`
+          : "Ask Voka AI anything...";
+    },
+    class: "voka-chat-composer",
+  };
 
   return (
     <div
@@ -655,17 +692,7 @@ export function ChatView(props: ChatViewProps): JSX.Element {
           suggestions={
             props.attachedCard ? [...CARD_STARTER_PROMPTS] : [...GENERAL_CHAT_STARTER_PROMPTS]
           }
-          composer={{
-            value: props.draft,
-            onInput: props.onDraftChange,
-            disabled: switchingSession(),
-            placeholder: switchingSession()
-              ? "Loading conversation..."
-              : props.attachedCard
-                ? `Ask about ${props.attachedCard.term}...`
-                : "Ask Voka AI anything...",
-            class: "voka-chat-composer",
-          }}
+          composer={composerProps}
         />
       </div>
 

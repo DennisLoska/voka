@@ -6,6 +6,7 @@ import {
   cn,
   IconMessage,
   IconSparkles,
+  type ComposerVoice,
   type PelenChat,
   type ShellLink,
 } from "@pelen/kit/ui";
@@ -34,6 +35,7 @@ export interface CardTutorDrawerProps {
   chat: PelenChat;
   draft: string;
   onDraftChange: (value: string) => void;
+  voice?: ComposerVoice;
   onNewChat: () => void;
   onExpandToFullPage?: () => void;
 }
@@ -122,6 +124,24 @@ export function CardTutorDrawer(props: CardTutorDrawerProps): JSX.Element {
 
   const sidebarTitle = () => (props.card ? "Ask AI Tutor" : "Voka AI Chat");
 
+  // Stable getter-backed composer object so 60fps voice level updates do not re-trigger
+  // unrelated ChatComposer effects (such as textarea autosize reflows).
+  const composerProps = {
+    get value() {
+      return props.draft;
+    },
+    get onInput() {
+      return props.onDraftChange;
+    },
+    get voice() {
+      return props.voice;
+    },
+    get placeholder() {
+      return props.card ? `Ask about ${props.card.term}...` : "Ask Voka AI anything...";
+    },
+    class: "voka-tutor-composer",
+  };
+
   return (
     <ChatSidebar
       open={props.open}
@@ -205,14 +225,7 @@ export function CardTutorDrawer(props: CardTutorDrawerProps): JSX.Element {
         suggestions={
           props.card ? [...CARD_STARTER_PROMPTS] : [...GENERAL_CHAT_STARTER_PROMPTS]
         }
-        composer={{
-          value: props.draft,
-          onInput: props.onDraftChange,
-          placeholder: props.card
-            ? `Ask about ${props.card.term}...`
-            : "Ask Voka AI anything...",
-          class: "voka-tutor-composer",
-        }}
+        composer={composerProps}
       />
     </ChatSidebar>
   );

@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { AiLadderWrite, AiModelOverride } from "@pelen/kit/chat";
+import type { AiLadderWrite, AiModelOverride, AiVoiceOverride } from "@pelen/kit/chat";
 import type {
   AiDisabledModelStore,
   AiLadderStore,
@@ -13,6 +13,7 @@ export const DEFAULT_LMSTUDIO_MODEL = "local-model";
 
 const DEFAULT_SCOPE = "default";
 const KEY_MODEL_OVERRIDE = "model_override";
+const KEY_VOICE_OVERRIDE = "voice_override";
 const KEY_LMSTUDIO = "lmstudio";
 
 export interface LmStudioRuntimeConfig {
@@ -33,6 +34,11 @@ export interface LmStudioUrlValidationOptions {
 export interface SqliteModelOverrideStore {
   getOverride(): AiModelOverride | null;
   setOverride(override: AiModelOverride | null): void;
+}
+
+export interface SqliteVoiceOverrideStore {
+  getOverride(): AiVoiceOverride | null;
+  setOverride(override: AiVoiceOverride | null): void;
 }
 
 function isNonEmptyString(value: unknown, maxLen = 200): value is string {
@@ -342,6 +348,51 @@ export function createSqliteModelOverrideStore(
       } else {
         writeStmt.run(
           KEY_MODEL_OVERRIDE,
+          JSON.stringify({ provider: override.provider, model: override.model }),
+          getNow().toISOString(),
+        );
+      }
+    },
+  };
+}
+
+/**
+ * SQLite-backed single-tenant Voice Transcription Override store persisted in `ai_settings`.
+ */
+export function createSqliteVoiceOverrideStore(
+  db: Database,
+  options: { now?: () => Date } = {},
+): SqliteVoiceOverrideStore {
+  const getNow = options.now ?? (() => new Date());
+
+  const readStmt = db.prepare<{ value_json: string }, [string]>(
+    "SELECT value_json FROM ai_settings WHERE key = ?",
+  );
+  const writeStmt = db.prepare<unknown, [string, string, string]>(`
+    INSERT INTO ai_settings (key, value_json, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value_json = excluded.value_json,
+      updated_at = excluded.updated_at
+  `);
+  const deleteStmt = db.prepare<unknown, [string]>("DELETE FROM ai_settings WHERE key = ?");
+
+  return {
+    getOverride() {
+      const row = readStmt.get(KEY_VOICE_OVERRIDE);
+      if (!row) return null;
+      try {
+        return parseOverride(JSON.parse(row.value_json));
+      } catch {
+        return null;
+      }
+    },
+    setOverride(override) {
+      if (override === null) {
+        deleteStmt.run(KEY_VOICE_OVERRIDE);
+      } else {
+        writeStmt.run(
+          KEY_VOICE_OVERRIDE,
           JSON.stringify({ provider: override.provider, model: override.model }),
           getNow().toISOString(),
         );

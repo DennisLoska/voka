@@ -19,6 +19,7 @@ import {
   createSqliteAiLadderStore,
   createSqliteDisabledModelStore,
   createSqliteModelOverrideStore,
+  createSqliteVoiceOverrideStore,
   isRemoteLmStudioAllowed,
   resolveEffectiveLmStudioConfig,
   validateLmStudioConfigInput,
@@ -208,6 +209,7 @@ function createDelegatingRouter(getCurrent: () => Router): Router {
     complete: (req) => getCurrent().complete(req),
     stream: (req) => getCurrent().stream(req),
     completeObject: (req) => getCurrent().completeObject(req),
+    transcribe: (req) => getCurrent().transcribe(req),
     status: (opts) => getCurrent().status(opts),
     listModels: (opts) => getCurrent().listModels(opts),
     ...(initial.ladderSettings
@@ -244,6 +246,20 @@ function createDelegatingRouter(getCurrent: () => Router): Router {
           },
         }
       : {}),
+    ...(initial.transcriptionSettings
+      ? {
+          transcriptionSettings: {
+            status: (opts) => {
+              const settings = getCurrent().transcriptionSettings;
+              if (!settings) {
+                throw new Error("Router does not support transcription settings");
+              }
+              return settings.status(opts);
+            },
+            allows: (route) => getCurrent().transcriptionSettings?.allows(route) ?? false,
+          },
+        }
+      : {}),
   };
 }
 
@@ -263,6 +279,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
   const ladderStore = createSqliteAiLadderStore(db, { now: getNow });
   const disabledModelStore = createSqliteDisabledModelStore(db, { now: getNow });
   const overrideStore = createSqliteModelOverrideStore(db, { now: getNow });
+  const voiceOverrideStore = createSqliteVoiceOverrideStore(db, { now: getNow });
 
   const buildActiveSnapshot = (): ActiveRouterSnapshot => {
     const lmstudio = resolveEffectiveLmStudioConfig(db, env);
@@ -307,11 +324,35 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
    * is no longer registered (e.g., after disabling LM Studio or leaving Offline Mode).
    */
   const getValidOverride = () => {
+    refreshIfOpenCodeAuthChanged();
     const saved = overrideStore.getOverride();
     if (!saved) return null;
     if (
       active.registeredProviderIds.size > 0 &&
       !active.registeredProviderIds.has(saved.provider)
+    ) {
+      return null;
+    }
+    return saved;
+  };
+
+  /**
+   * Reads the persisted Voice Transcription Override, ignoring any stale override whose
+   * provider is no longer registered or no longer allowed for transcription.
+   */
+  const getValidVoiceOverride = () => {
+    refreshIfOpenCodeAuthChanged();
+    const saved = voiceOverrideStore.getOverride();
+    if (!saved) return null;
+    if (
+      active.registeredProviderIds.size > 0 &&
+      !active.registeredProviderIds.has(saved.provider)
+    ) {
+      return null;
+    }
+    if (
+      active.router.transcriptionSettings &&
+      !active.router.transcriptionSettings.allows(saved)
     ) {
       return null;
     }
@@ -346,10 +387,19 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
         principal: () => "default",
         store: memoryAttachmentStore(),
       },
+      voice: true,
     }),
     settings: aiSettingsFeature({
       ladder: { store: ladderStore },
       models: { store: disabledModelStore },
+      ...(delegatingRouter.transcriptionSettings
+        ? {
+            voice: {
+              getOverride: () => getValidVoiceOverride(),
+              setOverride: (_ctx, override) => voiceOverrideStore.setOverride(override),
+            },
+          }
+        : {}),
       getOverride: () => getValidOverride(),
       setOverride: (_ctx, override) => overrideStore.setOverride(override),
       now: getNow,
@@ -442,6 +492,17 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
         !active.registeredProviderIds.has(currentOverride.provider)
       ) {
         overrideStore.setOverride(null);
+      }
+
+      const currentVoiceOverride = voiceOverrideStore.getOverride();
+      if (
+        currentVoiceOverride &&
+        ((active.registeredProviderIds.size > 0 &&
+          !active.registeredProviderIds.has(currentVoiceOverride.provider)) ||
+          (active.router.transcriptionSettings &&
+            !active.router.transcriptionSettings.allows(currentVoiceOverride)))
+      ) {
+        voiceOverrideStore.setOverride(null);
       }
 
       c.header("cache-control", "no-store");

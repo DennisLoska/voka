@@ -7,16 +7,19 @@ import {
   onMount,
   Show,
   Switch,
+  untrack,
   type JSX,
 } from "solid-js";
-import { sseTransport } from "@pelen/kit/chat";
+import { sseTransport, transcribeChatAudio } from "@pelen/kit/chat";
 import {
   AppShell,
   Badge,
   Button,
   ChatLauncher,
   cn,
+  createLocalWebGpuEngine,
   createPelenChat,
+  createVoiceController,
   EmptyState,
   IconButton,
   IconMessage,
@@ -25,6 +28,11 @@ import {
   PelenApiProvider,
   ThemeSwitcher,
   Toaster,
+  toast,
+  type ComposerVoice,
+  type OnnxRuntimeWebLike,
+  type VoiceMode,
+  type VoiceRecorderState,
 } from "@pelen/kit/ui";
 import { CardTutorDrawer, type TutorCardContext } from "./components/CardTutorDrawer.tsx";
 import { VokaLogo } from "./components/VokaBrand.tsx";
@@ -33,6 +41,10 @@ import { IconBarChart, IconBookOpen, IconFlip, IconLayers } from "./lib/domain-s
 import { buildAppNavItems, resolveShellNavPath, titleForPath } from "./lib/navigation.ts";
 import { flipDirection, toggleFlipDirection } from "./lib/preferences.ts";
 import { AppLink, currentPath, navigate, useHistorySync } from "./lib/router.ts";
+import {
+  applyVoiceTranscriptToDraft,
+  type BrowserDictationAnchor,
+} from "./lib/voice-draft.ts";
 import { ChatView } from "./views/ChatView.tsx";
 import { GlossaryView } from "./views/GlossaryView.tsx";
 import { GraphView } from "./views/GraphView.tsx";
@@ -160,6 +172,136 @@ function AppContent(): JSX.Element {
     }
   };
 
+  type VoiceDraftTarget = { kind: "general" } | { kind: "tutor"; cardId: number };
+  let activeVoiceTarget: VoiceDraftTarget | null = null;
+  let browserDictationAnchor: BrowserDictationAnchor | null = null;
+
+  const resolveCurrentVoiceTarget = (): VoiceDraftTarget => {
+    const card = untrack(activeChatCard);
+    return card ? { kind: "tutor", cardId: card.id } : { kind: "general" };
+  };
+
+  const applyTranscriptToTarget = (
+    text: string,
+    mode: VoiceMode,
+    target: VoiceDraftTarget,
+  ) => {
+    if (target.kind === "tutor") {
+      if (untrack(activeChatCard)?.id !== target.cardId) return;
+      const result = applyVoiceTranscriptToDraft({
+        currentDraft: untrack(tutorDraft),
+        transcript: text,
+        mode,
+        browserAnchor: browserDictationAnchor,
+      });
+      browserDictationAnchor = result.nextBrowserAnchor;
+      if (result.nextDraft !== untrack(tutorDraft)) {
+        setTutorDraft(result.nextDraft);
+      }
+      return;
+    }
+    const result = applyVoiceTranscriptToDraft({
+      currentDraft: untrack(generalDraft),
+      transcript: text,
+      mode,
+      browserAnchor: browserDictationAnchor,
+    });
+    browserDictationAnchor = result.nextBrowserAnchor;
+    if (result.nextDraft !== untrack(generalDraft)) {
+      setGeneralDraft(result.nextDraft);
+    }
+  };
+
+  const localVoiceEngine = createLocalWebGpuEngine({
+    loadOrt: async () => (await import("onnxruntime-web")) as unknown as OnnxRuntimeWebLike,
+  });
+
+  const voice = createVoiceController({
+    storageKey: "voka-voice-mode",
+    transcribeAudio: async (blob, context) => {
+      // Use raw audio upload mode so Bun's multipart FormData parser cannot rewrite
+      // audio/webm or audio/mp4 MIME types to video/* by filename extension.
+      const result = await transcribeChatAudio(blob, {
+        apiBase: "/api",
+        language: context.language,
+        signal: context.signal,
+        mode: "raw",
+      });
+      return {
+        text: result.text,
+        ...(result.language !== undefined ? { language: result.language } : {}),
+      };
+    },
+    localEngine: localVoiceEngine,
+    onTranscript: (text, mode) => {
+      const target = activeVoiceTarget ?? resolveCurrentVoiceTarget();
+      if (mode !== "browser") {
+        activeVoiceTarget = null;
+        browserDictationAnchor = null;
+      }
+      applyTranscriptToTarget(text, mode, target);
+    },
+    onError: (message) => {
+      activeVoiceTarget = null;
+      browserDictationAnchor = null;
+      toast({
+        title: "Voice input failed",
+        description: message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Reset per-session dictation target and browser anchor whenever voice returns to idle.
+  let prevVoiceState: VoiceRecorderState = "idle";
+  createEffect(() => {
+    const currentState = voice.state();
+    if (prevVoiceState !== "idle" && currentState === "idle") {
+      activeVoiceTarget = null;
+      browserDictationAnchor = null;
+    }
+    prevVoiceState = currentState;
+  });
+
+  const cancelVoiceIfActive = () => {
+    activeVoiceTarget = null;
+    browserDictationAnchor = null;
+    // Always call voice.cancel() inside untrack() so pending async getUserMedia/start()
+    // calls abort immediately without subscribing enclosing effects to voice.state().
+    untrack(() => {
+      voice.cancel();
+    });
+  };
+
+  const chatComposerVoice = createMemo<ComposerVoice>(() => {
+    const base = voice.composerVoice();
+    return {
+      ...base,
+      onToggle: () => {
+        if (untrack(voice.state) === "idle") {
+          activeVoiceTarget = resolveCurrentVoiceTarget();
+          browserDictationAnchor = null;
+        }
+        base.onToggle();
+      },
+      onCancel: () => {
+        activeVoiceTarget = null;
+        browserDictationAnchor = null;
+        base.onCancel?.();
+      },
+    };
+  });
+
+  // Cancel any active recording/transcription if the active chat target switches cards or modes.
+  let boundVoiceCardId: number | null = null;
+  createEffect(() => {
+    const nextCardId = activeChatCard()?.id ?? null;
+    if (nextCardId !== boundVoiceCardId) {
+      boundVoiceCardId = nextCardId;
+      cancelVoiceIfActive();
+    }
+  });
+
   const refreshDueCount = async () => {
     try {
       const stats = await fetchStats();
@@ -196,6 +338,9 @@ function AppContent(): JSX.Element {
     if (path === "/chat") {
       setChatOpen(false);
     } else {
+      if (!untrack(chatOpen)) {
+        cancelVoiceIfActive();
+      }
       setExpandedCard(null);
       setFocusComposerToken(0);
     }
@@ -265,6 +410,7 @@ function AppContent(): JSX.Element {
   const handleDrawerOpenChange = (open: boolean) => {
     setChatOpen(open);
     if (!open) {
+      cancelVoiceIfActive();
       setPinnedGlossaryCard(null);
     }
   };
@@ -278,6 +424,7 @@ function AppContent(): JSX.Element {
   };
 
   const handleNewDrawerChat = () => {
+    cancelVoiceIfActive();
     if (activeChatCard()) {
       setTutorDraft("");
       tutorChat.reset();
@@ -288,6 +435,7 @@ function AppContent(): JSX.Element {
   };
 
   const handleNewFullPageChat = () => {
+    cancelVoiceIfActive();
     setExpandedCard(null);
     setGeneralDraft("");
     generalChat.reset();
@@ -413,8 +561,13 @@ function AppContent(): JSX.Element {
                     setGeneralDraft(val);
                   }
                 }}
+                voice={chatComposerVoice()}
+                onCancelVoice={cancelVoiceIfActive}
                 attachedCard={expandedCard()}
-                onClearAttachedCard={() => setExpandedCard(null)}
+                onClearAttachedCard={() => {
+                  cancelVoiceIfActive();
+                  setExpandedCard(null);
+                }}
                 onClearGeneralDraft={() => setGeneralDraft("")}
                 deletingSessionIds={deletingSessionIds}
                 onNewChat={handleNewFullPageChat}
@@ -430,7 +583,7 @@ function AppContent(): JSX.Element {
               />
             </Match>
             <Match when={currentPath() === "/settings"}>
-              <SettingsView />
+              <SettingsView voiceController={voice} />
             </Match>
           </Switch>
         </AppShell>
@@ -454,6 +607,7 @@ function AppContent(): JSX.Element {
         chat={activeChat()}
         draft={activeDraft()}
         onDraftChange={setActiveDraft}
+        voice={chatComposerVoice()}
         onNewChat={handleNewDrawerChat}
         onExpandToFullPage={handleExpandToFullPage}
       />
