@@ -40,6 +40,10 @@ import {
   type RecallDirection,
 } from "./grader.ts";
 import {
+  createGetCardRecallHistoryTool,
+  recordRecallAttempt,
+} from "./recall-history.ts";
+import {
   createRouter,
   hasOpenCodeAuthFileKey,
   resolveOpenCodeAuthFilePath,
@@ -320,6 +324,8 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
     return active.router;
   });
 
+  const generalRecallHistoryTool = createGetCardRecallHistoryTool<undefined>(db);
+
   const pelen = createPelenServer({
     router: delegatingRouter,
     // Open by default: every caller is allowed. Before exposing publicly, add authorize.
@@ -334,7 +340,8 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
     },
     chat: chatFeature({
       system:
-        "You are Voka's concise, helpful vocabulary and concept mastery assistant. Help the learner understand concepts, compare adjacent terms, and build durable mental models. Do not use the emdash character.",
+        "You are Voka's concise, helpful vocabulary and concept mastery assistant. Help the learner understand concepts, compare adjacent terms, and build durable mental models. You have access to the get_card_recall_history tool whenever the learner asks about their past active-recall answers, mistakes, strengths, or weaknesses on a card. Do not use the emdash character.",
+      tools: [generalRecallHistoryTool],
       attachments: {
         principal: () => "default",
         store: memoryAttachmentStore(),
@@ -364,6 +371,11 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       principal: (ctx) => ctx.principal,
     }),
     system: (ctx) => buildCardTutorSystemPrompt(ctx.card),
+    tools: (ctx) => [
+      createGetCardRecallHistoryTool<TutorContext>(db, {
+        getDefaultCardId: () => ctx.card.id,
+      }),
+    ],
     resolveRouting: async () => {
       refreshIfOpenCodeAuthChanged();
       if (tutorRoutingService.ladder) {
@@ -551,7 +563,23 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
         },
       });
 
+      const persistedAttempt = recordRecallAttempt(db, {
+        cardId: card.id,
+        direction,
+        userInput: explanation,
+        correct: structured.value.correct,
+        verdict: structured.value.verdict,
+        feedback: structured.value.feedback,
+        matchedPoints: structured.value.matchedPoints,
+        missingPoints: structured.value.missingPoints,
+        provider: structured.completion.route.provider,
+        model: structured.completion.route.model,
+        mode: modeSnapshot,
+        createdAt: getNow().toISOString(),
+      });
+
       return c.json({
+        attemptId: persistedAttempt.id,
         cardId: card.id,
         correct: structured.value.correct,
         verdict: structured.value.verdict,

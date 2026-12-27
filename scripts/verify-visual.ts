@@ -41,8 +41,10 @@ export interface VisualCheckRecord {
     | "review-progress"
     | "recall-incorrect"
     | "recall-correct"
+    | "review-recall-history"
     | "tutor-drawer"
     | "glossary"
+    | "glossary-recall-history"
     | "graph"
     | "graph-fullscreen"
     | "graph-dense"
@@ -1603,8 +1605,8 @@ export async function runVisualVerification(
             passed: recallIncorrectFailures.length === 0,
           });
 
-          // 2c. Active Recall: celebratory correct explanation flip + cancellable Auto-Easy
-          currentView = "recall-correct";
+          // 2c. Review card-back History sidebar trigger (pauses active Auto-Easy & displays both saved attempts)
+          currentView = "review-recall-history";
           diagnostics.reset();
           // Flip back to front face via the semantic flip-back header button
           await page.locator('[data-testid="flashcard-flip-back"]').click();
@@ -1613,6 +1615,134 @@ export async function runVisualVerification(
           const authoritativeExplanation =
             (await fetchCardDefinitionByTerm(server.baseUrl, reviewCardTerm)) ||
             "Single-object consistency guarantee where every subsequent read observes a completed write value.";
+          const expectedCorrectSnippet = authoritativeExplanation.trim().slice(0, 40);
+
+          await recallInputLocator.fill(authoritativeExplanation);
+          await page.locator('[data-testid="active-recall-submit"]').click();
+          await page
+            .locator('[data-testid="active-recall-feedback"][data-verdict="correct"]')
+            .waitFor({ state: "visible" });
+          await page.locator('[data-testid="auto-easy-banner"]').waitFor({ state: "visible" });
+
+          // Click History immediately while Auto-Easy is pending (no slow screenshot inside the 1800ms countdown).
+          const reviewHistoryBtn = page.locator('[data-testid="review-recall-history-btn"]');
+          await reviewHistoryBtn.waitFor({ state: "visible" });
+          const reviewHistoryBtnBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="review-recall-history-btn"]',
+          );
+          const autoEasyWasPendingBeforeHistory = await page
+            .locator('[data-testid="auto-easy-banner"]')
+            .isVisible();
+          await reviewHistoryBtn.click();
+
+          const reviewHistorySidebar = page.locator('[data-testid="recall-history-sidebar"]');
+          await reviewHistorySidebar.waitFor({ state: "visible" });
+          await reviewHistorySidebar
+            .locator('[data-testid="recall-history-item"]')
+            .first()
+            .waitFor({ state: "visible" });
+          await waitForFiniteAnimations(page, '[data-testid="recall-history-sidebar"]');
+
+          const reviewHistoryItemCount = await reviewHistorySidebar
+            .locator('[data-testid="recall-history-item"]')
+            .count();
+          const reviewHistoryInputs = await reviewHistorySidebar
+            .locator('[data-testid="recall-history-user-input"]')
+            .allTextContents();
+          const reviewHistoryFeedbacks = await reviewHistorySidebar
+            .locator('[data-testid="recall-history-feedback"]')
+            .allTextContents();
+          const reviewHistorySummaryVisible = await reviewHistorySidebar
+            .locator('[data-testid="recall-history-summary"]')
+            .isVisible();
+          const autoEasyPausedByHistory = await page
+            .locator('[data-testid="auto-easy-paused"]')
+            .isVisible();
+          const reviewHistoryLayout = await measureLayoutMetrics(page);
+          const reviewHistoryDiag = diagnostics.snapshot();
+          const reviewHistoryFailures = evaluateBaseFailures(
+            reviewHistoryLayout,
+            theme,
+            reviewHistoryDiag,
+          );
+
+          if (viewport.isMobile && (!reviewHistoryBtnBox || reviewHistoryBtnBox.height < 44)) {
+            reviewHistoryFailures.push(
+              `Mobile Review History link button height < 44px: ${JSON.stringify(reviewHistoryBtnBox)}`,
+            );
+          }
+          if (!autoEasyWasPendingBeforeHistory) {
+            reviewHistoryFailures.push(
+              "Expected Auto-Easy banner to be actively pending immediately before clicking Review History",
+            );
+          }
+          if (!autoEasyPausedByHistory) {
+            reviewHistoryFailures.push(
+              "Opening Review Recall History sidebar did not pause active Auto-Easy countdown",
+            );
+          }
+          if (reviewHistoryItemCount < 2) {
+            reviewHistoryFailures.push(
+              `Expected >= 2 recall attempts in Review History sidebar, found ${reviewHistoryItemCount}`,
+            );
+          }
+          if (!reviewHistoryInputs.some((t) => t.includes("unrelated kitchen recipe 1234"))) {
+            reviewHistoryFailures.push(
+              "Review Recall History sidebar missing learner's saved incorrect typed explanation",
+            );
+          }
+          if (!reviewHistoryInputs.some((t) => t.includes(expectedCorrectSnippet))) {
+            reviewHistoryFailures.push(
+              `Review Recall History sidebar missing learner's saved correct explanation snippet ("${expectedCorrectSnippet}")`,
+            );
+          }
+          if (!reviewHistoryFeedbacks.some((t) => t.trim().length > 10)) {
+            reviewHistoryFailures.push(
+              "Review Recall History sidebar missing AI grading feedback",
+            );
+          }
+          if (!reviewHistorySummaryVisible) {
+            reviewHistoryFailures.push(
+              "Review Recall History sidebar missing strengths/weaknesses summary strip",
+            );
+          }
+
+          const reviewHistoryShotPath = join(
+            outDir,
+            `review-recall-history-${viewport.name}-${theme.name}.png`,
+          );
+          await page.screenshot({ path: reviewHistoryShotPath });
+
+          checks.push({
+            id: `review-recall-history-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "review-recall-history",
+            screenshot: toRepoRelativePath(reviewHistoryShotPath, repoRoot),
+            layout: reviewHistoryLayout,
+            ...reviewHistoryDiag,
+            assertions: {
+              attemptCount: reviewHistoryItemCount,
+              summaryVisible: reviewHistorySummaryVisible,
+              autoEasyWasPendingBeforeHistory,
+              autoEasyPaused: autoEasyPausedByHistory,
+              buttonHeight: reviewHistoryBtnBox?.height ?? 0,
+            },
+            failures: reviewHistoryFailures,
+            passed: reviewHistoryFailures.length === 0,
+          });
+
+          // Close Review Recall History sidebar cleanly before capturing the celebratory recall-correct view.
+          await page.keyboard.press("Escape");
+          await reviewHistorySidebar.waitFor({ state: "hidden" });
+
+          // 2d. Active Recall: celebratory correct explanation flip + cancellable Auto-Easy
+          currentView = "recall-correct";
+          diagnostics.reset();
+          await page.locator('[data-testid="flashcard-flip-back"]').click();
+          await waitForFiniteAnimations(page, '[data-testid="review-flashcard"]');
+
           await recallInputLocator.fill(authoritativeExplanation);
           await page.locator('[data-testid="active-recall-submit"]').click();
           await page
@@ -1962,6 +2092,136 @@ export async function runVisualVerification(
             },
             failures: glossaryFailures,
             passed: glossaryFailures.length === 0,
+          });
+
+          // 3a. Glossary card detail Sheet -> Recall History sidebar for the exact card graded on Review
+          currentView = "glossary-recall-history";
+          diagnostics.reset();
+          const gradedGlossaryCardBtn = reviewCardTerm
+            ? page
+                .locator("article")
+                .filter({ has: page.locator("h2", { hasText: reviewCardTerm }) })
+                .first()
+                .locator("button")
+                .first()
+            : page.locator("article button").first();
+          await gradedGlossaryCardBtn.click();
+          const gradedDetailDialog = page.locator('[role="dialog"]').first();
+          await gradedDetailDialog.waitFor({ state: "visible" });
+
+          const glossaryHistoryBtn = page.locator('[data-testid="glossary-recall-history-btn"]');
+          await glossaryHistoryBtn.waitFor({ state: "visible" });
+          // Wait for attempt count badge to hydrate on the trigger button
+          await page
+            .locator('[data-testid="glossary-recall-history-btn"]', { hasText: "(" })
+            .waitFor({ state: "visible" });
+          const glossaryHistoryBtnText = (await glossaryHistoryBtn.textContent())?.trim() ?? "";
+          const glossaryHistoryBtnBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="glossary-recall-history-btn"]',
+          );
+
+          await glossaryHistoryBtn.click();
+          const glossaryHistorySidebar = page.locator('[data-testid="recall-history-sidebar"]');
+          await glossaryHistorySidebar.waitFor({ state: "visible" });
+          await glossaryHistorySidebar
+            .locator('[data-testid="recall-history-item"]')
+            .first()
+            .waitFor({ state: "visible" });
+          await waitForFiniteAnimations(page, '[data-testid="recall-history-sidebar"]');
+
+          const glossaryHistoryItemCount = await glossaryHistorySidebar
+            .locator('[data-testid="recall-history-item"]')
+            .count();
+          const glossaryHistoryInputs = await glossaryHistorySidebar
+            .locator('[data-testid="recall-history-user-input"]')
+            .allTextContents();
+          const glossaryHistoryFeedbacks = await glossaryHistorySidebar
+            .locator('[data-testid="recall-history-feedback"]')
+            .allTextContents();
+          const glossaryHistorySummaryVisible = await glossaryHistorySidebar
+            .locator('[data-testid="recall-history-summary"]')
+            .isVisible();
+          const glossaryHistoryLayout = await measureLayoutMetrics(page);
+          const glossaryHistoryDiag = diagnostics.snapshot();
+          const glossaryHistoryFailures = evaluateBaseFailures(
+            glossaryHistoryLayout,
+            theme,
+            glossaryHistoryDiag,
+          );
+
+          if (viewport.isMobile && (!glossaryHistoryBtnBox || glossaryHistoryBtnBox.height < 44)) {
+            glossaryHistoryFailures.push(
+              `Mobile Glossary Recall History button height < 44px: ${JSON.stringify(glossaryHistoryBtnBox)}`,
+            );
+          }
+          if (!/\([1-9]\d*\)/.test(glossaryHistoryBtnText)) {
+            glossaryHistoryFailures.push(
+              `Expected positive attempt count badge on Glossary Recall History button, got "${glossaryHistoryBtnText}"`,
+            );
+          }
+          if (glossaryHistoryItemCount < 2) {
+            glossaryHistoryFailures.push(
+              `Expected >= 2 recall attempts in Glossary Recall History sidebar, found ${glossaryHistoryItemCount}`,
+            );
+          }
+          if (!glossaryHistoryInputs.some((t) => t.includes("unrelated kitchen recipe 1234"))) {
+            glossaryHistoryFailures.push(
+              "Glossary Recall History sidebar missing learner's incorrect typed input from Review",
+            );
+          }
+          if (!glossaryHistoryInputs.some((t) => t.includes(expectedCorrectSnippet))) {
+            glossaryHistoryFailures.push(
+              `Glossary Recall History sidebar missing learner's correct explanation snippet ("${expectedCorrectSnippet}")`,
+            );
+          }
+          if (!glossaryHistoryFeedbacks.some((t) => t.trim().length > 10)) {
+            glossaryHistoryFailures.push(
+              "Glossary Recall History sidebar missing AI grading feedback from Review",
+            );
+          }
+          if (!glossaryHistorySummaryVisible) {
+            glossaryHistoryFailures.push(
+              "Glossary Recall History sidebar missing strengths/weaknesses summary strip",
+            );
+          }
+
+          const glossaryHistoryShotPath = join(
+            outDir,
+            `glossary-recall-history-${viewport.name}-${theme.name}.png`,
+          );
+          await page.screenshot({ path: glossaryHistoryShotPath });
+
+          // Dismiss Recall History sidebar first (should leave detail Sheet open), then close detail Sheet.
+          await page.keyboard.press("Escape");
+          await glossaryHistorySidebar.waitFor({ state: "hidden" });
+          const detailStillOpenAfterHistoryEsc = await gradedDetailDialog.isVisible();
+          if (!detailStillOpenAfterHistoryEsc) {
+            glossaryHistoryFailures.push(
+              "Closing Recall History sidebar via Escape unexpectedly closed the Glossary detail Sheet underneath",
+            );
+          } else {
+            await page.keyboard.press("Escape");
+            await gradedDetailDialog.waitFor({ state: "hidden" });
+          }
+
+          checks.push({
+            id: `glossary-recall-history-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "glossary-recall-history",
+            screenshot: toRepoRelativePath(glossaryHistoryShotPath, repoRoot),
+            layout: glossaryHistoryLayout,
+            ...glossaryHistoryDiag,
+            assertions: {
+              buttonText: glossaryHistoryBtnText,
+              buttonHeight: glossaryHistoryBtnBox?.height ?? 0,
+              attemptCount: glossaryHistoryItemCount,
+              summaryVisible: glossaryHistorySummaryVisible,
+              detailStillOpenAfterEsc: detailStillOpenAfterHistoryEsc,
+            },
+            failures: glossaryHistoryFailures,
+            passed: glossaryHistoryFailures.length === 0,
           });
 
           // 3b. Concept Graph view (/graph reached from Glossary switch)

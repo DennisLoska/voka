@@ -284,6 +284,7 @@ describe("POST /api/review/grade with @pelen/kit/testing live router", () => {
       expect(res.headers.get("cache-control")).toBe("no-store");
 
       const payload = (await res.json()) as {
+        attemptId: number;
         cardId: number;
         correct: boolean;
         verdict: string;
@@ -294,6 +295,7 @@ describe("POST /api/review/grade with @pelen/kit/testing live router", () => {
         route: { provider: string; model: string };
       };
       expect(payload).toEqual({
+        attemptId: 1,
         cardId: linearizabilityId,
         correct: true,
         verdict: "correct",
