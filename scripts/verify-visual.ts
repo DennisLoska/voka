@@ -788,6 +788,10 @@ export async function runVisualVerification(
           );
           const launcherBox = await getBoundingBoxSummary(page, CHAT_LAUNCHER_SELECTOR);
           const inlineAskAiCount = await page.locator('[data-testid="ask-ai-trigger"]').count();
+          const recallComposerBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="active-recall-composer"]',
+          );
           const recallInputBox = await getBoundingBoxSummary(
             page,
             '[data-testid="active-recall-input"]',
@@ -804,10 +808,73 @@ export async function runVisualVerification(
             page,
             '[data-testid="active-recall-input"]',
           );
-          const domainPills = await getMinControlHeightPx(
-            page,
-            '[aria-label="Filter review queue by domain"] button',
-          );
+          const reviewDomainBarCount = await page
+            .locator('[data-testid="domain-filter-bar"], [aria-label="Filter review queue by domain"]')
+            .count();
+          const activeDomainChipCount = await page
+            .locator('[data-testid="review-active-domain-chip"]')
+            .count();
+          const flipDirectionMetrics = await page
+            .locator('[data-testid="review-flip-direction-toggle"]')
+            .first()
+            .evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              const style = window.getComputedStyle(el);
+              return {
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
+                text: (el.textContent ?? "").trim(),
+                ariaLabel: el.getAttribute("aria-label") ?? "",
+                title: el.getAttribute("title") ?? "",
+                ariaPressed: el.getAttribute("aria-pressed") ?? "",
+                bgColor: style.backgroundColor,
+                borderWidth: style.borderTopWidth,
+              };
+            });
+          const progressMetrics = await page.evaluate(() => {
+            const wrapper = document.querySelector<HTMLElement>(
+              '[data-testid="review-progress-bar"]',
+            );
+            const label = document.querySelector<HTMLElement>(
+              '[data-testid="review-progress-label"]',
+            );
+            const track = wrapper?.querySelector<HTMLElement>(".voka-review-progress > div");
+            if (!wrapper || !label || !track) return null;
+            const tRect = track.getBoundingClientRect();
+            const lRect = label.getBoundingClientRect();
+            return {
+              text: (label.textContent ?? "").trim(),
+              trackWidth: Math.round(tRect.width),
+              trackHeight: Math.round(tRect.height),
+              centerDeltaX: Math.round(
+                Math.abs((tRect.left + tRect.width / 2) - (lRect.left + lRect.width / 2)) * 10,
+              ) / 10,
+              centerDeltaY: Math.round(
+                Math.abs((tRect.top + tRect.height / 2) - (lRect.top + lRect.height / 2)) * 10,
+              ) / 10,
+              insideTrack:
+                lRect.left >= tRect.left - 1 &&
+                lRect.right <= tRect.right + 1 &&
+                lRect.top >= tRect.top - 1 &&
+                lRect.bottom <= tRect.bottom + 1,
+            };
+          });
+          const recallChromeMetrics = await page.evaluate(() => {
+            const section = document.querySelector<HTMLElement>(
+              '[data-testid="active-recall-section"]',
+            );
+            const input = document.querySelector<HTMLTextAreaElement>(
+              '[data-testid="active-recall-input"]',
+            );
+            const stage = document.querySelector<HTMLElement>(".voka-stage-scroll");
+            return {
+              labelCount: section ? section.querySelectorAll("label").length : -1,
+              sectionText: (section?.textContent ?? "").trim(),
+              ariaLabel: input?.getAttribute("aria-label") ?? "",
+              placeholder: input?.getAttribute("placeholder") ?? "",
+              stageNeedsScroll: stage ? stage.scrollHeight > stage.clientHeight + 2 : false,
+            };
+          });
           const navLabels = viewport.isMobile
             ? await page
                 .locator('nav[aria-label="Mobile navigation"] button [data-slot="nav-label"]')
@@ -842,6 +909,68 @@ export async function runVisualVerification(
               `Expected inline Ask AI button to be replaced by floating ChatLauncher, found ${inlineAskAiCount}`,
             );
           }
+          if (reviewDomainBarCount !== 0) {
+            reviewFailures.push(
+              `Expected zero DomainFilterBar pills on Review page, found ${reviewDomainBarCount}`,
+            );
+          }
+          if (activeDomainChipCount !== 0) {
+            reviewFailures.push(
+              `Expected zero domain filter chips when viewing All Cards, found ${activeDomainChipCount}`,
+            );
+          }
+          if (
+            flipDirectionMetrics.text !== "" ||
+            !flipDirectionMetrics.ariaLabel ||
+            !flipDirectionMetrics.title
+          ) {
+            reviewFailures.push(
+              `Ghost flip direction button must be icon-only with aria-label and title: ${JSON.stringify(flipDirectionMetrics)}`,
+            );
+          }
+          if (
+            flipDirectionMetrics.bgColor !== "rgba(0, 0, 0, 0)" ||
+            flipDirectionMetrics.borderWidth !== "0px"
+          ) {
+            reviewFailures.push(
+              `Flip direction toggle must be a ghost icon button (no solid bg/border): ${JSON.stringify(flipDirectionMetrics)}`,
+            );
+          }
+          if (
+            !progressMetrics ||
+            !/^\d+\s*\/\s*\d+$/.test(progressMetrics.text) ||
+            !progressMetrics.insideTrack ||
+            progressMetrics.centerDeltaX > 2 ||
+            progressMetrics.centerDeltaY > 2
+          ) {
+            reviewFailures.push(
+              `Centered progress indicator inside track invalid: ${JSON.stringify(progressMetrics)}`,
+            );
+          }
+          if (recallChromeMetrics.labelCount !== 0) {
+            reviewFailures.push(
+              `Expected zero <label> elements in Active Recall section, found ${recallChromeMetrics.labelCount}`,
+            );
+          }
+          if (
+            /Explain in your own words|Name this term|Name the concept|Enter to check/i.test(
+              recallChromeMetrics.sectionText,
+            )
+          ) {
+            reviewFailures.push(
+              `Superfluous label/helper text still rendered in Active Recall section: "${recallChromeMetrics.sectionText}"`,
+            );
+          }
+          if (!recallChromeMetrics.ariaLabel || !recallChromeMetrics.placeholder) {
+            reviewFailures.push(
+              `Active Recall input must preserve accessible aria-label and placeholder: ${JSON.stringify(recallChromeMetrics)}`,
+            );
+          }
+          if (recallChromeMetrics.stageNeedsScroll) {
+            reviewFailures.push(
+              "Review front flashcard required vertical scrolling instead of fitting cleanly above the fold",
+            );
+          }
           if (!launcherBox || launcherBox.width < 44 || launcherBox.height < 44) {
             reviewFailures.push(
               `Floating ChatLauncher touch target < 44px: ${JSON.stringify(launcherBox)}`,
@@ -860,14 +989,35 @@ export async function runVisualVerification(
               `Show Answer button height < 44px: ${JSON.stringify(showAnswerBox)}`,
             );
           }
-          if (!recallInputBox || recallInputBox.width < 140 || recallInputBox.height < 44) {
+          if (
+            reviewCardBox &&
+            showAnswerBox &&
+            (reviewCardBox.y < 0 || reviewCardBox.y + reviewCardBox.height > showAnswerBox.y + 1)
+          ) {
             reviewFailures.push(
-              `Invalid active recall input bounding box: ${JSON.stringify(recallInputBox)}`,
+              `Flashcard does not fit cleanly above Show Answer bar (card=${JSON.stringify(reviewCardBox)}, showAnswer=${JSON.stringify(showAnswerBox)})`,
             );
           }
-          if (!recallSubmitBox || recallSubmitBox.height < 44) {
+          if (!recallComposerBox || !recallInputBox || recallInputBox.width < 140 || recallInputBox.height < 44) {
             reviewFailures.push(
-              `Active recall submit button height < 44px: ${JSON.stringify(recallSubmitBox)}`,
+              `Invalid active recall composer/input bounding box: composer=${JSON.stringify(recallComposerBox)} input=${JSON.stringify(recallInputBox)}`,
+            );
+          }
+          if (!recallSubmitBox || recallSubmitBox.width < 44 || recallSubmitBox.height < 44) {
+            reviewFailures.push(
+              `Active recall submit icon button hit target < 44px: ${JSON.stringify(recallSubmitBox)}`,
+            );
+          }
+          if (
+            recallComposerBox &&
+            recallSubmitBox &&
+            (recallSubmitBox.x < recallComposerBox.x ||
+              recallSubmitBox.x + recallSubmitBox.width > recallComposerBox.x + recallComposerBox.width + 1 ||
+              recallSubmitBox.y < recallComposerBox.y ||
+              recallSubmitBox.y + recallSubmitBox.height > recallComposerBox.y + recallComposerBox.height + 1)
+          ) {
+            reviewFailures.push(
+              `Active recall submit button is not cleanly embedded inside composer container: composer=${JSON.stringify(recallComposerBox)} submit=${JSON.stringify(recallSubmitBox)}`,
             );
           }
           if (
@@ -878,9 +1028,6 @@ export async function runVisualVerification(
             reviewFailures.push(
               `Active recall input is clipped below Show Answer bar (submit bottom=${recallSubmitBox.y + recallSubmitBox.height}px, showAnswer top=${showAnswerBox.y}px)`,
             );
-          }
-          if (domainPills.anyClippedRight) {
-            reviewFailures.push("One or more review domain filter pills clipped outside viewport");
           }
           if (viewport.isMobile) {
             if (recallInputFontPx < 16) {
@@ -893,9 +1040,9 @@ export async function runVisualVerification(
                 `Mobile flip surface button height < 44px: ${JSON.stringify(flipSurfaceBox)}`,
               );
             }
-            if (domainPills.count < 2 || domainPills.minHeight < 44) {
+            if (flipDirectionMetrics.width < 44 || flipDirectionMetrics.height < 44) {
               reviewFailures.push(
-                `Mobile domain filter pills height < 44px (count=${domainPills.count}, minHeight=${domainPills.minHeight}px)`,
+                `Mobile ghost flip icon button hit target < 44px: ${JSON.stringify(flipDirectionMetrics)}`,
               );
             }
             if (mobileNav.count !== 5 || mobileNav.minHeight < 44) {
@@ -926,6 +1073,24 @@ export async function runVisualVerification(
           const reviewShotPath = join(outDir, `review-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: reviewShotPath });
 
+          // Verify ghost flip direction toggle switches mode and updates title/aria-pressed, then restore.
+          await page.locator('[data-testid="review-flip-direction-toggle"]').click();
+          await waitForStableFrame(page);
+          const toggledPressed = await page
+            .locator('[data-testid="review-flip-direction-toggle"]')
+            .getAttribute("aria-pressed");
+          const toggledTitle =
+            (await page
+              .locator('[data-testid="review-flip-direction-toggle"]')
+              .getAttribute("title")) ?? "";
+          if (toggledPressed !== "true" || !toggledTitle.includes("Trigger -> Term")) {
+            reviewFailures.push(
+              `Ghost flip icon failed to toggle to Trigger -> Term (aria-pressed=${toggledPressed}, title="${toggledTitle}")`,
+            );
+          }
+          await page.locator('[data-testid="review-flip-direction-toggle"]').click();
+          await waitForStableFrame(page);
+
           checks.push({
             id: `review-${viewport.name}-${theme.name}`,
             viewport: viewport.name,
@@ -938,14 +1103,19 @@ export async function runVisualVerification(
               activeTerm: reviewCardTerm,
               navOrderCenteredChat: navOrderValid,
               inlineAskAiRemoved: inlineAskAiCount === 0,
+              zeroReviewDomainPills: reviewDomainBarCount === 0 && activeDomainChipCount === 0,
+              ghostFlipIconSize: `${flipDirectionMetrics.width}x${flipDirectionMetrics.height}`,
+              progressTextCentered: progressMetrics?.text ?? "missing",
+              recallLabelsRemoved: recallChromeMetrics.labelCount === 0,
+              stageFitsAboveFold: !recallChromeMetrics.stageNeedsScroll,
               launcherSize: launcherBox ? `${launcherBox.width}x${launcherBox.height}` : "none",
               cardWidth: reviewCardBox?.width ?? 0,
               cardHeight: reviewCardBox?.height ?? 0,
               showAnswerHeight: showAnswerBox?.height ?? 0,
               recallInputFontPx,
-              recallSubmitHeight: recallSubmitBox?.height ?? 0,
-              minDomainPillHeight: domainPills.minHeight,
-              domainPillsUnclipped: !domainPills.anyClippedRight,
+              recallSubmitSize: recallSubmitBox
+                ? `${recallSubmitBox.width}x${recallSubmitBox.height}`
+                : "none",
               ...(viewport.isMobile
                 ? { mobileNavCount: mobileNav.count, minMobileNavHeight: mobileNav.minHeight }
                 : {}),
@@ -1656,6 +1826,42 @@ export async function runVisualVerification(
           const statsShotPath = join(outDir, `stats-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: statsShotPath });
 
+          // Verify jumping from Stats "Study (N)" into Review shows ONLY a minimal dismissible chip (zero DomainFilterBar).
+          const studyDomainBtn = page.locator('button:has-text("Study (")').first();
+          let filteredChipVerified = false;
+          if ((await studyDomainBtn.count()) > 0) {
+            await studyDomainBtn.click();
+            const domainChip = page.locator('[data-testid="review-active-domain-chip"]');
+            await domainChip.waitFor({ state: "visible" });
+            await waitForStableFrame(page);
+            const chipBox = await getBoundingBoxSummary(
+              page,
+              '[data-testid="review-active-domain-chip"]',
+            );
+            const filteredDomainBarCount = await page
+              .locator('[data-testid="domain-filter-bar"]')
+              .count();
+            const filteredLayout = await measureLayoutMetrics(page);
+            if (filteredDomainBarCount !== 0) {
+              statsFailures.push(
+                `Filtered Review unexpectedly rendered DomainFilterBar (${filteredDomainBarCount})`,
+              );
+            }
+            if (viewport.isMobile && (!chipBox || chipBox.height < 44)) {
+              statsFailures.push(
+                `Mobile Review filtered domain chip height < 44px: ${JSON.stringify(chipBox)}`,
+              );
+            }
+            if (filteredLayout.scrollWidth > filteredLayout.innerWidth) {
+              statsFailures.push(
+                `Filtered Review horizontal overflow: ${filteredLayout.scrollWidth} > ${filteredLayout.innerWidth}`,
+              );
+            }
+            await domainChip.click();
+            await domainChip.waitFor({ state: "hidden" });
+            filteredChipVerified = true;
+          }
+
           checks.push({
             id: `stats-${viewport.name}-${theme.name}`,
             viewport: viewport.name,
@@ -1670,6 +1876,7 @@ export async function runVisualVerification(
               launcherVisible: statsLauncherVisible,
               generalChatFallbackVerified:
                 generalSidebarLabel === "Voka AI Chat" && !hasUnexpectedCardContext,
+              filteredReviewChipVerified: filteredChipVerified,
             },
             failures: statsFailures,
             passed: statsFailures.length === 0,
@@ -1810,14 +2017,15 @@ export async function runVisualVerification(
         page.setDefaultTimeout(timeoutMs);
         diagnostics = attachPageDiagnostics(page);
 
-        await page.goto(`${server.baseUrl}/`, { waitUntil: "networkidle" });
-        await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
+        // Verify GlossaryView's DomainFilterBar handles 10 domains cleanly (collapsed + expanded).
+        await page.goto(`${server.baseUrl}/glossary`, { waitUntil: "networkidle" });
+        await page.locator('h1:has-text("Glossary")').waitFor({ state: "visible" });
         await page.locator('[data-testid="domain-filter-toggle"]').waitFor({ state: "visible" });
         await waitForStableFrame(page);
 
         const collapsedPills = await getMinControlHeightPx(
           page,
-          '[aria-label="Filter review queue by domain"] button',
+          '[aria-label="Filter glossary by domain"] button',
         );
         const collapsedExpandedAttr = await page
           .locator('[data-testid="domain-filter-toggle"]')
@@ -1866,14 +2074,14 @@ export async function runVisualVerification(
           passed: collapsedFailures.length === 0,
         });
 
-        // Expand all 10 domains and verify zero clipping, bounded height, and overflow selection.
+        // Expand all 10 domains on Glossary and verify zero clipping, bounded height, and overflow selection.
         diagnostics.reset();
         await page.locator('[data-testid="domain-filter-toggle"]').click();
         await waitForStableFrame(page);
 
         const expandedPills = await getMinControlHeightPx(
           page,
-          '[aria-label="Filter review queue by domain"] button',
+          '[aria-label="Filter glossary by domain"] button',
         );
         const expandedAttr = await page
           .locator('[data-testid="domain-filter-toggle"]')
@@ -1887,10 +2095,10 @@ export async function runVisualVerification(
             `Expected expanded multi-domain toggle aria-expanded="true", got "${expandedAttr}"`,
           );
         }
-        // 10 domains + "All" + "Show less" = 12 buttons
+        // 10 domains + "All Domains" + "Show less" = 12 buttons
         if (expandedPills.count !== 12) {
           expandedFailures.push(
-            `Expected 12 visible domain buttons when expanded (All + 10 domains + Show less), got ${expandedPills.count}`,
+            `Expected 12 visible domain buttons when expanded (All Domains + 10 domains + Show less), got ${expandedPills.count}`,
           );
         }
         if (expandedPills.anyClippedRight) {
@@ -1909,19 +2117,7 @@ export async function runVisualVerification(
         );
         if (!filterBarBox || filterBarBox.height > 200) {
           expandedFailures.push(
-            `Expanded domain filter bar grew too tall and crowded the flashcard: ${JSON.stringify(filterBarBox)}`,
-          );
-        }
-        const showAnswerBoxMulti = await getBoundingBoxSummary(
-          page,
-          'button:has-text("Show Answer")',
-        );
-        if (
-          !showAnswerBoxMulti ||
-          showAnswerBoxMulti.y + showAnswerBoxMulti.height > viewport.height
-        ) {
-          expandedFailures.push(
-            `Show Answer pushed off viewport when 10 domains expanded: ${JSON.stringify(showAnswerBoxMulti)}`,
+            `Expanded domain filter bar grew too tall on Glossary: ${JSON.stringify(filterBarBox)}`,
           );
         }
 
@@ -1930,7 +2126,7 @@ export async function runVisualVerification(
 
         // Select an overflow domain, collapse, and verify the active domain remains pinned & visible.
         const overflowBtn = page
-          .locator('[aria-label="Filter review queue by domain"] button', {
+          .locator('[aria-label="Filter glossary by domain"] button', {
             hasText: "Web Engineering",
           })
           .first();
@@ -1941,24 +2137,26 @@ export async function runVisualVerification(
         await toggleBtn.click();
         await waitForStableFrame(page);
         const pinnedSelectedVisible = await page
-          .locator('[aria-label="Filter review queue by domain"] button[aria-pressed="true"]', {
+          .locator('[aria-label="Filter glossary by domain"] button[aria-pressed="true"]', {
             hasText: "Web Engineering",
           })
           .isVisible();
         if (!pinnedSelectedVisible) {
           expandedFailures.push(
-            "Selected overflow domain did not stay visible after collapsing DomainFilterBar",
+            "Selected overflow domain did not stay visible after collapsing Glossary DomainFilterBar",
           );
         }
 
-        // Also verify Glossary handles 10 domains without horizontal clipping.
-        await navigateToRoute(page, viewport, "Glossary");
-        await page.locator('[data-testid="domain-filter-toggle"]').waitFor({ state: "visible" });
+        // Confirm Review view stays completely free of DomainFilterBar pills even with 10 domains seeded.
+        await navigateToRoute(page, viewport, "Review");
+        await page.locator('[data-testid="review-flashcard"]').waitFor({ state: "visible" });
         await waitForStableFrame(page);
-        const glossaryMultiLayout = await measureLayoutMetrics(page);
-        if (glossaryMultiLayout.scrollWidth > glossaryMultiLayout.innerWidth) {
+        const reviewMultiDomainBarCount = await page
+          .locator('[data-testid="domain-filter-bar"]')
+          .count();
+        if (reviewMultiDomainBarCount !== 0) {
           expandedFailures.push(
-            `Glossary multi-domain horizontal overflow: ${glossaryMultiLayout.scrollWidth} > ${glossaryMultiLayout.innerWidth}`,
+            `Expected zero DomainFilterBar pills on Review with 10 domains seeded, found ${reviewMultiDomainBarCount}`,
           );
         }
 
@@ -1976,6 +2174,7 @@ export async function runVisualVerification(
             minPillHeight: expandedPills.minHeight,
             filterBarHeight: filterBarBox?.height ?? 0,
             pinnedSelectedVisible,
+            reviewStaysPillFreeWith10Domains: reviewMultiDomainBarCount === 0,
           },
           failures: expandedFailures,
           passed: expandedFailures.length === 0,

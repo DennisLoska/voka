@@ -1,9 +1,10 @@
-import { For, Show, type JSX } from "solid-js";
+import { createEffect, For, Show, type JSX } from "solid-js";
 import {
   Badge,
-  Button,
   cn,
   IconAlert,
+  IconArrowUp,
+  IconButton,
   IconCheck,
   IconSparkles,
   IconX,
@@ -21,8 +22,27 @@ export interface ActiveRecallPromptProps {
   onDismissError: () => void;
 }
 
+const MAX_RECALL_TEXTAREA_HEIGHT = 120;
+
 export function ActiveRecallPrompt(props: ActiveRecallPromptProps): JSX.Element {
+  let textareaEl: HTMLTextAreaElement | undefined;
+
   const canSubmit = () => !props.disabled && !props.grading && props.value.trim().length > 0;
+
+  const autosize = () => {
+    const el = textareaEl;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, MAX_RECALL_TEXTAREA_HEIGHT)}px`;
+  };
+
+  createEffect(() => {
+    const value = props.value;
+    if (textareaEl && textareaEl.value !== value) {
+      textareaEl.value = value;
+    }
+    autosize();
+  });
 
   const handleKeyDown = (event: KeyboardEvent) => {
     // Never allow Space, Enter, or 1-4 inside the input to bubble up to card flip or FSRS hotkeys.
@@ -46,63 +66,67 @@ export function ActiveRecallPrompt(props: ActiveRecallPromptProps): JSX.Element 
     }
   };
 
+  const accessibleLabel = () =>
+    props.direction === "paraphrase-first"
+      ? "Name the concept from this trigger"
+      : "Explain in your own words";
+
+  const placeholderText = () =>
+    props.direction === "paraphrase-first"
+      ? "Name the concept from this trigger..."
+      : "Explain in your own words...";
+
   return (
     <div
       data-no-flip
       data-testid="active-recall-section"
-      class="w-full min-w-0 cursor-default border-t border-border/70 pt-3.5 text-left"
+      class="w-full min-w-0 cursor-default pt-1 text-left"
     >
       <form onSubmit={handleSubmit} class="flex flex-col gap-2">
-        <div class="flex items-center justify-between gap-2">
-          <label
-            for="active-recall-input"
-            class="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground"
-          >
-            <IconSparkles size={13} class="shrink-0 text-primary" />
-            <span>
-              {props.direction === "paraphrase-first"
-                ? "Name this term to test recall"
-                : "Explain in your own words"}
-            </span>
-          </label>
-          <span class="hidden text-[11px] text-muted-foreground/80 sm:inline">
-            Enter to check
-          </span>
-        </div>
-
-        <div class="flex min-w-0 items-stretch gap-2">
+        <div
+          data-testid="active-recall-composer"
+          class="flex min-w-0 items-end gap-1.5 rounded-2xl border border-input bg-background/85 p-1.5 shadow-sm transition-[border-color,box-shadow] focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring"
+        >
           <textarea
+            ref={(el) => {
+              textareaEl = el;
+              if (el.value !== props.value) {
+                el.value = props.value;
+              }
+              autosize();
+            }}
             id="active-recall-input"
             data-testid="active-recall-input"
-            rows={2}
+            rows={1}
             maxLength={2000}
             enterkeyhint="send"
+            aria-label={accessibleLabel()}
             value={props.value}
             disabled={props.disabled || props.grading}
-            onInput={(event) => props.onInput(event.currentTarget.value)}
+            onInput={(event) => {
+              props.onInput(event.currentTarget.value);
+              autosize();
+            }}
             onKeyDown={handleKeyDown}
-            placeholder={
-              props.direction === "paraphrase-first"
-                ? "Type the hidden term and a quick note..."
-                : "Explain the core idea before flipping..."
-            }
-            class="min-h-[46px] min-w-0 flex-1 resize-none rounded-xl border border-border bg-background px-3 py-2 text-base leading-snug text-foreground placeholder:text-muted-foreground/75 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-60 sm:text-sm"
+            placeholder={placeholderText()}
+            class="min-h-[44px] max-h-[120px] min-w-0 flex-1 resize-none bg-transparent px-3 py-2.5 text-base leading-6 text-foreground outline-none placeholder:text-muted-foreground/75 disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm sm:leading-6"
           />
 
-          <Button
+          <IconButton
             type="submit"
-            size="md"
+            variant="default"
+            size="lg"
             data-testid="active-recall-submit"
             loading={props.grading}
             disabled={!canSubmit()}
-            aria-label="Check explanation with AI"
-            class="min-h-[46px] shrink-0 self-stretch rounded-xl px-3.5 text-sm font-semibold sm:px-4"
+            label={props.grading ? "Checking explanation" : "Check explanation with AI"}
+            title="Check explanation with AI"
+            class="size-11 shrink-0 rounded-full shadow-xs"
           >
             <Show when={!props.grading}>
-              <IconSparkles size={15} class="shrink-0" />
+              <IconArrowUp size={18} />
             </Show>
-            <span>{props.grading ? "Checking" : "Check"}</span>
-          </Button>
+          </IconButton>
         </div>
 
         <Show when={props.error}>
