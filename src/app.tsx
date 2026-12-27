@@ -62,6 +62,9 @@ function AppContent(): JSX.Element {
   const [isMobileViewport, setIsMobileViewport] = createSignal(
     typeof window !== "undefined" ? window.matchMedia("(max-width: 767px)").matches : false,
   );
+  const [isDesktopLgViewport, setIsDesktopLgViewport] = createSignal(
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 1024px)").matches : false,
+  );
 
   const isFullChatRoute = () => currentPath() === "/chat";
   const shellCurrentPath = () => resolveShellNavPath(currentPath());
@@ -169,11 +172,19 @@ function AppContent(): JSX.Element {
   onMount(() => {
     void refreshDueCount();
     if (typeof window !== "undefined") {
-      const media = window.matchMedia("(max-width: 767px)");
-      setIsMobileViewport(media.matches);
-      const onChange = (event: MediaQueryListEvent) => setIsMobileViewport(event.matches);
-      media.addEventListener("change", onChange);
-      onCleanup(() => media.removeEventListener("change", onChange));
+      const mobileMedia = window.matchMedia("(max-width: 767px)");
+      const desktopLgMedia = window.matchMedia("(min-width: 1024px)");
+      setIsMobileViewport(mobileMedia.matches);
+      setIsDesktopLgViewport(desktopLgMedia.matches);
+      const onMobileChange = (event: MediaQueryListEvent) => setIsMobileViewport(event.matches);
+      const onDesktopLgChange = (event: MediaQueryListEvent) =>
+        setIsDesktopLgViewport(event.matches);
+      mobileMedia.addEventListener("change", onMobileChange);
+      desktopLgMedia.addEventListener("change", onDesktopLgChange);
+      onCleanup(() => {
+        mobileMedia.removeEventListener("change", onMobileChange);
+        desktopLgMedia.removeEventListener("change", onDesktopLgChange);
+      });
     }
   });
 
@@ -200,7 +211,7 @@ function AppContent(): JSX.Element {
 
   const hasReviewBottomBar = () => currentPath() === "/" && Boolean(reviewActiveCard());
   const reviewLauncherBottomOffset = () => {
-    if (!hasReviewBottomBar()) return undefined;
+    if (!hasReviewBottomBar() || isDesktopLgViewport()) return undefined;
     const measured = reviewBottomBarHeight();
     return measured > 0 ? `${measured + 4}px` : "5rem";
   };
@@ -431,11 +442,8 @@ function AppContent(): JSX.Element {
         hidden={isFullChatRoute() || Boolean(glossaryInspectedCard())}
         onOpen={() => setChatOpen(true)}
         label={activeChatCard() ? `Ask AI Tutor: ${activeChatCard()!.term}` : "Ask AI Tutor"}
+        storageKey="voka-chat-launcher-pos"
         bottomOffset={reviewLauncherBottomOffset()}
-        class={cn(
-          "md:right-[calc(1.5rem+var(--pelen-chat-inset,0px))]",
-          hasReviewBottomBar() ? "lg:bottom-6" : "md:bottom-6",
-        )}
       />
 
       {/* Global Card-Aware AI Tutor / General Chat Sidebar */}

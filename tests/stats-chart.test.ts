@@ -79,10 +79,14 @@ describe("stats-chart helpers", () => {
       if (days <= 14) {
         expect(layout.tickIndices.size).toBe(days);
         expect(layout.hideValues).toBe(false);
+        expect(layout.barWidth).toBeUndefined();
       } else {
         expect(layout.tickIndices.size).toBeLessThan(days);
         expect(layout.tickIndices.size).toBeGreaterThanOrEqual(4);
         expect(layout.hideValues).toBe(true);
+        // Custom barWidth widens long-range bars while keeping groupMinWidth === 84 (<= 56)
+        expect(layout.barWidth).toBeGreaterThanOrEqual(40);
+        expect(layout.barWidth).toBeLessThanOrEqual(56);
       }
     }
   });
