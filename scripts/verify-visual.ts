@@ -2077,10 +2077,12 @@ export async function runVisualVerification(
           // 3c. Concept Graph Fullscreen Mode + Cross-Domain Bridges Right Sidebar
           currentView = "graph-fullscreen";
           diagnostics.reset();
-          // Clear selection first so fullscreen opens directly on the Cross-Domain Bridges sidebar.
-          await page
-            .locator('[data-testid="graph-inspector-panel"] button[aria-label="Clear selection"]')
-            .click();
+          // Return to /graph after the Study Domain review-chip check above so fullscreen opens
+          // cleanly with no selection straight onto the Cross-Domain Bridges sidebar.
+          await navigateToRoute(page, viewport, "Glossary");
+          await page.locator('[data-testid="open-concept-graph-btn"]').click();
+          await page.locator('[data-testid="concept-graph-canvas"]').waitFor({ state: "visible" });
+          await page.locator('[data-testid="graph-node"]').first().waitFor({ state: "visible" });
           await waitForStableFrame(page);
 
           await page.locator('[data-testid="graph-fullscreen-btn"]').click();
