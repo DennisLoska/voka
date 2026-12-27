@@ -15,19 +15,32 @@ export interface RelatedCardsSectionProps {
 export function RelatedCardsSection(props: RelatedCardsSectionProps): JSX.Element {
   const [items, setItems] = createSignal<RelatedCardDTO[]>([]);
   const [loading, setLoading] = createSignal(false);
-  const [loadedForId, setLoadedForId] = createSignal<number | null>(null);
 
+  // Non-reactive cache tracking prevents re-triggering the effect on empty results.
   let abortCtrl: AbortController | null = null;
+  let lastCardId: number | null = null;
+  let lastLoadedKey: string | null = null;
 
   createEffect(() => {
     const id = props.cardId;
     const isEnabled = props.enabled ?? true;
     const limit = props.limit ?? (props.variant === "compact" ? 3 : 5);
+    const key = `${id}:${limit}`;
+
+    if (lastCardId !== id) {
+      lastCardId = id;
+      lastLoadedKey = null;
+      setItems([]);
+    }
 
     if (!isEnabled) {
+      abortCtrl?.abort();
+      abortCtrl = null;
+      setLoading(false);
       return;
     }
-    if (loadedForId() === id && items().length > 0) {
+
+    if (lastLoadedKey === key) {
       return;
     }
 
@@ -39,11 +52,12 @@ export function RelatedCardsSection(props: RelatedCardsSectionProps): JSX.Elemen
     void fetchRelatedCards(id, { limit }, controller.signal)
       .then((res) => {
         if (controller.signal.aborted) return;
+        lastLoadedKey = key;
         setItems(res.related);
-        setLoadedForId(id);
       })
       .catch(() => {
         if (controller.signal.aborted) return;
+        lastLoadedKey = key;
         setItems([]);
       })
       .finally(() => {
@@ -58,6 +72,12 @@ export function RelatedCardsSection(props: RelatedCardsSectionProps): JSX.Elemen
   });
 
   const formatPct = (sim: number) => `${Math.round(sim * 100)}%`;
+
+  const stopCardKeyboardBubble = (event: KeyboardEvent) => {
+    if (event.key === "Enter" || event.code === "Space") {
+      event.stopPropagation();
+    }
+  };
 
   return (
     <Show
@@ -79,9 +99,8 @@ export function RelatedCardsSection(props: RelatedCardsSectionProps): JSX.Elemen
                 type="button"
                 variant="ghost"
                 size="sm"
-                touchTarget="compact"
                 onClick={() => props.onOpenInGraph?.(props.cardId)}
-                class="h-7 gap-1 px-2 text-xs text-primary"
+                class="min-h-[44px] gap-1 px-2.5 text-xs text-primary md:min-h-[32px] md:px-2"
               >
                 <span>View in Graph</span>
                 <IconArrowRight size={12} />
@@ -165,11 +184,12 @@ export function RelatedCardsSection(props: RelatedCardsSectionProps): JSX.Elemen
               <button
                 type="button"
                 data-no-flip="true"
+                onKeyDown={stopCardKeyboardBubble}
                 onClick={(e) => {
                   e.stopPropagation();
                   props.onOpenInGraph?.(props.cardId);
                 }}
-                class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                class="inline-flex min-h-[44px] items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[28px] md:px-1.5 md:text-[11px]"
               >
                 <span>Graph</span>
                 <IconArrowRight size={11} />
@@ -182,12 +202,13 @@ export function RelatedCardsSection(props: RelatedCardsSectionProps): JSX.Elemen
                 <button
                   type="button"
                   data-no-flip="true"
+                  onKeyDown={stopCardKeyboardBubble}
                   onClick={(e) => {
                     e.stopPropagation();
                     props.onOpenInGraph?.(rel.id);
                   }}
                   class={cn(
-                    "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                    "inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[28px] md:px-2.5 md:text-[11px]",
                     rel.crossDomain
                       ? "border-primary/40 bg-primary/8 text-foreground hover:bg-primary/15"
                       : "border-border bg-muted/40 text-foreground hover:bg-accent",

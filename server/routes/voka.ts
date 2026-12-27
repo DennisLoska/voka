@@ -413,10 +413,7 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
     ...(options.lmstudioTimeoutMs !== undefined ? { lmstudioTimeoutMs: options.lmstudioTimeoutMs } : {}),
   };
 
-  // Same-origin and JSON Content-Type guard scoped strictly to Voka mutating routes
-  // (never intercepts Pelen routes such as binary uploads to /api/chat/attachments).
-  const guardVocaMutation = async (c: Context, next: () => Promise<void>) => {
-    const method = c.req.method.toUpperCase();
+  const checkSameOriginRead = (c: Context): Response | null => {
     const secFetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
     if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
       return c.json({ error: "Cross-origin request forbidden" }, 403);
@@ -428,6 +425,15 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
         return c.json({ error: "Cross-origin request forbidden" }, 403);
       }
     }
+    return null;
+  };
+
+  // Same-origin and JSON Content-Type guard scoped strictly to Voka mutating routes
+  // (never intercepts Pelen routes such as binary uploads to /api/chat/attachments).
+  const guardVocaMutation = async (c: Context, next: () => Promise<void>) => {
+    const method = c.req.method.toUpperCase();
+    const originErr = checkSameOriginRead(c);
+    if (originErr) return originErr;
     if (method !== "DELETE") {
       const contentType = c.req.header("content-type")?.toLowerCase() ?? "";
       if (!contentType.includes("application/json")) {
@@ -574,9 +580,17 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
 
   // GET /api/cards/:id/related?limit=5&minSimilarity=
   app.get("/cards/:id/related", async (c) => {
+    const originErr = checkSameOriginRead(c);
+    if (originErr) return originErr;
+
     const id = parsePositiveInt(c.req.param("id"), "id");
     const limit = parseOptionalInt(c.req.query("limit"), "limit", 5, 1, 20);
     const minSimilarity = parseOptionalFloat(c.req.query("minSimilarity"), "minSimilarity", 0, 1);
+
+    const existing = getCardById(db, id);
+    if (!existing) {
+      return c.json({ error: "Card not found" }, 404);
+    }
 
     const result = await getRelatedCards(
       db,
@@ -1142,6 +1156,9 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
 
   // GET /api/graph?domain=&minSimilarity=&limit=
   app.get("/graph", async (c) => {
+    const originErr = checkSameOriginRead(c);
+    if (originErr) return originErr;
+
     const domain = c.req.query("domain")?.trim() || undefined;
     const minSimilarity = parseOptionalFloat(c.req.query("minSimilarity"), "minSimilarity", 0, 1);
     const limit = parseOptionalInt(c.req.query("limit"), "limit", 80, 1, 500);

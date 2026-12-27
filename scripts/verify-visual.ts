@@ -500,6 +500,22 @@ export async function runVisualVerification(options: {
           const graphBackendBadgeText =
             (await page.locator('[data-testid="embedding-backend-badge"]').textContent())?.trim() ??
             "";
+          const graphSwitchButtons = await getMinControlHeightPx(
+            page,
+            '[aria-label="Glossary and Concept Graph switch"] button',
+          );
+          const graphDomainPills = await getMinControlHeightPx(
+            page,
+            '[aria-label="Filter concept graph by domain"] button',
+          );
+          const graphReindexBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="reindex-embeddings-btn"]',
+          );
+          const graphZoomButtons = await getMinControlHeightPx(
+            page,
+            '[aria-label="Graph zoom controls"] button',
+          );
 
           // Click the first concept node to verify interactive neighborhood & inspector selection.
           await page.locator('[data-testid="graph-node"]').first().click();
@@ -536,10 +552,32 @@ export async function runVisualVerification(options: {
           if (!graphInspectorText.includes("Connected Terms")) {
             graphFailures.push("Concept graph inspector did not display selected node neighborhood");
           }
-          if (viewport.isMobile && graphSearchFontPx < 16) {
-            graphFailures.push(
-              `Mobile Concept Graph search input font-size (${graphSearchFontPx}px) must be >= 16px`,
-            );
+          if (viewport.isMobile) {
+            if (graphSearchFontPx < 16) {
+              graphFailures.push(
+                `Mobile Concept Graph search input font-size (${graphSearchFontPx}px) must be >= 16px`,
+              );
+            }
+            if (graphSwitchButtons.count < 2 || graphSwitchButtons.minHeight < 44) {
+              graphFailures.push(
+                `Mobile Concept Graph view switch height < 44px (count=${graphSwitchButtons.count}, minHeight=${graphSwitchButtons.minHeight}px)`,
+              );
+            }
+            if (graphDomainPills.count < 2 || graphDomainPills.minHeight < 44) {
+              graphFailures.push(
+                `Mobile Concept Graph domain pills height < 44px (count=${graphDomainPills.count}, minHeight=${graphDomainPills.minHeight}px)`,
+              );
+            }
+            if (!graphReindexBox || graphReindexBox.height < 44) {
+              graphFailures.push(
+                `Mobile Concept Graph Reindex button height < 44px: ${JSON.stringify(graphReindexBox)}`,
+              );
+            }
+            if (graphZoomButtons.count < 3 || graphZoomButtons.minHeight < 44) {
+              graphFailures.push(
+                `Mobile Concept Graph zoom buttons height < 44px (count=${graphZoomButtons.count}, minHeight=${graphZoomButtons.minHeight}px)`,
+              );
+            }
           }
 
           const graphShotPath = join(outDir, `graph-${viewport.name}-${theme.name}.png`);

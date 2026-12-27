@@ -99,6 +99,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   const [minSimPercent, setMinSimPercent] = createSignal<number[]>([12]);
   const [bridgesOnly, setBridgesOnly] = createSignal(false);
   const [selectedNodeId, setSelectedNodeId] = createSignal<number | null>(null);
+  const [focusedNodeId, setFocusedNodeId] = createSignal<number | null>(null);
   const [focusNeighborhood, setFocusNeighborhood] = createSignal(false);
 
   // Pan & zoom transform state for interactive SVG canvas
@@ -113,6 +114,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
 
   let loadAbort: AbortController | null = null;
   let inspectAbort: AbortController | null = null;
+  let tutorAbort: AbortController | null = null;
+  let disposed = false;
   let svgEl: SVGSVGElement | undefined;
   let pointerState: {
     pointerId: number;
@@ -132,9 +135,9 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     setLoading(true);
     setError(null);
     try {
-      // Fetch with low floor so client-side slider & bridge toggles respond instantaneously.
+      // Fetch with low floor and generous edge budget so client-side slider & filters stay smooth.
       const data = await fetchConceptGraph(
-        { minSimilarity: 0.05, limit: 250 },
+        { minSimilarity: 0.05, limit: 500 },
         controller.signal,
       );
       if (controller.signal.aborted) return;
@@ -144,7 +147,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
         const defaultPct = clamp(
           Math.round((data.stats.defaultMinSimilarity * 100) / 5) * 5,
           5,
-          60,
+          85,
         );
         setMinSimPercent([defaultPct]);
         initializedThreshold = true;
@@ -187,14 +190,17 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   });
 
   onCleanup(() => {
+    disposed = true;
     loadAbort?.abort();
     inspectAbort?.abort();
+    tutorAbort?.abort();
   });
 
   const handleReindex = async () => {
     setReindexing(true);
     try {
       const res = await reindexEmbeddings(true);
+      if (disposed) return;
       const backendLabel = res.backend === "lmstudio" ? "LM Studio" : "Local Semantic";
       toast({
         title: `Embeddings reindexed (${backendLabel})`,
@@ -205,13 +211,16 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       });
       await loadGraph(true);
     } catch (err) {
+      if (disposed) return;
       toast({
         title: "Could not reindex embeddings",
         description: err instanceof Error ? err.message : "Please try again.",
         variant: "destructive",
       });
     } finally {
-      setReindexing(false);
+      if (!disposed) {
+        setReindexing(false);
+      }
     }
   };
 
@@ -239,16 +248,28 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   };
 
   const openTutorForNode = async (cardId: number) => {
+    tutorAbort?.abort();
+    const controller = new AbortController();
+    tutorAbort = controller;
     try {
-      const full = inspectCard()?.id === cardId ? inspectCard()! : await fetchCardById(cardId);
+      const full =
+        inspectCard()?.id === cardId
+          ? inspectCard()!
+          : await fetchCardById(cardId, controller.signal);
+      if (disposed || controller.signal.aborted) return;
       setInspectCard(null);
       setTutorCard(full);
     } catch (err) {
+      if (disposed || controller.signal.aborted) return;
       toast({
         title: "Could not open AI Tutor",
         description: err instanceof Error ? err.message : "Please try again.",
         variant: "destructive",
       });
+    } finally {
+      if (tutorAbort === controller) {
+        tutorAbort = null;
+      }
     }
   };
 
@@ -362,7 +383,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   });
 
   const visibleBridgeCount = createMemo(
-    () => thresholdEdges().filter((e) => e.crossDomain).length,
+    () => visibleEdges().filter((e) => e.crossDomain).length,
   );
 
   // Top cross-domain bridge pairs for discovery when no node is selected.
@@ -694,14 +715,15 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                         class="pr-11 pl-9 text-base sm:text-sm md:pr-9"
                       />
                       <Show when={search().length > 0}>
-                        <button
-                          type="button"
-                          aria-label="Clear concept highlight"
+                        <IconButton
+                          label="Clear concept highlight"
+                          variant="ghost"
+                          size="xs"
                           onClick={() => setSearch("")}
-                          class="absolute top-1/2 right-0 grid size-11 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:right-1.5 md:size-7"
+                          class="absolute top-1/2 right-0 -translate-y-1/2 md:right-1.5"
                         >
                           <IconX size={14} />
-                        </button>
+                        </IconButton>
                       </Show>
                     </div>
 
@@ -710,7 +732,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                       <Slider
                         label="Min similarity"
                         min={5}
-                        max={60}
+                        max={85}
                         step={5}
                         value={minSimPercent()}
                         onChange={setMinSimPercent}
@@ -998,8 +1020,13 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                             const pos = nodeCoord(node);
                             const r = () => nodeRadius(node);
                             const isSelected = () => selectedNodeId() === node.id;
+                            const isFocused = () => focusedNodeId() === node.id;
                             const isNeighbor = () => selectedNeighborIds().has(node.id);
                             const dimmed = () => isNodeDimmed(node);
+                            const hasVisibleBridge = () =>
+                              (adjacencyByNodeId().get(node.id) ?? []).some(
+                                (item) => item.edge.crossDomain,
+                              );
                             const accent = getDomainAccentColor(node.domainColor);
 
                             return (
@@ -1013,6 +1040,10 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                                 transform={`translate(${pos.cx}, ${pos.cy})`}
                                 opacity={dimmed() ? 0.22 : 1}
                                 class="cursor-pointer focus:outline-none"
+                                onFocus={() => setFocusedNodeId(node.id)}
+                                onBlur={() =>
+                                  setFocusedNodeId((cur) => (cur === node.id ? null : cur))
+                                }
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   selectNode(node.id);
@@ -1025,6 +1056,20 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                                   }
                                 }}
                               >
+                                {/* Generous invisible touch hit area for mobile ergonomics */}
+                                <circle r={Math.max(r() + 14, 30)} fill="transparent" />
+
+                                {/* Visible keyboard focus indicator (WCAG 2.4.7) */}
+                                <Show when={isFocused()}>
+                                  <circle
+                                    r={r() + 9}
+                                    fill="none"
+                                    stroke="var(--ring)"
+                                    stroke-width="2.5"
+                                    stroke-dasharray="4 3"
+                                  />
+                                </Show>
+
                                 {/* Selection / Mastered Halo */}
                                 <Show when={isSelected() || isNeighbor() || node.mastered}>
                                   <circle
@@ -1053,8 +1098,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                                   stroke-width="2"
                                 />
 
-                                {/* Cross-domain bridge dot indicator */}
-                                <Show when={node.crossDomainDegree > 0}>
+                                {/* Cross-domain bridge dot indicator (derived from active visible edges) */}
+                                <Show when={hasVisibleBridge()}>
                                   <circle
                                     cx={r() * 0.72}
                                     cy={-r() * 0.72}

@@ -22,7 +22,9 @@ export const DEFAULT_LOCAL_MIN_SIMILARITY = 0.12;
 export const DEFAULT_LMSTUDIO_MIN_SIMILARITY = 0.35;
 const DEFAULT_LMSTUDIO_TIMEOUT_MS = 8_000;
 const LMSTUDIO_BATCH_SIZE = 32;
-const EMBEDDING_CONTENT_VERSION = "v1";
+const EMBEDDING_CONTENT_VERSION = "v2";
+const KEY_EMBEDDINGS_META = "embeddings_meta";
+const MAX_NEIGHBORS_PER_NODE = 10;
 
 export interface EmbeddingServiceOptions {
   env?: Record<string, string | undefined>;
@@ -175,6 +177,14 @@ interface IndexedCardVector {
   updatedAt: string;
 }
 
+interface EmbeddingsMeta {
+  backend: EmbeddingBackend;
+  requestedModel: string;
+  resolvedModel: string;
+  dimensions: number;
+  corpusHash: string | null;
+}
+
 interface EnsureEmbeddingsOutcome {
   cards: CardForEmbedding[];
   vectorsByCardId: Map<number, number[]>;
@@ -182,6 +192,8 @@ interface EnsureEmbeddingsOutcome {
   indexedCards: number;
   reusedCards: number;
 }
+
+const inFlightByDb = new WeakMap<Database, Promise<EnsureEmbeddingsOutcome>>();
 
 const STOPWORDS = new Set([
   "a", "about", "above", "after", "again", "against", "all", "also", "am", "an", "and", "any",
@@ -265,6 +277,19 @@ export function computeCardContentHash(
 ): string {
   const text = `${EMBEDDING_CONTENT_VERSION}\n${buildCardEmbeddingText(card)}`;
   return createHash("sha256").update(text).digest("hex");
+}
+
+/** Deterministic corpus fingerprint over all card IDs and content hashes (detects additions, edits, and deletions). */
+function computeCorpusHash(
+  cards: readonly CardForEmbedding[],
+  hashesByCardId: ReadonlyMap<number, string>,
+): string {
+  const hash = createHash("sha256");
+  hash.update(`${EMBEDDING_CONTENT_VERSION}:${cards.length}\n`);
+  for (const card of cards) {
+    hash.update(`${card.id}:${hashesByCardId.get(card.id) ?? ""}\n`);
+  }
+  return hash.digest("hex");
 }
 
 /** Light deterministic English suffix normalization to group morphological variants. */
@@ -409,9 +434,10 @@ export function cosineSimilarity(a: readonly number[], b: readonly number[]): nu
 }
 
 /**
- * Computes deterministic, corpus-aware TF-IDF + character/token n-gram semantic vectors
- * projected into a fixed 256-dimensional unit-normalized embedding space.
- * Always succeeds offline with zero external dependencies.
+ * Computes deterministic, corpus-aware TF-IDF + prefix/token n-gram semantic vectors
+ * projected into a fixed 384-dimensional unit-normalized embedding space.
+ * Isolated cards with zero shared features receive a zero vector so cosine similarity
+ * stays strictly 0 (never fabricating collisions).
  */
 export function computeLocalSemanticVectors(
   cards: ReadonlyArray<
@@ -446,8 +472,7 @@ export function computeLocalSemanticVectors(
   }
 
   const docCount = cards.length;
-  // Collect shared semantic features (df >= 2) first for collision-free exact slots;
-  // fall back to all features when a deck has only 1 card.
+  // Assign shared semantic features (df >= 2) to collision-free exact slots first.
   const sharedFeatures = [...docFreq.entries()]
     .filter(([, df]) => (docCount > 1 ? df >= 2 : df >= 1))
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -482,16 +507,7 @@ export function computeLocalSemanticVectors(
       }
     }
 
-    const normalized = normalizeVector(Array.from(rawVec));
-    // Ensure even a card with zero shared features produces a deterministic orthogonal unit vector.
-    const hasSignal = normalized.some((v) => v !== 0);
-    if (!hasSignal) {
-      const fallback = new Array<number>(dimensions).fill(0);
-      fallback[fnv1a32(`isolated:${card.id}:${card.term.toLowerCase()}`) % dimensions] = 1;
-      result.set(card.id, fallback);
-    } else {
-      result.set(card.id, normalized);
-    }
+    result.set(card.id, normalizeVector(Array.from(rawVec)));
   }
 
   return result;
@@ -557,7 +573,7 @@ export async function fetchLmStudioEmbeddings(
 
   const allVectors: number[][] = [];
   let expectedDims = 0;
-  let reportedModel = model;
+  let reportedModel: string | null = null;
 
   for (let start = 0; start < texts.length; start += LMSTUDIO_BATCH_SIZE) {
     const batch = texts.slice(start, start + LMSTUDIO_BATCH_SIZE);
@@ -579,9 +595,14 @@ export async function fetchLmStudioEmbeddings(
     }
 
     const obj = payload as Record<string, unknown>;
-    if (typeof obj.model === "string" && obj.model.trim().length > 0) {
-      reportedModel = obj.model.trim();
+    const batchModel =
+      typeof obj.model === "string" && obj.model.trim().length > 0 ? obj.model.trim() : model;
+    if (reportedModel === null) {
+      reportedModel = batchModel;
+    } else if (batchModel !== reportedModel) {
+      throw new Error("Inconsistent embedding model across batches");
     }
+
     if (!Array.isArray(obj.data) || obj.data.length !== batch.length) {
       throw new Error("LM Studio embeddings response count mismatch");
     }
@@ -596,6 +617,9 @@ export async function fetchLmStudioEmbeddings(
       const index = typeof record.index === "number" ? record.index : i;
       if (!Number.isInteger(index) || index < 0 || index >= batch.length) {
         throw new Error("Invalid embedding index");
+      }
+      if (ordered[index] !== undefined) {
+        throw new Error("Duplicate embedding index");
       }
       const rawVec = record.embedding;
       if (!Array.isArray(rawVec) || rawVec.length === 0) {
@@ -631,7 +655,7 @@ export async function fetchLmStudioEmbeddings(
 
   return {
     vectors: allVectors,
-    model: reportedModel,
+    model: reportedModel ?? model,
     dimensions: expectedDims,
   };
 }
@@ -655,6 +679,33 @@ function parseVectorJson(raw: string, expectedDims: number): number[] | null {
   }
 }
 
+function readEmbeddingsMeta(db: Database): EmbeddingsMeta | null {
+  const row = db
+    .query<{ value_json: string }, [string]>("SELECT value_json FROM ai_settings WHERE key = ?")
+    .get(KEY_EMBEDDINGS_META);
+  if (!row) return null;
+  try {
+    const parsed: unknown = JSON.parse(row.value_json);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (obj.backend !== "lmstudio" && obj.backend !== "local-semantic") return null;
+    if (typeof obj.requestedModel !== "string" || typeof obj.resolvedModel !== "string") return null;
+    if (typeof obj.dimensions !== "number" || !Number.isInteger(obj.dimensions) || obj.dimensions <= 0) {
+      return null;
+    }
+    const corpusHash = typeof obj.corpusHash === "string" ? obj.corpusHash : null;
+    return {
+      backend: obj.backend,
+      requestedModel: obj.requestedModel,
+      resolvedModel: obj.resolvedModel,
+      dimensions: obj.dimensions,
+      corpusHash,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function loadAllCardsForEmbedding(db: Database): CardForEmbedding[] {
   return db.query<CardForEmbedding, []>(CARD_EMBEDDING_SELECT).all();
 }
@@ -668,18 +719,29 @@ function loadStoredEmbeddings(db: Database): Map<number, CardEmbeddingRow> {
   return new Map(rows.map((r) => [r.card_id, r]));
 }
 
+/**
+ * Persists embeddings atomically, filtering against live card rows inside the transaction
+ * so concurrent `DELETE FROM cards` operations can never trigger a foreign-key violation.
+ */
 function persistEmbeddings(
   db: Database,
-  backend: EmbeddingBackend,
-  model: string,
-  dimensions: number,
+  meta: EmbeddingsMeta,
   entries: ReadonlyArray<IndexedCardVector>,
   replaceAll: boolean,
-): void {
+  updatedAt: string,
+): { persistedIds: Set<number> } {
   const writeTx = db.transaction(() => {
+    const liveIds = new Set(
+      db
+        .query<{ id: number }, []>("SELECT id FROM cards")
+        .all()
+        .map((r) => r.id),
+    );
+
     if (replaceAll) {
       db.prepare("DELETE FROM card_embeddings").run();
     }
+
     const upsertStmt = db.prepare<
       unknown,
       [number, EmbeddingBackend, string, number, string, string, string]
@@ -694,39 +756,54 @@ function persistEmbeddings(
         content_hash = excluded.content_hash,
         updated_at = excluded.updated_at
     `);
+
+    const persistedIds = new Set<number>();
     for (const entry of entries) {
+      if (!liveIds.has(entry.cardId)) continue;
       upsertStmt.run(
         entry.cardId,
-        backend,
-        model,
-        dimensions,
+        meta.backend,
+        meta.resolvedModel,
+        meta.dimensions,
         JSON.stringify(entry.vector),
         entry.contentHash,
         entry.updatedAt,
       );
+      persistedIds.add(entry.cardId);
     }
+
+    db.prepare<unknown, [string, string, string]>(`
+      INSERT INTO ai_settings (key, value_json, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET
+        value_json = excluded.value_json,
+        updated_at = excluded.updated_at
+    `).run(KEY_EMBEDDINGS_META, JSON.stringify(meta), updatedAt);
+
+    return { persistedIds };
   });
-  writeTx();
+
+  return writeTx();
 }
 
-/**
- * Ensures every card in SQLite has an up-to-date embedding in a uniform vector space.
- * Uses LM Studio `/v1/embeddings` when enabled & reachable, otherwise falls back cleanly
- * and deterministically to local TF-IDF + n-gram semantic vectors.
- */
-export async function ensureCardEmbeddings(
+async function runEnsureCardEmbeddings(
   db: Database,
   options: EmbeddingServiceOptions & { forceReindex?: boolean; preferCachedOnRead?: boolean } = {},
 ): Promise<EnsureEmbeddingsOutcome> {
   const env = options.env ?? process.env;
-  const nowIso = (options.now ?? (() => new Date()))().toISOString();
+  const getNow = options.now ?? (() => new Date());
+  const nowIso = getNow().toISOString();
   const lmstudio = resolveEffectiveLmStudioConfig(db, env);
   const lmstudioConfigured = Boolean(lmstudio.enabled && lmstudio.baseUrl);
+  const targetLmModel = resolveLmStudioEmbeddingModel(lmstudio, env);
   const cards = loadAllCardsForEmbedding(db);
 
   if (cards.length === 0) {
     if (options.forceReindex) {
-      db.prepare("DELETE FROM card_embeddings").run();
+      db.transaction(() => {
+        db.prepare("DELETE FROM card_embeddings").run();
+        db.prepare("DELETE FROM ai_settings WHERE key = ?").run(KEY_EMBEDDINGS_META);
+      })();
     }
     return {
       cards: [],
@@ -750,10 +827,12 @@ export async function ensureCardEmbeddings(
   for (const card of cards) {
     hashesByCardId.set(card.id, computeCardContentHash(card));
   }
-
+  const corpusHash = computeCorpusHash(cards, hashesByCardId);
   const stored = loadStoredEmbeddings(db);
+  const meta = readEmbeddingsMeta(db);
 
-  // Fast path on read endpoints: reuse existing uniform cache if every card is fresh.
+  // Fast path: reuse uniform cache when every card matches its content hash AND
+  // (for local-semantic) corpusHash matches, OR (for lmstudio) model matches configured targetModel.
   if (!options.forceReindex) {
     let uniformBackend: EmbeddingBackend | null = null;
     let uniformModel: string | null = null;
@@ -791,11 +870,28 @@ export async function ensureCardEmbeddings(
       }
     }
 
+    const localCorpusValid =
+      uniformBackend !== "local-semantic" || (meta !== null && meta.corpusHash === corpusHash);
+
+    const lmModelValid =
+      uniformBackend !== "lmstudio" ||
+      !lmstudioConfigured ||
+      (meta !== null &&
+        meta.backend === "lmstudio" &&
+        meta.requestedModel === targetLmModel &&
+        meta.resolvedModel === uniformModel &&
+        meta.dimensions === uniformDims);
+
+    const backendMatchesPolicy =
+      uniformBackend === "lmstudio" || !lmstudioConfigured || options.preferCachedOnRead === true;
+
     if (
       allFresh &&
       uniformBackend !== null &&
       uniformModel !== null &&
-      (uniformBackend === "lmstudio" || !lmstudioConfigured || options.preferCachedOnRead === true)
+      localCorpusValid &&
+      lmModelValid &&
+      backendMatchesPolicy
     ) {
       return {
         cards,
@@ -821,26 +917,35 @@ export async function ensureCardEmbeddings(
     }
   }
 
-  // Try LM Studio when enabled.
+  // Try LM Studio when configured. Keep DB writes OUTSIDE the LM Studio try/catch so
+  // SQLite errors are never misattributed to LM Studio unavailability.
   let fallbackReason: string | null = lmstudioConfigured ? null : "Offline / local semantic mode";
 
   if (lmstudioConfigured) {
-    const targetModel = resolveLmStudioEmbeddingModel(lmstudio, env);
+    const canReusePartial =
+      !options.forceReindex &&
+      meta !== null &&
+      meta.backend === "lmstudio" &&
+      meta.requestedModel === targetLmModel;
+
     const reusableLmVectors = new Map<number, IndexedCardVector>();
     let cachedLmDims = 0;
+    let cachedLmResolvedModel: string | null = null;
 
-    if (!options.forceReindex) {
+    if (canReusePartial) {
       for (const card of cards) {
         const row = stored.get(card.id);
         if (
           row &&
           row.backend === "lmstudio" &&
-          row.model === targetModel &&
+          row.model === meta.resolvedModel &&
+          row.dimensions === meta.dimensions &&
           row.content_hash === hashesByCardId.get(card.id)
         ) {
           const parsed = parseVectorJson(row.vector_json, row.dimensions);
-          if (parsed && (cachedLmDims === 0 || cachedLmDims === row.dimensions)) {
+          if (parsed) {
             cachedLmDims = row.dimensions;
+            cachedLmResolvedModel = row.model;
             reusableLmVectors.set(card.id, {
               cardId: card.id,
               vector: parsed,
@@ -854,10 +959,21 @@ export async function ensureCardEmbeddings(
 
     const cardsToEmbed = cards.filter((card) => !reusableLmVectors.has(card.id));
 
+    let lmOutcome:
+      | {
+          dims: number;
+          resolvedModel: string;
+          newEntries: IndexedCardVector[];
+          reused: Map<number, IndexedCardVector>;
+          fullRebuild: boolean;
+        }
+      | null = null;
+
     try {
       let dims = cachedLmDims;
-      let actualModel = targetModel;
-      const newEntries: IndexedCardVector[] = [];
+      let resolvedModel = cachedLmResolvedModel ?? targetLmModel;
+      let newEntries: IndexedCardVector[] = [];
+      let fullRebuild = false;
 
       if (cardsToEmbed.length > 0) {
         const texts = cardsToEmbed.map((c) => buildCardEmbeddingText(c));
@@ -867,125 +983,226 @@ export async function ensureCardEmbeddings(
           timeoutMs: options.lmstudioTimeoutMs,
         });
 
-        // If LM Studio returned different dimensions than cached vectors, re-embed all cards uniformly.
-        if (cachedLmDims > 0 && fetched.dimensions !== cachedLmDims) {
+        // If LM Studio returned a different model identity OR dimension count than cached entries,
+        // rebuild ALL cards uniformly so incompatible vector spaces are never mixed.
+        const modelChanged =
+          reusableLmVectors.size > 0 &&
+          cachedLmResolvedModel !== null &&
+          fetched.model !== cachedLmResolvedModel;
+        const dimsChanged = cachedLmDims > 0 && fetched.dimensions !== cachedLmDims;
+
+        if (modelChanged || dimsChanged) {
           reusableLmVectors.clear();
-          const allTexts = cards.map((c) => buildCardEmbeddingText(c));
-          const allFetched = await fetchLmStudioEmbeddings(allTexts, lmstudio, {
-            env,
-            fetchFn: options.fetchFn,
-            timeoutMs: options.lmstudioTimeoutMs,
-          });
-          dims = allFetched.dimensions;
-          actualModel = allFetched.model;
-          for (let i = 0; i < cards.length; i += 1) {
-            const card = cards[i]!;
-            newEntries.push({
-              cardId: card.id,
-              vector: allFetched.vectors[i]!,
-              contentHash: hashesByCardId.get(card.id)!,
-              updatedAt: nowIso,
+          fullRebuild = true;
+          const freshCards = loadAllCardsForEmbedding(db);
+          if (freshCards.length > 0) {
+            const allTexts = freshCards.map((c) => buildCardEmbeddingText(c));
+            const allFetched = await fetchLmStudioEmbeddings(allTexts, lmstudio, {
+              env,
+              fetchFn: options.fetchFn,
+              timeoutMs: options.lmstudioTimeoutMs,
             });
+            dims = allFetched.dimensions;
+            resolvedModel = allFetched.model;
+            newEntries = freshCards.map((card, idx) => ({
+              cardId: card.id,
+              vector: allFetched.vectors[idx]!,
+              contentHash: computeCardContentHash(card),
+              updatedAt: nowIso,
+            }));
           }
         } else {
           dims = fetched.dimensions;
-          actualModel = fetched.model;
-          for (let i = 0; i < cardsToEmbed.length; i += 1) {
-            const card = cardsToEmbed[i]!;
-            newEntries.push({
-              cardId: card.id,
-              vector: fetched.vectors[i]!,
-              contentHash: hashesByCardId.get(card.id)!,
-              updatedAt: nowIso,
-            });
-          }
+          resolvedModel = fetched.model;
+          newEntries = cardsToEmbed.map((card, idx) => ({
+            cardId: card.id,
+            vector: fetched.vectors[idx]!,
+            contentHash: hashesByCardId.get(card.id)!,
+            updatedAt: nowIso,
+          }));
         }
       }
 
-      const combinedEntries: IndexedCardVector[] = [
-        ...reusableLmVectors.values(),
-        ...newEntries,
-      ];
-
-      // Replace all rows if any non-matching backend/model existed so vector space stays uniform.
-      const needsReplaceAll =
-        options.forceReindex === true ||
-        reusableLmVectors.size === 0 ||
-        [...stored.values()].some(
-          (row) => row.backend !== "lmstudio" || row.model !== actualModel || row.dimensions !== dims,
-        );
-
-      if (needsReplaceAll) {
-        persistEmbeddings(db, "lmstudio", actualModel, dims, combinedEntries, true);
-      } else if (newEntries.length > 0) {
-        persistEmbeddings(db, "lmstudio", actualModel, dims, newEntries, false);
-      }
-
-      const vectorsByCardId = new Map<number, number[]>();
-      let latestUpdatedAt: string | null = null;
-      for (const entry of combinedEntries) {
-        vectorsByCardId.set(entry.cardId, entry.vector);
-        if (!latestUpdatedAt || entry.updatedAt > latestUpdatedAt) {
-          latestUpdatedAt = entry.updatedAt;
-        }
-      }
-
-      return {
-        cards,
-        vectorsByCardId,
-        indexedCards: newEntries.length,
-        reusedCards: reusableLmVectors.size,
-        status: {
-          backend: "lmstudio",
-          model: actualModel,
-          dimensions: dims,
-          indexedCards: cards.length,
-          totalCards: cards.length,
-          lmstudioConfigured: true,
-          fallbackReason: null,
-          updatedAt: latestUpdatedAt ?? nowIso,
-        },
+      lmOutcome = {
+        dims,
+        resolvedModel,
+        newEntries,
+        reused: reusableLmVectors,
+        fullRebuild,
       };
     } catch {
       // Never leak upstream URLs or response bodies; cleanly fall back to deterministic local vectors.
       fallbackReason = "LM Studio embeddings unavailable; using local semantic fallback";
     }
+
+    if (lmOutcome && lmOutcome.dims > 0) {
+      const combinedEntries: IndexedCardVector[] = [
+        ...lmOutcome.reused.values(),
+        ...lmOutcome.newEntries,
+      ];
+
+      const needsReplaceAll =
+        options.forceReindex === true ||
+        lmOutcome.fullRebuild ||
+        lmOutcome.reused.size === 0 ||
+        [...stored.values()].some(
+          (row) =>
+            row.backend !== "lmstudio" ||
+            row.model !== lmOutcome.resolvedModel ||
+            row.dimensions !== lmOutcome.dims,
+        );
+
+      const { persistedIds } = persistEmbeddings(
+        db,
+        {
+          backend: "lmstudio",
+          requestedModel: targetLmModel,
+          resolvedModel: lmOutcome.resolvedModel,
+          dimensions: lmOutcome.dims,
+          corpusHash: null,
+        },
+        needsReplaceAll ? combinedEntries : lmOutcome.newEntries,
+        needsReplaceAll,
+        nowIso,
+      );
+
+      // Reload current live cards so deleted cards are excluded from the returned snapshot.
+      const liveCards = loadAllCardsForEmbedding(db);
+      const vectorsByCardId = new Map<number, number[]>();
+      let latestUpdatedAt: string | null = null;
+      const entryById = new Map(combinedEntries.map((e) => [e.cardId, e]));
+      for (const card of liveCards) {
+        const entry = entryById.get(card.id);
+        if (entry && (persistedIds.has(card.id) || lmOutcome.reused.has(card.id))) {
+          vectorsByCardId.set(card.id, entry.vector);
+          if (!latestUpdatedAt || entry.updatedAt > latestUpdatedAt) {
+            latestUpdatedAt = entry.updatedAt;
+          }
+        }
+      }
+
+      return {
+        cards: liveCards,
+        vectorsByCardId,
+        indexedCards: lmOutcome.newEntries.filter((e) => persistedIds.has(e.cardId)).length,
+        reusedCards: [...lmOutcome.reused.keys()].filter((id) => vectorsByCardId.has(id)).length,
+        status: {
+          backend: "lmstudio",
+          model: lmOutcome.resolvedModel,
+          dimensions: lmOutcome.dims,
+          indexedCards: vectorsByCardId.size,
+          totalCards: liveCards.length,
+          lmstudioConfigured: true,
+          fallbackReason: null,
+          updatedAt: latestUpdatedAt ?? nowIso,
+        },
+      };
+    }
   }
 
   // Deterministic local TF-IDF + n-gram fallback.
-  const localVectors = computeLocalSemanticVectors(cards, LOCAL_EMBEDDING_DIMENSIONS);
-  const entries: IndexedCardVector[] = cards.map((card) => ({
+  // Re-snapshot live cards so any concurrent deletion/addition during LM Studio timeout is reflected accurately.
+  const liveCards = loadAllCardsForEmbedding(db);
+  if (liveCards.length === 0) {
+    db.transaction(() => {
+      db.prepare("DELETE FROM card_embeddings").run();
+      db.prepare("DELETE FROM ai_settings WHERE key = ?").run(KEY_EMBEDDINGS_META);
+    })();
+    return {
+      cards: [],
+      vectorsByCardId: new Map(),
+      indexedCards: 0,
+      reusedCards: 0,
+      status: {
+        backend: "local-semantic",
+        model: LOCAL_EMBEDDING_MODEL,
+        dimensions: LOCAL_EMBEDDING_DIMENSIONS,
+        indexedCards: 0,
+        totalCards: 0,
+        lmstudioConfigured,
+        fallbackReason,
+        updatedAt: nowIso,
+      },
+    };
+  }
+
+  const liveHashes = new Map<number, string>();
+  for (const card of liveCards) {
+    liveHashes.set(card.id, computeCardContentHash(card));
+  }
+  const liveCorpusHash = computeCorpusHash(liveCards, liveHashes);
+  const localVectors = computeLocalSemanticVectors(liveCards, LOCAL_EMBEDDING_DIMENSIONS);
+  const entries: IndexedCardVector[] = liveCards.map((card) => ({
     cardId: card.id,
     vector: localVectors.get(card.id)!,
-    contentHash: hashesByCardId.get(card.id)!,
+    contentHash: liveHashes.get(card.id)!,
     updatedAt: nowIso,
   }));
 
-  persistEmbeddings(
+  const { persistedIds } = persistEmbeddings(
     db,
-    "local-semantic",
-    LOCAL_EMBEDDING_MODEL,
-    LOCAL_EMBEDDING_DIMENSIONS,
+    {
+      backend: "local-semantic",
+      requestedModel: LOCAL_EMBEDDING_MODEL,
+      resolvedModel: LOCAL_EMBEDDING_MODEL,
+      dimensions: LOCAL_EMBEDDING_DIMENSIONS,
+      corpusHash: liveCorpusHash,
+    },
     entries,
     true,
+    nowIso,
   );
 
+  const finalCards =
+    persistedIds.size === liveCards.length
+      ? liveCards
+      : liveCards.filter((card) => persistedIds.has(card.id));
+
   return {
-    cards,
+    cards: finalCards,
     vectorsByCardId: localVectors,
-    indexedCards: entries.length,
+    indexedCards: persistedIds.size,
     reusedCards: 0,
     status: {
       backend: "local-semantic",
       model: LOCAL_EMBEDDING_MODEL,
       dimensions: LOCAL_EMBEDDING_DIMENSIONS,
-      indexedCards: entries.length,
-      totalCards: cards.length,
+      indexedCards: persistedIds.size,
+      totalCards: finalCards.length,
       lmstudioConfigured,
       fallbackReason,
       updatedAt: nowIso,
     },
   };
+}
+
+/**
+ * Ensures every card in SQLite has an up-to-date embedding in a uniform vector space.
+ * Coalesces concurrent non-forced calls per Database to prevent duplicate LM Studio calls
+ * and competing write transactions.
+ */
+export async function ensureCardEmbeddings(
+  db: Database,
+  options: EmbeddingServiceOptions & { forceReindex?: boolean; preferCachedOnRead?: boolean } = {},
+): Promise<EnsureEmbeddingsOutcome> {
+  const existing = inFlightByDb.get(db);
+  if (existing) {
+    if (!options.forceReindex) {
+      return existing;
+    }
+    // Wait for prior in-flight operation to settle before running a forced reindex.
+    await existing.catch(() => undefined);
+  }
+
+  const promise = runEnsureCardEmbeddings(db, options);
+  inFlightByDb.set(db, promise);
+  try {
+    return await promise;
+  } finally {
+    if (inFlightByDb.get(db) === promise) {
+      inFlightByDb.delete(db);
+    }
+  }
 }
 
 /** Triggers explicit embedding reindexing via LM Studio (if reachable) or local semantic fallback. */
@@ -1018,7 +1235,7 @@ interface LayoutNodeInput {
 }
 
 /**
- * Deterministic radial-cluster + spring-embedder layout returning normalized coordinates in [0.08, 0.92].
+ * Deterministic radial-cluster + spring-embedder layout returning normalized coordinates in [0.1, 0.9].
  * Uses zero randomness so snapshots, SSR, and visual tests remain rock-steady.
  */
 function computeDeterministicLayout(
@@ -1049,7 +1266,6 @@ function computeDeterministicLayout(
     }
   }
 
-  // Group nodes by cluster so initial placement forms clean rings around each domain centroid.
   const clusterMembers = new Map<number, number[]>();
   for (let i = 0; i < n; i += 1) {
     const cluster = nodes[i]!.clusterIndex;
@@ -1089,14 +1305,13 @@ function computeDeterministicLayout(
 
   const dispX = new Float64Array(n);
   const dispY = new Float64Array(n);
-  const iterations = Math.min(85, Math.max(40, n * 3));
+  const iterations = n > 250 ? 25 : Math.min(85, Math.max(40, n * 3));
   const repulsionK = 0.24;
 
   for (let iter = 0; iter < iterations; iter += 1) {
     dispX.fill(0);
     dispY.fill(0);
 
-    // Pairwise repulsion prevents node overlap.
     for (let i = 0; i < n; i += 1) {
       for (let j = i + 1; j < n; j += 1) {
         let dx = posX[i]! - posX[j]!;
@@ -1118,7 +1333,6 @@ function computeDeterministicLayout(
       }
     }
 
-    // Semantic spring attraction along edges.
     for (const edge of edgePairs) {
       const dx = posX[edge.b]! - posX[edge.a]!;
       const dy = posY[edge.b]! - posY[edge.a]!;
@@ -1133,7 +1347,6 @@ function computeDeterministicLayout(
       dispY[edge.b]! -= fy;
     }
 
-    // Gentle gravity toward each node's domain anchor preserves domain legibility.
     for (let i = 0; i < n; i += 1) {
       const anchor = anchors[nodes[i]!.clusterIndex % anchors.length] ?? { x: 0, y: 0 };
       dispX[i]! += (anchor.x - posX[i]!) * 0.14;
@@ -1164,12 +1377,12 @@ function computeDeterministicLayout(
     maxY = Math.max(maxY, posY[i]!);
   }
 
-  const spanX = Math.max(1e-4, maxX - minX);
-  const spanY = Math.max(1e-4, maxY - minY);
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
 
   for (let i = 0; i < n; i += 1) {
-    const nx = 0.1 + ((posX[i]! - minX) / spanX) * 0.8;
-    const ny = 0.12 + ((posY[i]! - minY) / spanY) * 0.76;
+    const nx = spanX < 1e-4 ? 0.5 : 0.1 + ((posX[i]! - minX) / spanX) * 0.8;
+    const ny = spanY < 1e-4 ? 0.5 : 0.12 + ((posY[i]! - minY) / spanY) * 0.76;
     coords.set(nodes[i]!.id, {
       x: roundNum(nx, 4),
       y: roundNum(ny, 4),
@@ -1177,6 +1390,135 @@ function computeDeterministicLayout(
   }
 
   return coords;
+}
+
+/** Inserts an edge into a node's bounded top-K list sorted by descending similarity. */
+function insertBoundedNeighbor(list: GraphEdgeDTO[], edge: GraphEdgeDTO, maxK: number): void {
+  if (list.length >= maxK) {
+    const tail = list[list.length - 1]!;
+    if (
+      edge.similarity < tail.similarity ||
+      (edge.similarity === tail.similarity && edge.id >= tail.id)
+    ) {
+      return;
+    }
+  }
+  let pos = list.length;
+  while (pos > 0) {
+    const prev = list[pos - 1]!;
+    if (
+      edge.similarity > prev.similarity ||
+      (edge.similarity === prev.similarity && edge.id < prev.id)
+    ) {
+      pos -= 1;
+    } else {
+      break;
+    }
+  }
+  list.splice(pos, 0, edge);
+  if (list.length > maxK) {
+    list.length = maxK;
+  }
+}
+
+/**
+ * Selects bounded graph edges without materializing O(N^2) candidates and while preserving
+ * each node's strongest neighbor so large decks never starve smaller domains into islands.
+ */
+function selectBoundedSemanticEdges(
+  scopedCards: readonly CardForEmbedding[],
+  vectorsByCardId: ReadonlyMap<number, number[]>,
+  minSimilarity: number,
+  edgeLimit: number,
+): GraphEdgeDTO[] {
+  const topByNode = new Map<number, GraphEdgeDTO[]>();
+  const maxPerNode = Math.min(MAX_NEIGHBORS_PER_NODE, Math.max(4, edgeLimit));
+
+  for (let i = 0; i < scopedCards.length; i += 1) {
+    const cardA = scopedCards[i]!;
+    const vecA = vectorsByCardId.get(cardA.id);
+    if (!vecA) continue;
+
+    for (let j = i + 1; j < scopedCards.length; j += 1) {
+      const cardB = scopedCards[j]!;
+      const vecB = vectorsByCardId.get(cardB.id);
+      if (!vecB) continue;
+
+      const sim = cosineSimilarity(vecA, vecB);
+      if (sim < minSimilarity) continue;
+
+      const source = Math.min(cardA.id, cardB.id);
+      const target = Math.max(cardA.id, cardB.id);
+      const edge: GraphEdgeDTO = {
+        id: `${source}-${target}`,
+        source,
+        target,
+        similarity: roundNum(sim, 4),
+        crossDomain: cardA.domain_id !== cardB.domain_id,
+      };
+
+      let listA = topByNode.get(cardA.id);
+      if (!listA) {
+        listA = [];
+        topByNode.set(cardA.id, listA);
+      }
+      insertBoundedNeighbor(listA, edge, maxPerNode);
+
+      let listB = topByNode.get(cardB.id);
+      if (!listB) {
+        listB = [];
+        topByNode.set(cardB.id, listB);
+      }
+      insertBoundedNeighbor(listB, edge, maxPerNode);
+    }
+  }
+
+  // Deduplicate bounded candidate pool.
+  const deduped = new Map<string, GraphEdgeDTO>();
+  for (const list of topByNode.values()) {
+    for (const edge of list) {
+      deduped.set(edge.id, edge);
+    }
+  }
+
+  const allCandidates = [...deduped.values()].sort(
+    (a, b) => b.similarity - a.similarity || a.source - b.source || a.target - b.target,
+  );
+  if (allCandidates.length <= edgeLimit) {
+    return allCandidates;
+  }
+
+  // Pass 1: preserve each connected node's single strongest edge first (up to edgeLimit).
+  const selectedIds = new Set<string>();
+  const selected: GraphEdgeDTO[] = [];
+  const strongestPerNode: GraphEdgeDTO[] = [];
+  for (const list of topByNode.values()) {
+    if (list[0]) strongestPerNode.push(list[0]);
+  }
+  strongestPerNode.sort(
+    (a, b) => b.similarity - a.similarity || a.source - b.source || a.target - b.target,
+  );
+  for (const edge of strongestPerNode) {
+    if (selected.length >= edgeLimit) break;
+    if (!selectedIds.has(edge.id)) {
+      selectedIds.add(edge.id);
+      selected.push(edge);
+    }
+  }
+
+  // Pass 2: fill remaining budget with highest-similarity edges overall.
+  for (const edge of allCandidates) {
+    if (selected.length >= edgeLimit) break;
+    if (!selectedIds.has(edge.id)) {
+      selectedIds.add(edge.id);
+      selected.push(edge);
+    }
+  }
+
+  selected.sort(
+    (a, b) => b.similarity - a.similarity || a.source - b.source || a.target - b.target,
+  );
+  return selected;
 }
 
 /** Builds the semantic concept graph payload for `GET /api/graph`. */
@@ -1231,7 +1573,6 @@ export async function getConceptGraph(
     clusterIndexByDomainId.set(d.id, idx);
   });
 
-  // Optional domain filter.
   const domainFilter = query.domain?.trim();
   let scopedCards = outcome.cards;
   if (domainFilter) {
@@ -1244,38 +1585,12 @@ export async function getConceptGraph(
     }
   }
 
-  // Compute all pairwise cosine similarities above minSimilarity.
-  const candidateEdges: GraphEdgeDTO[] = [];
-  for (let i = 0; i < scopedCards.length; i += 1) {
-    const cardA = scopedCards[i]!;
-    const vecA = outcome.vectorsByCardId.get(cardA.id);
-    if (!vecA) continue;
-
-    for (let j = i + 1; j < scopedCards.length; j += 1) {
-      const cardB = scopedCards[j]!;
-      const vecB = outcome.vectorsByCardId.get(cardB.id);
-      if (!vecB) continue;
-
-      const sim = cosineSimilarity(vecA, vecB);
-      if (sim >= minSimilarity) {
-        const source = Math.min(cardA.id, cardB.id);
-        const target = Math.max(cardA.id, cardB.id);
-        candidateEdges.push({
-          id: `${source}-${target}`,
-          source,
-          target,
-          similarity: roundNum(sim, 4),
-          crossDomain: cardA.domain_id !== cardB.domain_id,
-        });
-      }
-    }
-  }
-
-  candidateEdges.sort(
-    (a, b) =>
-      b.similarity - a.similarity || a.source - b.source || a.target - b.target,
+  const edges = selectBoundedSemanticEdges(
+    scopedCards,
+    outcome.vectorsByCardId,
+    minSimilarity,
+    edgeLimit,
   );
-  const edges = candidateEdges.slice(0, edgeLimit);
 
   const degreeByCardId = new Map<number, number>();
   const crossDegreeByCardId = new Map<number, number>();
@@ -1293,7 +1608,6 @@ export async function getConceptGraph(
     simSum += edge.similarity;
   }
 
-  // Re-index clusters present in the visible subgraph so single-domain views center neatly.
   const visibleDomainIds = [...new Set(scopedCards.map((c) => c.domain_id))];
   const visibleClusterMap = new Map<number, number>();
   visibleDomainIds.forEach((id, idx) => {
@@ -1362,6 +1676,12 @@ export async function getRelatedCards(
   query: RelatedQueryOptions = {},
   options: EmbeddingServiceOptions = {},
 ): Promise<RelatedCardsResponseDTO | null> {
+  // Check target card existence before triggering any lazy embedding work.
+  const exists = db.query<{ id: number }, [number]>("SELECT id FROM cards WHERE id = ?").get(cardId);
+  if (!exists) {
+    return null;
+  }
+
   const outcome = await ensureCardEmbeddings(db, {
     ...options,
     preferCachedOnRead: true,

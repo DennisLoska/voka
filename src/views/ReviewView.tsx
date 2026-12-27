@@ -668,6 +668,14 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                         }
                         onClick={handleCardSurfaceClick}
                         onKeyDown={(event) => {
+                          const target = event.target as HTMLElement | null;
+                          if (
+                            target &&
+                            target !== event.currentTarget &&
+                            target.closest("button, a, input, textarea, select, [data-no-flip]")
+                          ) {
+                            return;
+                          }
                           if (event.key === "Enter" || event.code === "Space") {
                             event.preventDefault();
                             event.stopPropagation();

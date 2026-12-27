@@ -479,4 +479,284 @@ describe("Graph & Related REST endpoints", () => {
       db.close();
     }
   });
+
+  test("local-semantic corpus fingerprint refreshes TF-IDF vectors immediately after card deletion", async () => {
+    const db = createSeededMemoryDb();
+    try {
+      const initial = await getConceptGraph(db, {}, { env: {} });
+      const deletedId = initial.nodes[0]!.id;
+
+      db.prepare("DELETE FROM cards WHERE id = ?").run(deletedId);
+
+      // Next read must detect corpus change and match a forced reindex identically.
+      const afterDelete = await getConceptGraph(db, {}, { env: {} });
+      await reindexCardEmbeddings(db, { env: {}, force: true });
+      const afterForced = await getConceptGraph(db, {}, { env: {} });
+
+      expect(afterDelete.nodes.length).toBe(14);
+      expect(afterDelete.edges).toEqual(afterForced.edges);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("concurrent card deletion during in-flight LM Studio request never fails with FK error", async () => {
+    const db = openDb(":memory:");
+    try {
+      upsertDeck(db, {
+        domains: [{ slug: "systems", name: "Systems" }],
+        cards: [
+          { domain_slug: "systems", term: "Alpha", short_definition: "First card" },
+          { domain_slug: "systems", term: "Beta", short_definition: "Second card" },
+          { domain_slug: "systems", term: "Gamma", short_definition: "Third card" },
+        ],
+      });
+
+      writeSavedLmStudioConfig(db, {
+        enabled: true,
+        baseUrl: "http://127.0.0.1:1234/v1",
+        defaultModel: "embed-v1",
+      });
+
+      const firstCard = db
+        .query<{ id: number }, []>("SELECT id FROM cards ORDER BY id ASC LIMIT 1")
+        .get()!;
+
+      const deletingFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { input: string[] };
+        // Simulate concurrent DELETE while LM Studio request is in flight.
+        db.prepare("DELETE FROM cards WHERE id = ?").run(firstCard.id);
+        return new Response(
+          JSON.stringify({
+            model: "embed-v1",
+            data: body.input.map((_t, idx) => ({
+              index: idx,
+              embedding: [1, idx + 1, 0],
+            })),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as typeof fetch;
+
+      const result = await reindexCardEmbeddings(db, { env: {}, fetchFn: deletingFetch });
+      expect(result.backend).toBe("lmstudio");
+      expect(result.totalCards).toBe(2);
+      expect(result.indexedCards).toBe(2);
+
+      const stored = db
+        .query<{ card_id: number }, []>("SELECT card_id FROM card_embeddings ORDER BY card_id ASC")
+        .all();
+      expect(stored.length).toBe(2);
+      expect(stored.some((r) => r.card_id === firstCard.id)).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("LM Studio same-dimension model swap rebuilds uniformly, and resolved model preserves partial reuse", async () => {
+    const db = openDb(":memory:");
+    try {
+      upsertDeck(db, {
+        domains: [{ slug: "systems", name: "Systems" }],
+        cards: [
+          { domain_slug: "systems", term: "Card One", short_definition: "Distributed queues" },
+          { domain_slug: "systems", term: "Card Two", short_definition: "Message brokers" },
+          { domain_slug: "systems", term: "Card Three", short_definition: "Storage logs" },
+        ],
+      });
+
+      writeSavedLmStudioConfig(db, {
+        enabled: true,
+        baseUrl: "http://127.0.0.1:1234/v1",
+        defaultModel: "alias-embed",
+      });
+
+      let currentBackendModel = "resolved-model-A";
+      const batchSizes: number[] = [];
+
+      const dynamicFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { model: string; input: string[] };
+        batchSizes.push(body.input.length);
+        const vec =
+          currentBackendModel === "resolved-model-A" ? [1, 0, 0] : [0, 1, 0];
+        return new Response(
+          JSON.stringify({
+            model: currentBackendModel,
+            data: body.input.map((_t, idx) => ({ index: idx, embedding: vec })),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as typeof fetch;
+
+      // 1. Initial index with resolved-model-A (3 cards).
+      const r1 = await reindexCardEmbeddings(db, { env: {}, fetchFn: dynamicFetch, force: true });
+      expect(r1.model).toBe("resolved-model-A");
+      expect(batchSizes).toEqual([3]);
+
+      // 2. Edit 1 card under the SAME model -> partial reuse embeds ONLY 1 card!
+      const c1 = db.query<{ id: number }, []>("SELECT id FROM cards ORDER BY id ASC LIMIT 1").get()!;
+      db.prepare("UPDATE cards SET short_definition = ? WHERE id = ?").run(
+        "Updated distributed queues",
+        c1.id,
+      );
+      const r2 = await reindexCardEmbeddings(db, { env: {}, fetchFn: dynamicFetch, force: false });
+      expect(r2.indexedCards).toBe(1);
+      expect(r2.reusedCards).toBe(2);
+      expect(batchSizes).toEqual([3, 1]);
+
+      // 3. Backend silently swaps alias-embed from resolved-model-A -> resolved-model-B (same 3D!)
+      //    Edit 1 card -> must detect model mismatch and rebuild ALL 3 cards cleanly (never mixing vectors!).
+      currentBackendModel = "resolved-model-B";
+      db.prepare("UPDATE cards SET short_definition = ? WHERE id = ?").run(
+        "Second update triggering model swap detection",
+        c1.id,
+      );
+      const r3 = await reindexCardEmbeddings(db, { env: {}, fetchFn: dynamicFetch, force: false });
+      expect(r3.model).toBe("resolved-model-B");
+      expect(r3.indexedCards).toBe(3);
+      expect(r3.reusedCards).toBe(0);
+      expect(batchSizes).toEqual([3, 1, 1, 3]);
+
+      const storedRows = db
+        .query<{ model: string; vector_json: string }, []>(
+          "SELECT model, vector_json FROM card_embeddings",
+        )
+        .all();
+      expect(storedRows.every((r) => r.model === "resolved-model-B")).toBe(true);
+      expect(storedRows.every((r) => r.vector_json === "[0,1,0]")).toBe(true);
+
+      // 4. Changing configured defaultModel in settings invalidates cache even with force: false.
+      writeSavedLmStudioConfig(db, {
+        enabled: true,
+        baseUrl: "http://127.0.0.1:1234/v1",
+        defaultModel: "explicit-model-C",
+      });
+      currentBackendModel = "explicit-model-C";
+      const r4 = await reindexCardEmbeddings(db, { env: {}, fetchFn: dynamicFetch, force: false });
+      expect(r4.model).toBe("explicit-model-C");
+      expect(r4.indexedCards).toBe(3);
+      expect(r4.reusedCards).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("guards GET /api/graph and /api/cards/:id/related against cross-site requests and 404 lazy indexing", async () => {
+    const db = createSeededMemoryDb();
+    writeSavedLmStudioConfig(db, {
+      enabled: true,
+      baseUrl: "http://127.0.0.1:1234/v1",
+      defaultModel: "embed-test",
+    });
+
+    let outboundCalls = 0;
+    const countingFetch = (async () => {
+      outboundCalls += 1;
+      return new Response("fail", { status: 503 });
+    }) as typeof fetch;
+
+    const app = createApp(
+      { VOKA_DB_PATH: ":memory:", LMSTUDIO_EMBEDDING_MODEL: "override-embed" },
+      { db, autoSeed: false, embeddingFetch: countingFetch },
+    );
+
+    try {
+      // Cross-site GETs are blocked before touching embeddings or LM Studio.
+      const crossGraph = await app.fetch(
+        new Request(`${BASE_URL}/api/graph`, {
+          headers: { "sec-fetch-site": "cross-site" },
+        }),
+      );
+      expect(crossGraph.status).toBe(403);
+      expect(outboundCalls).toBe(0);
+
+      const crossRelated = await app.fetch(
+        new Request(`${BASE_URL}/api/cards/1/related`, {
+          headers: { "sec-fetch-site": "cross-site" },
+        }),
+      );
+      expect(crossRelated.status).toBe(403);
+      expect(outboundCalls).toBe(0);
+
+      // Nonexistent card returns 404 immediately with ZERO outbound embedding calls.
+      const missingRes = await app.fetch(new Request(`${BASE_URL}/api/cards/999999/related`));
+      expect(missingRes.status).toBe(404);
+      expect(outboundCalls).toBe(0);
+
+      // Invalid reindex payload returns 400.
+      const badReindex = await app.fetch(
+        new Request(`${BASE_URL}/api/graph/reindex`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ force: "yes" }),
+        }),
+      );
+      expect(badReindex.status).toBe(400);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("bounded edge selection preserves per-node neighbors and isolated cards stay at 0 similarity", async () => {
+    const db = openDb(":memory:");
+    try {
+      upsertDeck(db, {
+        domains: [
+          { slug: "alpha", name: "Alpha" },
+          { slug: "beta", name: "Beta" },
+        ],
+        cards: [
+          { domain_slug: "alpha", term: "Xylophone", short_definition: "Unique percussion instrument" },
+          { domain_slug: "beta", term: "Quasar", short_definition: "Distant luminous galaxy nucleus" },
+        ],
+      });
+
+      const isolatedGraph = await getConceptGraph(db, { minSimilarity: 0.01 }, { env: {} });
+      expect(isolatedGraph.nodes.length).toBe(2);
+      // Zero shared features must yield 0 edges (no false hash collisions).
+      expect(isolatedGraph.edges.length).toBe(0);
+
+      // Now test per-node neighbor preservation on a 20-card multi-cluster deck with tight edge limit.
+      const clusterCards = [];
+      for (let i = 0; i < 10; i += 1) {
+        clusterCards.push({
+          domain_slug: "alpha",
+          term: `Distributed Consensus ${i}`,
+          short_definition: `Quorum leader replication protocol variant ${i} for fault tolerance.`,
+          tags: ["consensus", "quorum", "replication"],
+        });
+        clusterCards.push({
+          domain_slug: "beta",
+          term: `Browser Typography ${i}`,
+          short_definition: `CSS font layout metrics variant ${i} for responsive rendering.`,
+          tags: ["css", "typography", "layout"],
+        });
+      }
+      upsertDeck(db, {
+        domains: [
+          { slug: "alpha", name: "Alpha" },
+          { slug: "beta", name: "Beta" },
+        ],
+        cards: clusterCards,
+      });
+
+      const boundedGraph = await getConceptGraph(
+        db,
+        { minSimilarity: 0.05, limit: 20 },
+        { env: {} },
+      );
+      expect(boundedGraph.edges.length).toBe(20);
+      // Both alpha and beta clusters must retain connected nodes (neither cluster starved).
+      const alphaConnected = boundedGraph.nodes.filter(
+        (n) => n.domainSlug === "alpha" && n.degree > 0,
+      ).length;
+      const betaConnected = boundedGraph.nodes.filter(
+        (n) => n.domainSlug === "beta" && n.degree > 0,
+      ).length;
+      expect(alphaConnected).toBeGreaterThanOrEqual(8);
+      expect(betaConnected).toBeGreaterThanOrEqual(8);
+    } finally {
+      db.close();
+    }
+  });
 });

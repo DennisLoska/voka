@@ -99,6 +99,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
 
   let cardsAbort: AbortController | null = null;
   let loadMoreAbort: AbortController | null = null;
+  let jumpAbort: AbortController | null = null;
   let listEpoch = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -209,6 +210,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
   onCleanup(() => {
     cardsAbort?.abort();
     loadMoreAbort?.abort();
+    jumpAbort?.abort();
     if (debounceTimer !== null) clearTimeout(debounceTimer);
   });
 
@@ -241,21 +243,31 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
   };
 
   const handleJumpToRelatedCard = async (cardId: number) => {
+    jumpAbort?.abort();
+    jumpAbort = null;
     setConfirmDeleteId(null);
     const localMatch = cards().find((c) => c.id === cardId);
     if (localMatch) {
       setSelectedCard(localMatch);
       return;
     }
+    const controller = new AbortController();
+    jumpAbort = controller;
     try {
-      const fetched = await fetchCardById(cardId);
+      const fetched = await fetchCardById(cardId, controller.signal);
+      if (controller.signal.aborted || !selectedCard()) return;
       setSelectedCard(fetched);
     } catch (err) {
+      if (controller.signal.aborted) return;
       toast({
         title: "Could not open related card",
         description: err instanceof Error ? err.message : "Please try again.",
         variant: "destructive",
       });
+    } finally {
+      if (jumpAbort === controller) {
+        jumpAbort = null;
+      }
     }
   };
 
@@ -617,6 +629,8 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
         open={Boolean(selectedCard())}
         onOpenChange={(open) => {
           if (!open) {
+            jumpAbort?.abort();
+            jumpAbort = null;
             setSelectedCard(null);
             setConfirmDeleteId(null);
           }
