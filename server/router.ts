@@ -25,6 +25,11 @@ import {
   type EffectiveLmStudioConfig,
 } from "./ai-store.ts";
 import {
+  evaluateOfflineActiveRecall,
+  extractLearnerExplanation,
+  extractRecallGradeContextFromSystemPrompt,
+} from "./grader.ts";
+import {
   buildOfflineCardTutorReply,
   extractCardContextFromSystemPrompt,
 } from "./tutor.ts";
@@ -100,11 +105,46 @@ function firstSystemText(req: TransportRequest): string {
     .join("\n");
 }
 
-/** Offline Mode: a zero-secret transport that streams a deterministic reply (card-aware when tutor context is present). */
+function messageText(content: TransportRequest["request"]["messages"][number]["content"]): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((part): part is { type: "text"; text: string } => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+}
+
+function findGradeUserText(req: TransportRequest): string {
+  for (let i = req.request.messages.length - 1; i >= 0; i -= 1) {
+    const msg = req.request.messages[i];
+    if (msg?.role !== "user") continue;
+    const text = messageText(msg.content);
+    if (text.includes("<learner_explanation>")) {
+      return text;
+    }
+  }
+  return lastUserSummary(req);
+}
+
+/** Offline Mode: a zero-secret transport that streams a deterministic reply (card-aware for tutor & active recall grading). */
 function offlineTransport(): Transport {
   const reply = (req: TransportRequest) => {
+    const systemText = firstSystemText(req);
+    const gradeContext = extractRecallGradeContextFromSystemPrompt(systemText);
+    if (gradeContext) {
+      const graded = evaluateOfflineActiveRecall(
+        gradeContext,
+        extractLearnerExplanation(findGradeUserText(req)),
+      );
+      return JSON.stringify({
+        verdict: graded.verdict,
+        feedback: graded.feedback,
+        matchedPoints: graded.matchedPoints,
+        missingPoints: graded.missingPoints,
+      });
+    }
     const prompt = lastUserSummary(req);
-    const cardContext = extractCardContextFromSystemPrompt(firstSystemText(req));
+    const cardContext = extractCardContextFromSystemPrompt(systemText);
     if (cardContext) {
       return buildOfflineCardTutorReply(cardContext, prompt);
     }

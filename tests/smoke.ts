@@ -179,6 +179,38 @@ assert.equal(tutorEvents.at(-1)?.type, "done");
 const tutorReply = tutorEvents.map((e) => (e.type === "delta" ? (e.text ?? "") : "")).join("");
 assert.match(tutorReply, /Backpressure/);
 
+// Active recall AI grading in Offline Mode
+const gradeOkRes = await app.fetch(
+  new Request(`${base}/api/review/grade`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      cardId: smokeCardId,
+      explanation: "Flow-control signal telling producers to slow down when consumers fill up.",
+    }),
+  }),
+);
+assert.equal(gradeOkRes.status, 200);
+const gradeOk = (await gradeOkRes.json()) as { correct: boolean; verdict: string; mode: string };
+assert.equal(gradeOk.correct, true);
+assert.equal(gradeOk.verdict, "correct");
+assert.equal(gradeOk.mode, "offline");
+
+const gradeMissRes = await app.fetch(
+  new Request(`${base}/api/review/grade`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      cardId: smokeCardId,
+      explanation: "An unrelated color token in CSS.",
+    }),
+  }),
+);
+assert.equal(gradeMissRes.status, 200);
+const gradeMiss = (await gradeMissRes.json()) as { correct: boolean; verdict: string };
+assert.equal(gradeMiss.correct, false);
+assert.equal(gradeMiss.verdict, "incorrect");
+
 // Origin guard + protocol header checks
 const crossOrigin = await app.fetch(
   new Request(`${base}/api/chat`, { method: "POST", headers: { ...chatHeaders, origin: "https://evil.example" }, body: chatBody }),

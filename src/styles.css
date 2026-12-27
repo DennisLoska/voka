@@ -58,11 +58,21 @@ body,
 }
 
 .voka-card-inner.is-flipped .voka-card-face-front {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
   pointer-events: none;
 }
 
 .voka-card-inner:not(.is-flipped) .voka-card-face-back {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
   pointer-events: none;
+}
+
+.voka-stage-scroll {
+  scrollbar-gutter: stable;
 }
 
 /* Tactile card advance animations */
@@ -109,6 +119,57 @@ body,
 
 .voka-card-exit-again {
   animation: voka-card-exit-again 160ms ease-in forwards;
+}
+
+/* Celebratory active recall feedback animations */
+@keyframes voka-celebrate-glow {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--success) 45%, transparent);
+  }
+  45% {
+    box-shadow: 0 0 0 6px color-mix(in oklab, var(--success) 22%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--success) 0%, transparent);
+  }
+}
+
+@keyframes voka-sparkle-pop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.35) rotate(0deg);
+  }
+  30% {
+    opacity: 1;
+    transform: translate3d(var(--sparkle-x, 0px), var(--sparkle-y, -12px), 0) scale(1.1) rotate(35deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--sparkle-x, 0px) * 1.45), calc(var(--sparkle-y, -12px) * 1.6), 0) scale(0.45) rotate(90deg);
+  }
+}
+
+@keyframes voka-auto-easy-shrink {
+  0% {
+    transform: scaleX(1);
+  }
+  100% {
+    transform: scaleX(0);
+  }
+}
+
+.voka-card-celebrate {
+  animation: voka-celebrate-glow 850ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.voka-celebrate-sparkle {
+  animation: voka-sparkle-pop 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--sparkle-delay, 80ms);
+}
+
+.voka-auto-easy-bar {
+  transform-origin: left center;
+  animation: voka-auto-easy-shrink var(--auto-easy-duration, 1800ms) linear forwards;
 }
 
 /* Inline SVG diagram scaling */
@@ -187,7 +248,13 @@ body,
 
   .voka-card-enter,
   .voka-card-exit-good,
-  .voka-card-exit-again {
+  .voka-card-exit-again,
+  .voka-card-celebrate,
+  .voka-auto-easy-bar {
     animation: none;
+  }
+
+  .voka-celebrate-sparkle {
+    display: none;
   }
 }
