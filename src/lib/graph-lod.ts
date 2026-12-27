@@ -46,6 +46,8 @@ export interface PlacedEdgeBadge {
 
 export interface GraphLodInput {
   projectedNodes: readonly ProjectedNode[];
+  /** Full (pre-culling) visible node count so LOD thresholds stay stable when projectedNodes is viewport-culled. */
+  totalNodeCount?: number;
   visibleEdges: readonly GraphEdgeDTO[];
   domainClusters: readonly DomainClusterMetrics[];
   camera: CameraTransform;
@@ -78,8 +80,10 @@ export interface GraphLodResult {
 
 const FONT_FAMILY =
   'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+const MAX_LABEL_WIDTH_CACHE = 2000;
 
 let cachedMeasureCtx: CanvasRenderingContext2D | null | undefined;
+const labelWidthCache = new Map<string, number>();
 
 function getMeasureContext(): CanvasRenderingContext2D | null {
   if (cachedMeasureCtx !== undefined) return cachedMeasureCtx;
@@ -105,14 +109,26 @@ export function estimateLabelWidth(
   fontSize: number,
   fontWeight: number,
 ): number {
+  const cacheKey = `${fontWeight}:${fontSize}:${text}`;
+  const cached = labelWidthCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const ctx = getMeasureContext();
+  let width: number;
   if (ctx) {
     ctx.font = `${fontWeight} ${fontSize}px ${FONT_FAMILY}`;
     const measured = ctx.measureText(text).width;
     // Multiply by 1.14 + 12px to absorb webfont/SVG stroke-halo variance across engines.
-    return Math.ceil(measured * 1.14 + 12);
+    width = Math.ceil(measured * 1.14 + 12);
+  } else {
+    width = Math.ceil(text.length * fontSize * 0.7 + 14);
   }
-  return Math.ceil(text.length * fontSize * 0.7 + 14);
+
+  if (labelWidthCache.size >= MAX_LABEL_WIDTH_CACHE) {
+    labelWidthCache.clear();
+  }
+  labelWidthCache.set(cacheKey, width);
+  return width;
 }
 
 export function truncateGraphLabel(text: string, maxLen = 22): string {
@@ -270,7 +286,7 @@ export function computeGraphLod(input: GraphLodInput): GraphLodResult {
   }
 
   const relZoom = fitScale > 0 ? camera.scale / fitScale : 1;
-  const totalVisible = projectedNodes.length;
+  const totalVisible = input.totalNodeCount ?? projectedNodes.length;
   const hasInteractiveFocus = selectedNodeId !== null || hoveredNodeId !== null;
   const isCompactViewport = viewportW < 520;
   const labelPad = isCompactViewport ? 4 : 5;
