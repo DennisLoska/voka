@@ -55,6 +55,7 @@ export interface GraphLodInput {
   mode: "full" | "focus";
   selectedNodeId: number | null;
   hoveredNodeId: number | null;
+  focusedNodeId?: number | null;
   selectedNeighborIds: ReadonlySet<number>;
   hoveredNeighborIds: ReadonlySet<number>;
   searchActive: boolean;
@@ -203,6 +204,7 @@ export function computeGraphLod(input: GraphLodInput): GraphLodResult {
     mode,
     selectedNodeId,
     hoveredNodeId,
+    focusedNodeId = null,
     selectedNeighborIds,
     hoveredNeighborIds,
     searchActive,
@@ -224,8 +226,8 @@ export function computeGraphLod(input: GraphLodInput): GraphLodResult {
   }
 
   // Reserve top-right zoom/fit toolbar box so labels never hide underneath controls.
-  const toolbarWidth = viewportW < 520 ? 156 : 144;
-  const toolbarHeight = viewportW < 520 ? 60 : 52;
+  const toolbarWidth = viewportW < 520 ? 168 : 148;
+  const toolbarHeight = viewportW < 520 ? 70 : 54;
   const reservedUiRects: ScreenRect[] = [
     {
       x: Math.max(0, viewportW - toolbarWidth),
@@ -251,7 +253,8 @@ export function computeGraphLod(input: GraphLodInput): GraphLodResult {
   const labelPad = isCompactViewport ? 4 : 5;
 
   // Compute similarity lookup for neighbor priority ordering.
-  const focalId = hoveredNodeId ?? selectedNodeId;
+  // Selected node takes precedence over hovered node, matching GraphView dimming/edge highlighting.
+  const focalId = selectedNodeId ?? hoveredNodeId;
   const simToFocal = new Map<number, number>();
   if (focalId !== null) {
     for (const edge of visibleEdges) {
@@ -393,11 +396,38 @@ export function computeGraphLod(input: GraphLodInput): GraphLodResult {
       }
     }
 
-    // Priority 3: Direct neighbors of selected/hovered node (ZERO dimmed background labels!)
+    // Keyboard-focused node (if distinct from selected & hovered and not dimmed)
+    if (
+      focusedNodeId !== null &&
+      focusedNodeId !== selectedNodeId &&
+      focusedNodeId !== hoveredNodeId
+    ) {
+      const foc = projectedById.get(focusedNodeId);
+      if (foc && !foc.dimmed) {
+        candidates.push({
+          node: foc,
+          kind: "hovered",
+          priority: 880,
+          fontSize: isCompactViewport ? 12 : 13,
+          fontWeight: 700,
+          maxChars: isCompactViewport ? 20 : 26,
+        });
+      }
+    }
+
+    // Priority 3: Direct neighbors of active focal node (ZERO dimmed background labels!)
+    const activeNeighborSet =
+      selectedNodeId !== null ? selectedNeighborIds : hoveredNeighborIds;
     const neighborCandidates: ProjectedNode[] = [];
     for (const item of activeNodes) {
-      if (item.node.id === selectedNodeId || item.node.id === hoveredNodeId) continue;
-      if (selectedNeighborIds.has(item.node.id) || hoveredNeighborIds.has(item.node.id)) {
+      if (
+        item.node.id === selectedNodeId ||
+        item.node.id === hoveredNodeId ||
+        item.node.id === focusedNodeId
+      ) {
+        continue;
+      }
+      if (activeNeighborSet.has(item.node.id)) {
         neighborCandidates.push(item);
       }
     }
@@ -437,8 +467,24 @@ export function computeGraphLod(input: GraphLodInput): GraphLodResult {
     });
   } else {
     // Overview / Zoom LOD mode (no node selected or hovered)
+    // Always include keyboard-focused node at top priority so Tab traversal reveals its term.
+    if (focusedNodeId !== null) {
+      const foc = projectedById.get(focusedNodeId);
+      if (foc && !foc.dimmed) {
+        candidates.push({
+          node: foc,
+          kind: "hovered",
+          priority: 880,
+          fontSize: isCompactViewport ? 12 : 13,
+          fontWeight: 700,
+          maxChars: isCompactViewport ? 20 : 26,
+        });
+      }
+    }
+
     const eligible = activeNodes.filter(
       (item) =>
+        item.node.id !== focusedNodeId &&
         item.sx >= -20 &&
         item.sx <= viewportW + 20 &&
         item.sy >= -20 &&

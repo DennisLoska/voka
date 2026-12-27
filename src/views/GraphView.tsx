@@ -127,6 +127,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   let inspectAbort: AbortController | null = null;
   let tutorAbort: AbortController | null = null;
   let canvasResizeObserver: ResizeObserver | null = null;
+  let wheelCleanup: (() => void) | null = null;
   let disposed = false;
   let svgEl: SVGSVGElement | undefined;
   let initializedThreshold = false;
@@ -217,6 +218,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     inspectAbort?.abort();
     tutorAbort?.abort();
     canvasResizeObserver?.disconnect();
+    wheelCleanup?.();
+    wheelCleanup = null;
   });
 
   const handleReindex = async () => {
@@ -601,6 +604,12 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     visibleEdges().filter((edge) => isEdgeHighlighted(edge)),
   );
 
+  const activeFocusedNodeId = createMemo(() => {
+    const id = focusedNodeId();
+    if (id === null || !visibleNodeIdSet().has(id)) return null;
+    return id;
+  });
+
   // Obsidian-style Zoom LOD + strict greedy screen-space label collision culling.
   const lod = createMemo(() =>
     computeGraphLod({
@@ -614,6 +623,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       mode: isFocusModeActive() ? "focus" : "full",
       selectedNodeId: selectedNode()?.id ?? null,
       hoveredNodeId: activeHoveredNodeId(),
+      focusedNodeId: activeFocusedNodeId(),
       selectedNeighborIds: selectedNeighborIds(),
       hoveredNeighborIds: hoveredNeighborIds(),
       searchActive: searchQuery().length > 0,
@@ -695,10 +705,17 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   };
 
   const selectNode = (id: number) => {
-    setSelectedNodeId(id);
-    if (focusNeighborhood() && !visibleNodeIdSet().has(id)) {
+    // Capture membership before synchronous SolidJS signal updates recompute visibleNodeIdSet.
+    const inDomainScope = domainScopedNodeIds().has(id);
+    const wasVisible = visibleNodeIdSet().has(id);
+
+    if (!inDomainScope) {
+      setSelectedDomain("");
+      setFocusNeighborhood(false);
+    } else if (focusNeighborhood() && !wasVisible) {
       setFocusNeighborhood(false);
     }
+    setSelectedNodeId(id);
   };
 
   const getSvgLocalPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
@@ -716,7 +733,11 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     const pt = getSvgLocalPoint(event.clientX, event.clientY);
     if (!pt || !svgEl) return;
 
-    svgEl.setPointerCapture(event.pointerId);
+    try {
+      svgEl.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore synthetic or already-cancelled pointer IDs.
+    }
     activePointers.set(event.pointerId, pt);
 
     if (activePointers.size === 1) {
@@ -732,6 +753,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     } else if (activePointers.size === 2) {
       const [p1, p2] = [...activePointers.values()];
       if (p1 && p2) {
+        setHoveredNodeId(null);
         pinchGesture = {
           initialDist: Math.max(12, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
           initialMidX: (p1.x + p2.x) * 0.5,
@@ -786,6 +808,9 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       const dx = pt.x - dragGesture.startX;
       const dy = pt.y - dragGesture.startY;
       if (Math.hypot(dx, dy) > 6) {
+        if (!dragGesture.moved) {
+          setHoveredNodeId(null);
+        }
         dragGesture.moved = true;
       }
       if (dragGesture.moved) {
@@ -805,9 +830,13 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     }
   };
 
-  const handlePointerUp = (event: PointerEvent) => {
+  const cleanupPointer = (event: PointerEvent): {
+    pt: { x: number; y: number } | null;
+    wasSingleTap: boolean;
+  } => {
     const pt = getSvgLocalPoint(event.clientX, event.clientY);
     const wasSingleTap =
+      event.type !== "pointercancel" &&
       dragGesture !== null &&
       dragGesture.pointerId === event.pointerId &&
       !dragGesture.moved &&
@@ -815,11 +844,27 @@ export function GraphView(props: GraphViewProps): JSX.Element {
 
     activePointers.delete(event.pointerId);
     if (svgEl?.hasPointerCapture(event.pointerId)) {
-      svgEl.releasePointerCapture(event.pointerId);
+      try {
+        svgEl.releasePointerCapture(event.pointerId);
+      } catch {
+        // Ignore release errors for cancelled pointers.
+      }
     }
 
-    if (activePointers.size < 2) {
+    if (activePointers.size < 2 && pinchGesture !== null) {
       pinchGesture = null;
+      // Smooth 2->1 finger handoff: re-seed pan drag from the remaining finger.
+      const remaining = activePointers.entries().next();
+      if (!remaining.done) {
+        const [remId, remPt] = remaining.value;
+        dragGesture = {
+          pointerId: remId,
+          startX: remPt.x,
+          startY: remPt.y,
+          originCamera: effectiveCamera(),
+          moved: true,
+        };
+      }
     }
     if (dragGesture?.pointerId === event.pointerId) {
       dragGesture = null;
@@ -828,6 +873,11 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       setDragging(false);
     }
 
+    return { pt, wasSingleTap };
+  };
+
+  const handlePointerUp = (event: PointerEvent) => {
+    const { pt, wasSingleTap } = cleanupPointer(event);
     if (wasSingleTap && pt) {
       // Nearest-node hit resolution gives >= 44px mobile touch targets without neighbor tap stealing.
       const hit = findNearestNodeAtScreenPoint(pt.x, pt.y, projectedNodes(), 24);
@@ -840,8 +890,13 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     }
   };
 
+  const handlePointerCancel = (event: PointerEvent) => {
+    cleanupPointer(event);
+  };
+
   const handleWheel = (event: WheelEvent) => {
     event.preventDefault();
+    setHoveredNodeId(null);
     const pt = getSvgLocalPoint(event.clientX, event.clientY);
     const factor = event.deltaY < 0 ? 1.14 : 0.88;
     if (pt) {
@@ -1159,6 +1214,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                       ref={(el) => {
                         svgEl = el;
                         canvasResizeObserver?.disconnect();
+                        wheelCleanup?.();
                         const updateSize = () => {
                           const rect = el.getBoundingClientRect();
                           if (rect.width > 0 && rect.height > 0) {
@@ -1173,6 +1229,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                           canvasResizeObserver = new ResizeObserver(updateSize);
                           canvasResizeObserver.observe(el);
                         }
+                        el.addEventListener("wheel", handleWheel, { passive: false });
+                        wheelCleanup = () => el.removeEventListener("wheel", handleWheel);
                       }}
                       data-testid="concept-graph-canvas"
                       viewBox={`0 0 ${canvasSize().width} ${canvasSize().height}`}
@@ -1181,8 +1239,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                       onPointerDown={handlePointerDown}
                       onPointerMove={handlePointerMove}
                       onPointerUp={handlePointerUp}
-                      onPointerCancel={handlePointerUp}
-                      onWheel={handleWheel}
+                      onPointerCancel={handlePointerCancel}
+                      onPointerLeave={() => setHoveredNodeId(null)}
                       class={cn(
                         "block h-[360px] w-full touch-none select-none sm:h-[470px] lg:h-[510px]",
                         dragging() ? "cursor-grabbing" : "cursor-grab",

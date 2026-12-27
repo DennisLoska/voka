@@ -467,6 +467,174 @@ describe("graph-lod Obsidian zoom LOD and screen-space label collision culling",
     assertZeroLabelRectOverlap(zoomedIn.lod.nodeLabels.map((l) => l.rect));
   });
 
+  test("handles empty (N=0), single-node (N=1), and zero-neighbor Focus mode cleanly", () => {
+    const emptyLayout = computeGraphWorldLayout([], [], { mode: "full" });
+    expect(emptyLayout.positions.size).toBe(0);
+    expect(emptyLayout.domainClusters).toEqual([]);
+
+    const single = makeSyntheticGraph([
+      { slug: "systems", name: "Systems", color: "blue", count: 1 },
+    ]);
+    const singleFull = computeGraphWorldLayout(single.nodes, [], { mode: "full" });
+    expect(singleFull.positions.get(1)?.x).toBe(0);
+    expect(singleFull.positions.get(1)?.y).toBe(0);
+
+    const singleFocus = computeGraphWorldLayout(single.nodes, [], {
+      mode: "focus",
+      focusNodeId: 1,
+    });
+    expect(singleFocus.positions.get(1)?.x).toBe(0);
+    expect(singleFocus.positions.get(1)?.y).toBe(0);
+  });
+
+  test("preserves selected-over-hovered precedence for edge badges, supports keyboard focus, search, and bridgesOnly LOD", () => {
+    const { nodes, edges } = makeSyntheticGraph([
+      { slug: "alpha", name: "Alpha Domain", color: "blue", count: 8 },
+      { slug: "beta", name: "Beta Domain", color: "emerald", count: 8 },
+    ]);
+
+    const layout = computeGraphWorldLayout(nodes, edges, { mode: "full" });
+    const fit = computeFitCamera(layout.bounds, 860, 500);
+    const adj = new Map<number, Set<number>>();
+    const degreeById = new Map<number, number>();
+    const crossDegreeById = new Map<number, number>();
+    for (const edge of edges) {
+      degreeById.set(edge.source, (degreeById.get(edge.source) ?? 0) + 1);
+      degreeById.set(edge.target, (degreeById.get(edge.target) ?? 0) + 1);
+      if (edge.crossDomain) {
+        crossDegreeById.set(edge.source, (crossDegreeById.get(edge.source) ?? 0) + 1);
+        crossDegreeById.set(edge.target, (crossDegreeById.get(edge.target) ?? 0) + 1);
+      }
+      if (!adj.has(edge.source)) adj.set(edge.source, new Set());
+      if (!adj.has(edge.target)) adj.set(edge.target, new Set());
+      adj.get(edge.source)!.add(edge.target);
+      adj.get(edge.target)!.add(edge.source);
+    }
+
+    // Selected node 1 (Alpha), while hovering an unrelated dimmed node 15 (Beta)
+    const selectedNeighbors = adj.get(1) ?? new Set<number>();
+    const hoveredNeighbors = adj.get(15) ?? new Set<number>();
+    const projected: ProjectedNode[] = nodes.map((node) => {
+      const pos = layout.positions.get(node.id)!;
+      const dimmed = node.id !== 1 && !selectedNeighbors.has(node.id) && node.id !== 15;
+      return {
+        node,
+        wx: pos.x,
+        wy: pos.y,
+        worldRadius: pos.worldRadius,
+        sx: pos.x * fit.scale + fit.tx,
+        sy: pos.y * fit.scale + fit.ty,
+        rScreen: computeScreenNodeRadius(pos.worldRadius, fit.scale),
+        dimmed,
+      };
+    });
+
+    const lodSelHover = computeGraphLod({
+      projectedNodes: projected,
+      visibleEdges: edges,
+      domainClusters: layout.domainClusters,
+      camera: fit,
+      fitScale: fit.scale,
+      viewportW: 860,
+      viewportH: 500,
+      mode: "full",
+      selectedNodeId: 1,
+      hoveredNodeId: 15,
+      selectedNeighborIds: selectedNeighbors,
+      hoveredNeighborIds: hoveredNeighbors,
+      searchActive: false,
+      searchMatchIds: new Set(),
+      bridgesOnly: false,
+      degreeById,
+      crossDegreeById,
+    });
+
+    // Edge badges must ONLY belong to selected node 1's edges, NEVER hovered node 15's dimmed edges.
+    for (const badge of lodSelHover.edgeBadges) {
+      const edge = edges.find((e) => e.id === badge.edgeId)!;
+      expect(edge.source === 1 || edge.target === 1).toBe(true);
+    }
+    // Hovered node 15's dimmed neighbors must NOT receive labels.
+    for (const label of lodSelHover.nodeLabels) {
+      const item = projected.find((p) => p.node.id === label.nodeId)!;
+      expect(item.dimmed).toBe(false);
+    }
+
+    // Keyboard focus on a dense overview must surface the focused node's label.
+    const dense = makeSyntheticGraph([
+      { slug: "d1", name: "Domain One", color: "blue", count: 20 },
+      { slug: "d2", name: "Domain Two", color: "emerald", count: 20 },
+    ]);
+    const denseLayout = computeGraphWorldLayout(dense.nodes, dense.edges, { mode: "full" });
+    const denseFit = computeFitCamera(denseLayout.bounds, 860, 500);
+    const denseProjected: ProjectedNode[] = dense.nodes.map((node) => {
+      const pos = denseLayout.positions.get(node.id)!;
+      return {
+        node,
+        wx: pos.x,
+        wy: pos.y,
+        worldRadius: pos.worldRadius,
+        sx: pos.x * denseFit.scale + denseFit.tx,
+        sy: pos.y * denseFit.scale + denseFit.ty,
+        rScreen: computeScreenNodeRadius(pos.worldRadius, denseFit.scale),
+        dimmed: false,
+      };
+    });
+    const lodKeyboard = computeGraphLod({
+      projectedNodes: denseProjected,
+      visibleEdges: dense.edges,
+      domainClusters: denseLayout.domainClusters,
+      camera: denseFit,
+      fitScale: denseFit.scale,
+      viewportW: 860,
+      viewportH: 500,
+      mode: "full",
+      selectedNodeId: null,
+      hoveredNodeId: null,
+      focusedNodeId: 5,
+      selectedNeighborIds: new Set(),
+      hoveredNeighborIds: new Set(),
+      searchActive: false,
+      searchMatchIds: new Set(),
+      bridgesOnly: false,
+      degreeById: new Map(),
+      crossDegreeById: new Map(),
+    });
+    expect(lodKeyboard.nodeLabels.some((l) => l.nodeId === 5)).toBe(true);
+    assertZeroLabelRectOverlap([
+      ...lodKeyboard.clusterLabels.map((c) => c.rect),
+      ...lodKeyboard.nodeLabels.map((l) => l.rect),
+    ]);
+
+    // Search mode: only matching non-dimmed nodes receive labels.
+    const searchMatchIds = new Set([1, 2]);
+    const searchProjected = projected.map((item) => ({
+      ...item,
+      dimmed: !searchMatchIds.has(item.node.id),
+    }));
+    const lodSearch = computeGraphLod({
+      projectedNodes: searchProjected,
+      visibleEdges: edges,
+      domainClusters: layout.domainClusters,
+      camera: fit,
+      fitScale: fit.scale,
+      viewportW: 860,
+      viewportH: 500,
+      mode: "full",
+      selectedNodeId: null,
+      hoveredNodeId: null,
+      selectedNeighborIds: new Set(),
+      hoveredNeighborIds: new Set(),
+      searchActive: true,
+      searchMatchIds,
+      bridgesOnly: false,
+      degreeById,
+      crossDegreeById,
+    });
+    expect(lodSearch.nodeLabels.length).toBeGreaterThanOrEqual(1);
+    expect(lodSearch.nodeLabels.every((l) => searchMatchIds.has(l.nodeId))).toBe(true);
+  });
+
   test("server-side getConceptGraph produces well-separated coordinates in [0, 1] for dense single domain", async () => {
     const db = openDb(":memory:");
     try {

@@ -97,6 +97,7 @@ interface GraphGeometryMetrics {
   dimmedLabeledNodeIds: string[];
   edgeBadgeCount: number;
   overlappingEdgeBadges: Array<{ badge: string; collidedWith: string }>;
+  toolbarOverlappingLabels: string[];
 }
 
 /**
@@ -450,6 +451,21 @@ async function measureGraphGeometry(page: Page): Promise<GraphGeometryMetrics> {
       }
     }
 
+    const toolbarEl = document.querySelector<HTMLElement>('[aria-label="Graph zoom controls"]');
+    const toolbarRect = toolbarEl?.getBoundingClientRect() ?? null;
+    const toolbarOverlappingLabels: string[] = [];
+    if (toolbarRect && toolbarRect.width > 0 && toolbarRect.height > 0) {
+      for (const lbl of labels) {
+        const ox =
+          Math.min(lbl.x + lbl.w, toolbarRect.right) - Math.max(lbl.x, toolbarRect.left);
+        const oy =
+          Math.min(lbl.y + lbl.h, toolbarRect.bottom) - Math.max(lbl.y, toolbarRect.top);
+        if (ox > 0 && oy > 0) {
+          toolbarOverlappingLabels.push(lbl.text);
+        }
+      }
+    }
+
     return {
       visibleNodeCount: circles.length,
       overlappingNodePairs: overlappingNodePairs.slice(0, 10),
@@ -462,6 +478,7 @@ async function measureGraphGeometry(page: Page): Promise<GraphGeometryMetrics> {
       dimmedLabeledNodeIds,
       edgeBadgeCount: badges.length,
       overlappingEdgeBadges: overlappingEdgeBadges.slice(0, 10),
+      toolbarOverlappingLabels,
     };
   });
 }
@@ -489,6 +506,11 @@ function appendGraphGeometryFailures(
   if (geom.overlappingEdgeBadges.length > 0) {
     failures.push(
       `[${contextLabel}] Edge % badges collided with labels/nodes: ${JSON.stringify(geom.overlappingEdgeBadges.slice(0, 3))}`,
+    );
+  }
+  if (geom.toolbarOverlappingLabels.length > 0) {
+    failures.push(
+      `[${contextLabel}] Labels overlapped Graph zoom controls toolbar: ${JSON.stringify(geom.toolbarOverlappingLabels.slice(0, 3))}`,
     );
   }
 }
@@ -2233,16 +2255,32 @@ export async function runVisualVerification(
             passed: focusFailures.length === 0,
           });
         } catch (err) {
+          let screenshotRel = "";
+          if (page) {
+            const failShotPath = join(
+              outDir,
+              `error-dense-graph-${viewport.name}-${theme.name}.png`,
+            );
+            try {
+              await page.screenshot({ path: failShotPath });
+              screenshotRel = toRepoRelativePath(failShotPath, repoRoot);
+            } catch {
+              // Best-effort failure screenshot.
+            }
+          }
+          const diag = diagnostics?.snapshot() ?? {
+            consoleErrors: [],
+            pageErrors: [],
+            failedApiRequests: [],
+          };
           checks.push({
             id: `dense-graph-${viewport.name}-${theme.name}`,
             viewport: viewport.name,
             theme: theme.name,
             view: "graph-dense",
-            screenshot: "",
+            screenshot: screenshotRel,
             layout: emptyLayout(viewport),
-            consoleErrors: [],
-            pageErrors: [],
-            failedApiRequests: [],
+            ...diag,
             assertions: {},
             failures: [err instanceof Error ? err.message : String(err)],
             passed: false,
