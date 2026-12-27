@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
-import { Badge, Button, cn, IconArrowRight, Skeleton } from "@pelen/kit/ui";
+import { Badge, Button, cn, IconArrowRight, IconClock, Skeleton } from "@pelen/kit/ui";
 import { fetchRelatedCards, type RelatedCardDTO } from "../lib/api.ts";
 import { getDomainAccentColor, IconNetwork, shortenDomainName } from "../lib/domain-style.tsx";
 
@@ -10,6 +10,7 @@ export interface RelatedCardsSectionProps {
   enabled?: boolean;
   onSelectCard?: (cardId: number) => void;
   onOpenInGraph?: (cardId: number) => void;
+  onOpenRecallHistory?: (cardId: number) => void;
 }
 
 export function RelatedCardsSection(props: RelatedCardsSectionProps): JSX.Element {
@@ -169,64 +170,99 @@ export function RelatedCardsSection(props: RelatedCardsSectionProps): JSX.Elemen
         </div>
       }
     >
-      <Show when={(props.enabled ?? true) && !loading() && items().length > 0}>
+      <Show
+        when={
+          (props.enabled ?? true) &&
+          ((!loading() && items().length > 0) || Boolean(props.onOpenRecallHistory))
+        }
+      >
         <div
           data-no-flip="true"
           data-testid="review-related-strip"
           class="border-t border-border/60 pt-2.5"
         >
           <div class="mb-1.5 flex items-center justify-between gap-2">
-            <span class="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-              <IconNetwork size={11} class="text-primary" />
-              <span>Related Concepts</span>
-            </span>
-            <Show when={props.onOpenInGraph}>
-              <button
-                type="button"
-                data-no-flip="true"
-                onKeyDown={stopCardKeyboardBubble}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onOpenInGraph?.(props.cardId);
-                }}
-                class="inline-flex min-h-[44px] items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[28px] md:px-1.5 md:text-[11px]"
-              >
-                <span>Graph</span>
-                <IconArrowRight size={11} />
-              </button>
+            <Show
+              when={!loading() && items().length > 0}
+              fallback={
+                <span class="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                  <IconClock size={11} class="text-primary" />
+                  <span>Active Recall</span>
+                </span>
+              }
+            >
+              <span class="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                <IconNetwork size={11} class="text-primary" />
+                <span>Related Concepts</span>
+              </span>
             </Show>
-          </div>
-          <div class="flex flex-wrap items-center gap-1.5">
-            <For each={items()}>
-              {(rel) => (
+            <div class="flex shrink-0 items-center gap-1">
+              <Show when={props.onOpenRecallHistory}>
+                <button
+                  type="button"
+                  data-no-flip="true"
+                  data-testid="review-recall-history-btn"
+                  onKeyDown={stopCardKeyboardBubble}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onOpenRecallHistory?.(props.cardId);
+                  }}
+                  class="inline-flex min-h-[44px] items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[28px] md:px-1.5 md:text-[11px]"
+                >
+                  <IconClock size={11} />
+                  <span>History</span>
+                </button>
+              </Show>
+              <Show when={props.onOpenInGraph && !loading() && items().length > 0}>
                 <button
                   type="button"
                   data-no-flip="true"
                   onKeyDown={stopCardKeyboardBubble}
                   onClick={(e) => {
                     e.stopPropagation();
-                    props.onOpenInGraph?.(rel.id);
+                    props.onOpenInGraph?.(props.cardId);
                   }}
-                  class={cn(
-                    "inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[28px] md:px-2.5 md:text-[11px]",
-                    rel.crossDomain
-                      ? "border-primary/40 bg-primary/8 text-foreground hover:bg-primary/15"
-                      : "border-border bg-muted/40 text-foreground hover:bg-accent",
-                  )}
+                  class="inline-flex min-h-[44px] items-center gap-1 rounded-md px-2 text-xs font-medium text-primary hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[28px] md:px-1.5 md:text-[11px]"
                 >
-                  <span
-                    class="size-1.5 shrink-0 rounded-full"
-                    style={{ "background-color": getDomainAccentColor(rel.domainColor) }}
-                    aria-hidden="true"
-                  />
-                  <span class="truncate">{rel.term}</span>
-                  <span class="shrink-0 text-[10px] text-muted-foreground tabular-nums">
-                    {formatPct(rel.similarity)}
-                  </span>
+                  <span>Graph</span>
+                  <IconArrowRight size={11} />
                 </button>
-              )}
-            </For>
+              </Show>
+            </div>
           </div>
+          <Show when={!loading() && items().length > 0}>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <For each={items()}>
+                {(rel) => (
+                  <button
+                    type="button"
+                    data-no-flip="true"
+                    onKeyDown={stopCardKeyboardBubble}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onOpenInGraph?.(rel.id);
+                    }}
+                    class={cn(
+                      "inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[28px] md:px-2.5 md:text-[11px]",
+                      rel.crossDomain
+                        ? "border-primary/40 bg-primary/8 text-foreground hover:bg-primary/15"
+                        : "border-border bg-muted/40 text-foreground hover:bg-accent",
+                    )}
+                  >
+                    <span
+                      class="size-1.5 shrink-0 rounded-full"
+                      style={{ "background-color": getDomainAccentColor(rel.domainColor) }}
+                      aria-hidden="true"
+                    />
+                    <span class="truncate">{rel.term}</span>
+                    <span class="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+                      {formatPct(rel.similarity)}
+                    </span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
         </div>
       </Show>
     </Show>

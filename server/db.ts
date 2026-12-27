@@ -94,6 +94,22 @@ export interface CardEmbeddingRow {
   updated_at: string;
 }
 
+export interface RecallAttemptRow {
+  id: number;
+  card_id: number;
+  direction: "term-first" | "paraphrase-first";
+  user_input: string;
+  correct: number;
+  verdict: "correct" | "partial" | "incorrect";
+  feedback: string;
+  matched_points_json: string;
+  missing_points_json: string;
+  provider: string;
+  model: string;
+  mode: "live" | "offline";
+  created_at: string;
+}
+
 export interface DeckDomainInput {
   slug?: string;
   name: string;
@@ -301,12 +317,29 @@ CREATE TABLE IF NOT EXISTS card_embeddings (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS recall_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+  direction TEXT NOT NULL DEFAULT 'term-first' CHECK (direction IN ('term-first', 'paraphrase-first')),
+  user_input TEXT NOT NULL,
+  correct INTEGER NOT NULL CHECK (correct IN (0, 1)),
+  verdict TEXT NOT NULL CHECK (verdict IN ('correct', 'partial', 'incorrect')),
+  feedback TEXT NOT NULL,
+  matched_points_json TEXT NOT NULL DEFAULT '[]',
+  missing_points_json TEXT NOT NULL DEFAULT '[]',
+  provider TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  mode TEXT NOT NULL DEFAULT 'offline' CHECK (mode IN ('live', 'offline')),
+  created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_cards_domain_state_due ON cards(domain_id, state, due_at);
 CREATE INDEX IF NOT EXISTS idx_cards_state_due ON cards(state, due_at);
 CREATE INDEX IF NOT EXISTS idx_review_logs_card_id ON review_logs(card_id);
 CREATE INDEX IF NOT EXISTS idx_review_logs_reviewed_at ON review_logs(reviewed_at);
 CREATE INDEX IF NOT EXISTS idx_curation_runs_ran_at ON curation_runs(ran_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_card_embeddings_backend ON card_embeddings(backend);
+CREATE INDEX IF NOT EXISTS idx_recall_attempts_card_created ON recall_attempts(card_id, created_at DESC, id DESC);
 `;
 
 /**

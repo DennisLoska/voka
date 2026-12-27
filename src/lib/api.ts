@@ -251,6 +251,7 @@ export interface GradeRecallInput {
 }
 
 export interface GradeRecallResponse {
+  attemptId?: number;
   cardId: number;
   correct: boolean;
   verdict: RecallVerdict;
@@ -262,6 +263,40 @@ export interface GradeRecallResponse {
     provider: string;
     model: string;
   };
+}
+
+export interface RecallAttemptDTO {
+  id: number;
+  cardId: number;
+  direction: RecallDirection;
+  userInput: string;
+  correct: boolean;
+  verdict: RecallVerdict;
+  feedback: string;
+  matchedPoints: string[];
+  missingPoints: string[];
+  provider: string;
+  model: string;
+  mode: "live" | "offline";
+  createdAt: string;
+}
+
+export interface RecallHistorySummaryDTO {
+  totalAttempts: number;
+  correctCount: number;
+  partialCount: number;
+  incorrectCount: number;
+  accuracyRate: number;
+  recurringMissingPoints: string[];
+  recentMatchedPoints: string[];
+}
+
+export interface CardRecallHistoryResponse {
+  cardId: number;
+  cardTerm: string;
+  total: number;
+  attempts: RecallAttemptDTO[];
+  summary: RecallHistorySummaryDTO;
 }
 
 export async function submitReviewAnswer(
@@ -285,6 +320,21 @@ export async function gradeActiveRecall(
     body: JSON.stringify(input),
     signal,
   });
+}
+
+export async function fetchCardRecallHistory(
+  cardId: number,
+  options?: { limit?: number; offset?: number },
+  signal?: AbortSignal,
+): Promise<CardRecallHistoryResponse> {
+  const query = new URLSearchParams();
+  if (options?.limit !== undefined) query.set("limit", String(options.limit));
+  if (options?.offset !== undefined) query.set("offset", String(options.offset));
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  return requestJson<CardRecallHistoryResponse>(
+    `/api/cards/${cardId}/recall-history${suffix}`,
+    { signal },
+  );
 }
 
 export async function fetchCards(

@@ -20,7 +20,9 @@ import {
   ChatLauncher,
   EmptyState,
   IconAlert,
+  IconArrowRight,
   IconButton,
+  IconClock,
   IconPlus,
   IconRefresh,
   IconSearch,
@@ -39,10 +41,12 @@ import { CardFormDialog } from "../components/CardFormDialog.tsx";
 import type { TutorCardContext } from "../components/CardTutorDrawer.tsx";
 import { DiagramView } from "../components/DiagramView.tsx";
 import { DomainFilterBar } from "../components/DomainFilterBar.tsx";
+import { RecallHistorySidebar } from "../components/RecallHistorySidebar.tsx";
 import { RelatedCardsSection } from "../components/RelatedCardsSection.tsx";
 import {
   deleteCard,
   fetchCardById,
+  fetchCardRecallHistory,
   fetchCards,
   fetchDomains,
   type CardDTO,
@@ -96,6 +100,8 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
   const [selectedCard, setSelectedCard] = createSignal<CardDTO | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = createSignal<number | null>(null);
   const [deleting, setDeleting] = createSignal(false);
+  const [recallHistoryOpen, setRecallHistoryOpen] = createSignal(false);
+  const [recallAttemptCount, setRecallAttemptCount] = createSignal<number | null>(null);
 
   const [formOpen, setFormOpen] = createSignal(false);
   const [editingCard, setEditingCard] = createSignal<CardDTO | null>(null);
@@ -103,6 +109,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
   let cardsAbort: AbortController | null = null;
   let loadMoreAbort: AbortController | null = null;
   let jumpAbort: AbortController | null = null;
+  let recallCountAbort: AbortController | null = null;
   let listEpoch = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -211,13 +218,35 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
   });
 
   createEffect(() => {
-    props.onActiveCardChange?.(selectedCard());
+    const card = selectedCard();
+    props.onActiveCardChange?.(card);
+    recallCountAbort?.abort();
+    recallCountAbort = null;
+    if (!card) {
+      setRecallHistoryOpen(false);
+      setRecallAttemptCount(null);
+      return;
+    }
+    setRecallAttemptCount(null);
+    const controller = new AbortController();
+    recallCountAbort = controller;
+    const targetId = card.id;
+    void fetchCardRecallHistory(targetId, { limit: 1 }, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted || selectedCard()?.id !== targetId) return;
+        setRecallAttemptCount(res.total);
+      })
+      .catch(() => {
+        if (controller.signal.aborted || selectedCard()?.id !== targetId) return;
+        setRecallAttemptCount(null);
+      });
   });
 
   onCleanup(() => {
     cardsAbort?.abort();
     loadMoreAbort?.abort();
     jumpAbort?.abort();
+    recallCountAbort?.abort();
     if (debounceTimer !== null) clearTimeout(debounceTimer);
     props.onActiveCardChange?.(null);
   });
@@ -243,6 +272,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
   };
 
   const handleOpenTutor = (card: CardDTO) => {
+    setRecallHistoryOpen(false);
     setSelectedCard(null);
     setConfirmDeleteId(null);
     props.onOpenTutorForCard?.(card);
@@ -575,6 +605,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
           if (!open) {
             jumpAbort?.abort();
             jumpAbort = null;
+            setRecallHistoryOpen(false);
             setSelectedCard(null);
             setConfirmDeleteId(null);
           }
@@ -582,6 +613,15 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
       >
         <SheetContent
           side="right"
+          onEscapeKeyDown={(event) => {
+            if (recallHistoryOpen()) event.preventDefault();
+          }}
+          onPointerDownOutside={(event) => {
+            if (recallHistoryOpen()) event.preventDefault();
+          }}
+          onInteractOutside={(event) => {
+            if (recallHistoryOpen()) event.preventDefault();
+          }}
           class="flex w-[min(94vw,30rem)] flex-col overflow-hidden p-0"
         >
           <Show when={selectedCard()}>
@@ -684,6 +724,32 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
                             : undefined
                         }
                       />
+
+                      {/* Active Recall History trigger (opens right-side RecallHistorySidebar) */}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        data-testid="glossary-recall-history-btn"
+                        onClick={() => setRecallHistoryOpen(true)}
+                        class="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl px-3.5 text-left"
+                      >
+                        <span class="inline-flex min-w-0 items-center gap-2 text-xs font-semibold text-foreground">
+                          <IconClock size={14} class="shrink-0 text-primary" />
+                          <span class="truncate">
+                            Recall History
+                            <Show when={recallAttemptCount() !== null}>
+                              {" "}
+                              <span class="font-medium text-muted-foreground tabular-nums">
+                                ({recallAttemptCount()})
+                              </span>
+                            </Show>
+                          </span>
+                        </span>
+                        <span class="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary">
+                          <span>Inspect</span>
+                          <IconArrowRight size={12} />
+                        </span>
+                      </Button>
 
                       {/* FSRS Stats Grid */}
                       <div class="rounded-xl border border-border bg-muted/25 p-3.5">
@@ -793,6 +859,19 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
           </Show>
         </SheetContent>
       </Sheet>
+
+      {/* Recall History right-side sidebar (stacked cleanly above Card Detail Sheet) */}
+      <RecallHistorySidebar
+        open={recallHistoryOpen()}
+        onOpenChange={setRecallHistoryOpen}
+        cardId={selectedCard()?.id ?? null}
+        cardTerm={selectedCard()?.term ?? ""}
+        onLoadedCount={(cardId, count) => {
+          if (selectedCard()?.id === cardId) {
+            setRecallAttemptCount(count);
+          }
+        }}
+      />
 
       {/* Add / Edit Card Dialog */}
       <CardFormDialog

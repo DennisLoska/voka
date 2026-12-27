@@ -30,6 +30,7 @@ import {
   type IntervalPreviews,
   type Rating,
 } from "../fsrs.ts";
+import { getCardRecallHistory } from "../recall-history.ts";
 
 export interface DomainDTO {
   id: number;
@@ -756,6 +757,20 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
     }
     c.header("cache-control", "no-store");
     return c.json(result);
+  });
+
+  // GET /api/cards/:id/recall-history?limit=20&offset=0
+  app.get("/cards/:id/recall-history", (c) => {
+    c.header("cache-control", "no-store");
+    const id = parsePositiveInt(c.req.param("id"), "id");
+    const limit = parseOptionalInt(c.req.query("limit"), "limit", 20, 1, 100);
+    const offset = parseOptionalInt(c.req.query("offset"), "offset", 0, 0, 1_000_000);
+
+    const history = getCardRecallHistory(db, id, { limit, offset });
+    if (!history) {
+      return c.json({ error: "Card not found" }, 404);
+    }
+    return c.json(history);
   });
 
   // GET /api/cards/:id

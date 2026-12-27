@@ -34,6 +34,7 @@ import {
 } from "../components/ActiveRecall.tsx";
 import type { TutorCardContext } from "../components/CardTutorDrawer.tsx";
 import { DiagramView } from "../components/DiagramView.tsx";
+import { RecallHistorySidebar } from "../components/RecallHistorySidebar.tsx";
 import { RelatedCardsSection } from "../components/RelatedCardsSection.tsx";
 import {
   fetchCards,
@@ -159,6 +160,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
   const [gradeResult, setGradeResult] = createSignal<ActiveRecallGradeState | null>(null);
   const [autoEasyPending, setAutoEasyPending] = createSignal(false);
   const [autoEasyCancelled, setAutoEasyCancelled] = createSignal(false);
+  const [recallHistoryOpen, setRecallHistoryOpen] = createSignal(false);
 
   let stageEl: HTMLDivElement | undefined;
   let backFlipBtnEl: HTMLButtonElement | undefined;
@@ -212,6 +214,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
     setGradeError(null);
     setGradeResult(null);
     setAutoEasyCancelled(false);
+    setRecallHistoryOpen(false);
   };
 
   const resetStageScroll = () => {
@@ -303,6 +306,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
     if (props.tutorOpen) {
       abortInFlightGrading();
       cancelAutoEasy();
+      setRecallHistoryOpen(false);
     }
   });
 
@@ -627,7 +631,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (props.tutorOpen || isOverlayOrTypingTarget(event.target)) return;
+      if (props.tutorOpen || recallHistoryOpen() || isOverlayOrTypingTarget(event.target)) return;
       if (loading() || error() || !activeCard()) return;
 
       if (event.key === "Escape") {
@@ -1117,6 +1121,10 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                             variant="compact"
                             limit={3}
                             enabled={flipped()}
+                            onOpenRecallHistory={() => {
+                              cancelAutoEasy();
+                              setRecallHistoryOpen(true);
+                            }}
                             onOpenInGraph={
                               props.onOpenGraphForCard
                                 ? (id) => {
@@ -1295,6 +1303,13 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
           </div>
         )}
       </Show>
+
+      <RecallHistorySidebar
+        open={recallHistoryOpen()}
+        onOpenChange={setRecallHistoryOpen}
+        cardId={activeCard()?.id ?? null}
+        cardTerm={activeCard()?.term ?? ""}
+      />
     </div>
   );
 }

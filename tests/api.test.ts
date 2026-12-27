@@ -109,6 +109,7 @@ describe("SQLite persistence, seeding, and idempotent upsert", () => {
         "cards",
         "curation_runs",
         "domains",
+        "recall_attempts",
         "review_logs",
       ]);
     } finally {
