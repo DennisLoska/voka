@@ -533,6 +533,8 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
         }
       }
 
+      // Omit sampling parameters (such as temperature) for cross-model compatibility:
+      // newer Anthropic Messages models reject `temperature` with invalid_request_error.
       const structured = await delegatingRouter.completeObject({
         messages: [
           { role: "system", content: buildActiveRecallGradeSystemPrompt(card, direction) },
@@ -540,7 +542,6 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
         ],
         schema: ACTIVE_RECALL_GRADE_SCHEMA,
         ...routeSelection,
-        temperature: 0.1,
         maxTokens: 1536,
         timeoutMs: 25_000,
         signal: c.req.raw.signal,
