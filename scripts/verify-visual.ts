@@ -36,7 +36,16 @@ export interface VisualCheckRecord {
   id: string;
   viewport: VisualViewportSpec["name"];
   theme: VisualThemeSpec["name"];
-  view: "review" | "tutor-drawer" | "glossary" | "graph" | "stats" | "settings" | "setup";
+  view:
+    | "review"
+    | "recall-incorrect"
+    | "recall-correct"
+    | "tutor-drawer"
+    | "glossary"
+    | "graph"
+    | "stats"
+    | "settings"
+    | "setup";
   screenshot: string;
   layout: LayoutMetrics;
   consoleErrors: string[];
@@ -190,6 +199,17 @@ async function navigateToRoute(
   }
 }
 
+async function fetchCardDefinitionByTerm(baseUrl: string, term: string): Promise<string> {
+  const res = await fetch(`${baseUrl}/api/cards?limit=100`);
+  if (!res.ok) return "";
+  const payload = (await res.json()) as {
+    cards: Array<{ term: string; shortDefinition: string; paraphraseTrigger: string }>;
+  };
+  const match = payload.cards.find((c) => c.term === term);
+  if (!match) return "";
+  return `${match.shortDefinition} ${match.paraphraseTrigger}`.trim();
+}
+
 export async function runVisualVerification(options: {
   repoRoot?: string;
   outDir?: string;
@@ -259,6 +279,22 @@ export async function runVisualVerification(options: {
             'button:has-text("Show Answer")',
           );
           const askAiBox = await getBoundingBoxSummary(page, '[data-testid="ask-ai-trigger"]');
+          const recallInputBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="active-recall-input"]',
+          );
+          const recallSubmitBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="active-recall-submit"]',
+          );
+          const flipSurfaceBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="flashcard-flip-surface"]',
+          );
+          const recallInputFontPx = await getComputedFontSizePx(
+            page,
+            '[data-testid="active-recall-input"]',
+          );
           const domainPills = await getMinControlHeightPx(
             page,
             '[aria-label="Filter review queue by domain"] button',
@@ -284,10 +320,39 @@ export async function runVisualVerification(options: {
               `Show Answer button height < 44px: ${JSON.stringify(showAnswerBox)}`,
             );
           }
+          if (!recallInputBox || recallInputBox.width < 140 || recallInputBox.height < 44) {
+            reviewFailures.push(
+              `Invalid active recall input bounding box: ${JSON.stringify(recallInputBox)}`,
+            );
+          }
+          if (!recallSubmitBox || recallSubmitBox.height < 44) {
+            reviewFailures.push(
+              `Active recall submit button height < 44px: ${JSON.stringify(recallSubmitBox)}`,
+            );
+          }
+          if (
+            showAnswerBox &&
+            recallSubmitBox &&
+            recallSubmitBox.y + recallSubmitBox.height > showAnswerBox.y
+          ) {
+            reviewFailures.push(
+              `Active recall input is clipped below Show Answer bar (submit bottom=${recallSubmitBox.y + recallSubmitBox.height}px, showAnswer top=${showAnswerBox.y}px)`,
+            );
+          }
           if (viewport.isMobile) {
+            if (recallInputFontPx < 16) {
+              reviewFailures.push(
+                `Mobile active recall input font-size (${recallInputFontPx}px) must be >= 16px`,
+              );
+            }
             if (!askAiBox || askAiBox.height < 44) {
               reviewFailures.push(
                 `Mobile Ask AI trigger height < 44px: ${JSON.stringify(askAiBox)}`,
+              );
+            }
+            if (!flipSurfaceBox || flipSurfaceBox.height < 44) {
+              reviewFailures.push(
+                `Mobile flip surface button height < 44px: ${JSON.stringify(flipSurfaceBox)}`,
               );
             }
             if (domainPills.count < 2 || domainPills.minHeight < 44) {
@@ -319,6 +384,8 @@ export async function runVisualVerification(options: {
               cardHeight: reviewCardBox?.height ?? 0,
               showAnswerHeight: showAnswerBox?.height ?? 0,
               askAiHeight: askAiBox?.height ?? 0,
+              recallInputFontPx,
+              recallSubmitHeight: recallSubmitBox?.height ?? 0,
               minDomainPillHeight: domainPills.minHeight,
               ...(viewport.isMobile ? { minMobileNavHeight: mobileNav.minHeight } : {}),
             },
@@ -418,9 +485,173 @@ export async function runVisualVerification(options: {
             passed: tutorFailures.length === 0,
           });
 
-          // Close drawer cleanly before navigating to Glossary.
+          // Close drawer cleanly before Active Recall checks.
           await page.keyboard.press("Escape");
           await page.locator(tutorSidebarSelector).waitFor({ state: "hidden" });
+
+          // 2b. Active Recall: incorrect explanation feedback flip
+          currentView = "recall-incorrect";
+          diagnostics.reset();
+          const recallInputLocator = page.locator('[data-testid="active-recall-input"]');
+          await recallInputLocator.click();
+          await recallInputLocator.type("unrelated kitchen recipe 1234", { delay: 5 });
+
+          const stillHiddenWhileTyping =
+            (await page
+              .locator('[data-testid="review-flashcard"]')
+              .getAttribute("data-flipped")) === "false";
+          await page.locator('[data-testid="active-recall-submit"]').click();
+          await page.locator('[data-testid="active-recall-feedback"]').waitFor({ state: "visible" });
+          await waitForFiniteAnimations(page, '[data-testid="review-flashcard"]');
+
+          const incorrectVerdict =
+            (await page
+              .locator('[data-testid="active-recall-feedback"]')
+              .getAttribute("data-verdict")) ?? "";
+          const feedbackRole =
+            (await page.locator('[data-testid="active-recall-feedback"]').getAttribute("role")) ??
+            "";
+          const hasAutoEasyOnIncorrect = await page
+            .locator('[data-testid="auto-easy-banner"]')
+            .isVisible();
+          const flipBackBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="flashcard-flip-back"]',
+          );
+          const recallIncorrectLayout = await measureLayoutMetrics(page);
+          const recallIncorrectDiag = diagnostics.snapshot();
+          const recallIncorrectFailures = evaluateBaseFailures(
+            recallIncorrectLayout,
+            theme,
+            recallIncorrectDiag,
+          );
+
+          if (viewport.isMobile && (!flipBackBox || flipBackBox.height < 44)) {
+            recallIncorrectFailures.push(
+              `Mobile flip-back button height < 44px: ${JSON.stringify(flipBackBox)}`,
+            );
+          }
+
+          if (!stillHiddenWhileTyping) {
+            recallIncorrectFailures.push(
+              "Typing spaces/digits into active recall input prematurely flipped the flashcard",
+            );
+          }
+          if (incorrectVerdict !== "incorrect") {
+            recallIncorrectFailures.push(
+              `Expected verdict="incorrect" for wrong explanation, got "${incorrectVerdict}"`,
+            );
+          }
+          if (feedbackRole !== "status") {
+            recallIncorrectFailures.push(
+              `Expected role="status" live region on active recall feedback, got "${feedbackRole}"`,
+            );
+          }
+          if (hasAutoEasyOnIncorrect) {
+            recallIncorrectFailures.push(
+              "Auto-Easy banner unexpectedly appeared for an incorrect explanation",
+            );
+          }
+
+          const recallIncorrectShotPath = join(
+            outDir,
+            `recall-incorrect-${viewport.name}-${theme.name}.png`,
+          );
+          await page.screenshot({ path: recallIncorrectShotPath });
+
+          checks.push({
+            id: `recall-incorrect-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "recall-incorrect",
+            screenshot: toRepoRelativePath(recallIncorrectShotPath, repoRoot),
+            layout: recallIncorrectLayout,
+            ...recallIncorrectDiag,
+            assertions: {
+              stillHiddenWhileTyping,
+              verdict: incorrectVerdict,
+              feedbackLiveRegionRole: feedbackRole,
+              autoEasyAbsent: !hasAutoEasyOnIncorrect,
+            },
+            failures: recallIncorrectFailures,
+            passed: recallIncorrectFailures.length === 0,
+          });
+
+          // 2c. Active Recall: celebratory correct explanation flip + cancellable Auto-Easy
+          currentView = "recall-correct";
+          diagnostics.reset();
+          // Flip back to front face via the semantic flip-back header button
+          await page.locator('[data-testid="flashcard-flip-back"]').click();
+          await waitForFiniteAnimations(page, '[data-testid="review-flashcard"]');
+
+          const authoritativeExplanation =
+            (await fetchCardDefinitionByTerm(server.baseUrl, reviewCardTerm)) ||
+            "Single-object consistency guarantee where every subsequent read observes a completed write value.";
+          await recallInputLocator.fill(authoritativeExplanation);
+          await page.locator('[data-testid="active-recall-submit"]').click();
+          await page
+            .locator('[data-testid="active-recall-feedback"][data-verdict="correct"]')
+            .waitFor({ state: "visible" });
+          await page.locator('[data-testid="auto-easy-banner"]').waitFor({ state: "visible" });
+
+          // Measure banner & touch target immediately before screenshot to avoid timer race under load.
+          const correctVerdict =
+            (await page
+              .locator('[data-testid="active-recall-feedback"]')
+              .getAttribute("data-verdict")) ?? "";
+          const autoEasyVisible = await page
+            .locator('[data-testid="auto-easy-banner"]')
+            .isVisible();
+          const cancelAutoEasyBox = await getBoundingBoxSummary(
+            page,
+            '[data-testid="cancel-auto-easy"]',
+          );
+          // Let the 360ms 3D flip settle while the 1800ms Auto-Easy countdown is still active.
+          await page.waitForTimeout(380);
+          const recallCorrectLayout = await measureLayoutMetrics(page);
+          const recallCorrectDiag = diagnostics.snapshot();
+          const recallCorrectFailures = evaluateBaseFailures(
+            recallCorrectLayout,
+            theme,
+            recallCorrectDiag,
+          );
+
+          if (correctVerdict !== "correct") {
+            recallCorrectFailures.push(
+              `Expected verdict="correct" for accurate explanation, got "${correctVerdict}"`,
+            );
+          }
+          if (!autoEasyVisible) {
+            recallCorrectFailures.push("Expected Auto-Easy banner to be visible after correct recall");
+          }
+          if (viewport.isMobile && (!cancelAutoEasyBox || cancelAutoEasyBox.height < 44)) {
+            recallCorrectFailures.push(
+              `Mobile Stay & inspect button height < 44px: ${JSON.stringify(cancelAutoEasyBox)}`,
+            );
+          }
+
+          const recallCorrectShotPath = join(
+            outDir,
+            `recall-correct-${viewport.name}-${theme.name}.png`,
+          );
+          await page.screenshot({ path: recallCorrectShotPath });
+
+          checks.push({
+            id: `recall-correct-${viewport.name}-${theme.name}`,
+            viewport: viewport.name,
+            theme: theme.name,
+            view: "recall-correct",
+            screenshot: toRepoRelativePath(recallCorrectShotPath, repoRoot),
+            layout: recallCorrectLayout,
+            ...recallCorrectDiag,
+            assertions: {
+              verdict: correctVerdict,
+              autoEasyVisible,
+              cancelAutoEasyHeight: cancelAutoEasyBox?.height ?? 0,
+            },
+            failures: recallCorrectFailures,
+            passed: recallCorrectFailures.length === 0,
+          });
 
           // 3. Glossary view
           currentView = "glossary";

@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { memoryCooldownStore, type Router } from "@pelen/kit/ai";
+import { PelenError, memoryCooldownStore, type Router } from "@pelen/kit/ai";
 import { CHAT_PROTOCOL_HEADER, CHAT_PROTOCOL_VERSION } from "@pelen/kit/chat";
 import {
   createAiSettingsService,
@@ -7,6 +7,7 @@ import {
   createChatHandler,
   memoryAttachmentStore,
   memorySessionStore,
+  type AiChatRouting,
 } from "@pelen/kit/chat/server";
 import {
   aiSettingsFeature,
@@ -30,6 +31,14 @@ import {
   seedFromFileIfEmpty,
   type CardWithDomainRow,
 } from "./db.ts";
+import {
+  ACTIVE_RECALL_GRADE_SCHEMA,
+  MAX_EXPLANATION_CHARS,
+  buildActiveRecallGradeSystemPrompt,
+  buildActiveRecallGradeUserMessage,
+  isValidRecallDirection,
+  type RecallDirection,
+} from "./grader.ts";
 import {
   createRouter,
   hasOpenCodeAuthFileKey,
@@ -74,6 +83,7 @@ interface ActiveRouterSnapshot {
 }
 
 const RUNTIME_MAX_BODY_BYTES = 16_384;
+const GRADE_MAX_BODY_BYTES = 16_384;
 
 function normalizeOriginHost(url: URL): string {
   const host = url.hostname.toLowerCase();
@@ -433,6 +443,160 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       }
       console.error("[voka:ai-runtime]", err instanceof Error ? err.name : "unknown");
       return c.json({ error: "Failed to save AI runtime settings" }, 500);
+    }
+  });
+
+  // Active recall AI grading endpoint (structured output via @pelen/kit/ai completeObject).
+  app.post("/api/review/grade", async (c) => {
+    c.header("cache-control", "no-store");
+
+    const originErr = checkSameOrigin(c);
+    if (originErr) return originErr;
+    const ctErr = checkJsonContentType(c);
+    if (ctErr) return ctErr;
+
+    const parsed = await readBoundedJson(c.req.raw, GRADE_MAX_BODY_BYTES);
+    if (!parsed.ok) {
+      return c.json({ error: parsed.error }, parsed.status);
+    }
+
+    const body = parsed.value;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return c.json({ error: "Request body must be a JSON object" }, 400);
+    }
+
+    const record = body as Record<string, unknown>;
+    const cardId = record.cardId;
+    if (typeof cardId !== "number" || !Number.isSafeInteger(cardId) || cardId <= 0) {
+      return c.json({ error: "cardId must be a positive integer" }, 400);
+    }
+
+    const rawExplanation = record.explanation;
+    if (typeof rawExplanation !== "string") {
+      return c.json({ error: "explanation must be a string" }, 400);
+    }
+    const explanation = rawExplanation.trim();
+    if (!explanation) {
+      return c.json({ error: "explanation cannot be empty" }, 400);
+    }
+    if (explanation.length > MAX_EXPLANATION_CHARS) {
+      return c.json(
+        { error: `explanation must be at most ${MAX_EXPLANATION_CHARS} characters` },
+        400,
+      );
+    }
+
+    let direction: RecallDirection = "term-first";
+    if (record.direction !== undefined) {
+      if (!isValidRecallDirection(record.direction)) {
+        return c.json(
+          { error: "direction must be 'term-first' or 'paraphrase-first'" },
+          400,
+        );
+      }
+      direction = record.direction;
+    }
+
+    const card = getCardWithDomainById(db, cardId);
+    if (!card) {
+      return c.json({ error: "Card not found" }, 404);
+    }
+
+    try {
+      refreshIfOpenCodeAuthChanged();
+      const modeSnapshot = active.mode;
+
+      let routeSelection:
+        | { provider: string; model: string }
+        | { ladder: NonNullable<AiChatRouting["ladder"]> }
+        | Record<string, never> = {};
+
+      if (modeSnapshot === "offline" && !options.router) {
+        // In Offline Mode, always route deterministically to the offline evaluator regardless of
+        // any persisted live-provider ladder or override left over in SQLite.
+        routeSelection = { provider: "offline", model: "offline" };
+      } else {
+        const routing: AiChatRouting = tutorRoutingService.ladder
+          ? await tutorRoutingService.ladder.resolveRouting(undefined)
+          : (() => {
+              const override = getValidOverride();
+              return override ? { override } : {};
+            })();
+        if (routing.override) {
+          routeSelection = {
+            provider: routing.override.provider,
+            model: routing.override.model,
+          };
+        } else if (routing.ladder) {
+          routeSelection = { ladder: routing.ladder };
+        }
+      }
+
+      const structured = await delegatingRouter.completeObject({
+        messages: [
+          { role: "system", content: buildActiveRecallGradeSystemPrompt(card, direction) },
+          { role: "user", content: buildActiveRecallGradeUserMessage(explanation) },
+        ],
+        schema: ACTIVE_RECALL_GRADE_SCHEMA,
+        ...routeSelection,
+        temperature: 0.1,
+        maxTokens: 1536,
+        timeoutMs: 25_000,
+        signal: c.req.raw.signal,
+        attribution: {
+          scope: "review-grade",
+          tags: { surface: "active-recall", cardId: String(card.id) },
+        },
+      });
+
+      return c.json({
+        cardId: card.id,
+        correct: structured.value.correct,
+        verdict: structured.value.verdict,
+        feedback: structured.value.feedback,
+        matchedPoints: structured.value.matchedPoints,
+        missingPoints: structured.value.missingPoints,
+        mode: modeSnapshot,
+        route: structured.completion.route,
+      });
+    } catch (err) {
+      if (err instanceof PelenError) {
+        console.error("[voka:grade]", err.name, err.code);
+        if (err.code === "aborted") {
+          return c.json({ error: "Grading request was cancelled" }, 408);
+        }
+        if (err.code === "invalid_output") {
+          return c.json(
+            {
+              error:
+                "AI returned an invalid grading response. Please try again or flip manually.",
+            },
+            502,
+          );
+        }
+        if (
+          err.code === "routes_exhausted" ||
+          err.code === "rate_limited" ||
+          err.code === "provider_unavailable" ||
+          err.code === "timeout" ||
+          err.code === "auth" ||
+          err.code === "policy" ||
+          err.code === "unsupported_capability" ||
+          err.code === "model_not_allowed" ||
+          err.code === "route_unresolved"
+        ) {
+          return c.json(
+            {
+              error:
+                "AI grading service is temporarily unavailable. You can still flip and rate manually.",
+            },
+            503,
+          );
+        }
+      } else {
+        console.error("[voka:grade]", err instanceof Error ? err.name : "unknown");
+      }
+      return c.json({ error: "Failed to grade explanation" }, 500);
     }
   });
 

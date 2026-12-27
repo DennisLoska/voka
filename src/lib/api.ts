@@ -217,6 +217,29 @@ export async function fetchDueCards(
   return requestJson<DueResponse>(`/api/review/due${suffix}`, { signal });
 }
 
+export type RecallDirection = "term-first" | "paraphrase-first";
+export type RecallVerdict = "correct" | "partial" | "incorrect";
+
+export interface GradeRecallInput {
+  cardId: number;
+  explanation: string;
+  direction?: RecallDirection;
+}
+
+export interface GradeRecallResponse {
+  cardId: number;
+  correct: boolean;
+  verdict: RecallVerdict;
+  feedback: string;
+  matchedPoints: string[];
+  missingPoints: string[];
+  mode: "live" | "offline";
+  route: {
+    provider: string;
+    model: string;
+  };
+}
+
 export async function submitReviewAnswer(
   cardId: number,
   rating: Rating,
@@ -225,6 +248,18 @@ export async function submitReviewAnswer(
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ cardId, rating }),
+  });
+}
+
+export async function gradeActiveRecall(
+  input: GradeRecallInput,
+  signal?: AbortSignal,
+): Promise<GradeRecallResponse> {
+  return requestJson<GradeRecallResponse>("/api/review/grade", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+    signal,
   });
 }
 

@@ -81,8 +81,27 @@ async function waitMs(ms: number): Promise<void> {
   await new Promise((resolveTimer) => setTimeout(resolveTimer, ms));
 }
 
+async function fetchCardMapByTerm(
+  baseUrl: string,
+): Promise<Map<string, { shortDefinition: string; paraphraseTrigger: string }>> {
+  const res = await fetch(`${baseUrl}/api/cards?limit=100`);
+  const map = new Map<string, { shortDefinition: string; paraphraseTrigger: string }>();
+  if (!res.ok) return map;
+  const payload = (await res.json()) as {
+    cards: Array<{ term: string; shortDefinition: string; paraphraseTrigger: string }>;
+  };
+  for (const card of payload.cards) {
+    map.set(card.term, {
+      shortDefinition: card.shortDefinition,
+      paraphraseTrigger: card.paraphraseTrigger,
+    });
+  }
+  return map;
+}
+
 async function inspectFlipState(page: Page): Promise<{
-  ariaPressed: string | null;
+  dataFlipped: string | null;
+  frontButtonAriaPressed: string | null;
   hasFlippedClass: boolean;
   frontAriaHidden: string | null;
   backAriaHidden: string | null;
@@ -94,6 +113,7 @@ async function inspectFlipState(page: Page): Promise<{
 }> {
   return page.evaluate(() => {
     const inner = document.querySelector<HTMLElement>('[data-testid="review-flashcard"]');
+    const frontBtn = document.querySelector<HTMLElement>('[data-testid="flashcard-flip-surface"]');
     const front = inner?.querySelector<HTMLElement>(".voka-card-face-front") ?? null;
     const back = inner?.querySelector<HTMLElement>(".voka-card-face-back") ?? null;
     const innerStyle = inner ? window.getComputedStyle(inner) : null;
@@ -102,7 +122,8 @@ async function inspectFlipState(page: Page): Promise<{
     const rect = inner?.getBoundingClientRect();
 
     return {
-      ariaPressed: inner?.getAttribute("aria-pressed") ?? null,
+      dataFlipped: inner?.getAttribute("data-flipped") ?? null,
+      frontButtonAriaPressed: frontBtn?.getAttribute("aria-pressed") ?? null,
       hasFlippedClass: inner?.classList.contains("is-flipped") ?? false,
       frontAriaHidden: front?.getAttribute("aria-hidden") ?? null,
       backAriaHidden: back?.getAttribute("aria-hidden") ?? null,
@@ -226,8 +247,12 @@ async function runSingleMotionScenario(options: {
 
     const beforeFlip = await inspectFlipState(page);
     layoutBeforeFlip = await measureLayoutMetrics(page);
-    if (beforeFlip.ariaPressed !== "false" || beforeFlip.hasFlippedClass) {
-      failures.push("Card should start unflipped (aria-pressed=false)");
+    if (
+      beforeFlip.dataFlipped !== "false" ||
+      beforeFlip.frontButtonAriaPressed !== "false" ||
+      beforeFlip.hasFlippedClass
+    ) {
+      failures.push("Card should start unflipped (data-flipped=false, aria-pressed=false)");
     }
     if (
       layoutBeforeFlip.scrollWidth > layoutBeforeFlip.innerWidth ||
@@ -242,8 +267,8 @@ async function runSingleMotionScenario(options: {
     await page.screenshot({ path: frontShot });
     screenshots.flipFront = toRepoRelativePath(frontShot, repoRoot);
 
-    // Trigger 3D card flip
-    await page.locator('[data-testid="review-flashcard"]').click();
+    // Trigger 3D card flip via the front flip surface button
+    await page.locator('[data-testid="flashcard-flip-surface"]').click();
 
     if (!expectReduced) {
       // Capture a mid-transition keyframe during the 360ms 3D rotateY animation
@@ -260,8 +285,8 @@ async function runSingleMotionScenario(options: {
     const afterFlip = await inspectFlipState(page);
     layoutAfterFlip = await measureLayoutMetrics(page);
 
-    if (afterFlip.ariaPressed !== "true" || !afterFlip.hasFlippedClass) {
-      failures.push("Card failed to transition to flipped state (aria-pressed=true, .is-flipped)");
+    if (afterFlip.dataFlipped !== "true" || !afterFlip.hasFlippedClass) {
+      failures.push("Card failed to transition to flipped state (data-flipped=true, .is-flipped)");
     }
     if (afterFlip.frontAriaHidden !== "true" || afterFlip.backAriaHidden !== "false") {
       failures.push(
@@ -403,6 +428,225 @@ async function runSingleMotionScenario(options: {
     // Close drawer cleanly
     await page.keyboard.press("Escape");
     await page.locator(tutorSidebarSelector).waitFor({ state: "hidden" });
+
+    // 3. Active Recall AI Grading Motion Verification:
+    //    (a) Incorrect explanation -> flip open without Auto-Easy, then manual Good advance
+    //    (b) Accurate explanation -> celebratory flip + Auto-Easy (rating 4) auto-advance
+    //    (c) Accurate explanation + Stay & inspect -> cancels Auto-Easy (no stale rating)
+    const cardMap = await fetchCardMapByTerm(baseUrl);
+
+    // Flip current card back to front face via the semantic back-flip button
+    await page.locator('[data-testid="flashcard-flip-back"]').click();
+    await waitForFiniteAnimations(page, '[data-testid="review-flashcard"]');
+
+    // 3a. Typing spaces, rating keys (1-4), and IME composition Enter inside explain input must NEVER flip or submit
+    const recallInput = page.locator('[data-testid="active-recall-input"]');
+    await recallInput.click();
+    await recallInput.type("completely wrong guess 1234 ", { delay: 4 });
+    let gradeRequestsDuringIme = 0;
+    const onGradeReqIme = (req: import("playwright").Request) => {
+      if (req.url().includes("/api/review/grade") && req.method() === "POST") {
+        gradeRequestsDuringIme += 1;
+      }
+    };
+    page.on("request", onGradeReqIme);
+    await recallInput.evaluate((el) => {
+      el.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+          isComposing: true,
+        }),
+      );
+    });
+    await waitMs(80);
+    page.off("request", onGradeReqIme);
+    const imeCompositionIgnored = gradeRequestsDuringIme === 0;
+    if (!imeCompositionIgnored) {
+      failures.push("IME composing Enter unexpectedly submitted active recall grading");
+    }
+
+    const stayedUnflippedWhileTyping =
+      (await page.locator('[data-testid="review-flashcard"]').getAttribute("data-flipped")) ===
+      "false";
+    if (!stayedUnflippedWhileTyping) {
+      failures.push("Typing spaces/digits in Active Recall input flipped the card prematurely");
+    }
+
+    await page.locator('[data-testid="active-recall-submit"]').click();
+    await page
+      .locator('[data-testid="active-recall-feedback"][data-verdict="incorrect"]')
+      .waitFor({ state: "visible" });
+    await waitForFiniteAnimations(page, '[data-testid="review-flashcard"]');
+
+    const autoEasyShownOnIncorrect = await page
+      .locator('[data-testid="auto-easy-banner"]')
+      .isVisible();
+    if (autoEasyShownOnIncorrect) {
+      failures.push("Auto-Easy banner appeared after an incorrect active recall attempt");
+    }
+
+    const layoutRecallIncorrect = await measureLayoutMetrics(page);
+    if (
+      layoutRecallIncorrect.scrollWidth > layoutRecallIncorrect.innerWidth ||
+      layoutRecallIncorrect.overflowContainers.length > 0
+    ) {
+      failures.push(
+        `Horizontal overflow on incorrect active recall feedback: scrollWidth=${layoutRecallIncorrect.scrollWidth} innerWidth=${layoutRecallIncorrect.innerWidth}`,
+      );
+    }
+
+    const recallIncorrectShot = join(outDir, `${prefix}-recall-incorrect.png`);
+    await page.screenshot({ path: recallIncorrectShot });
+    screenshots.recallIncorrect = toRepoRelativePath(recallIncorrectShot, repoRoot);
+
+    // Rate manually with Good (3) to advance to the next card
+    const goodButton = page.locator('[aria-label="Rate your recall"] button', {
+      hasText: "Good",
+    });
+    await goodButton.click();
+    await page.waitForFunction(
+      (prevTerm: string) => {
+        const heading = document
+          .querySelector('[data-testid="review-flashcard"] h1')
+          ?.textContent?.trim();
+        return Boolean(heading) && heading !== prevTerm;
+      },
+      displayedTerm,
+    );
+    await waitForStableFrame(page);
+
+    // 3b. Celebratory correct flip + Auto-Easy (rating 4) auto-advance
+    const card2Term =
+      (await page.locator('[data-testid="review-flashcard"] h1').first().textContent())?.trim() ??
+      "";
+    const card2Info = cardMap.get(card2Term);
+    const card2Explanation = card2Info
+      ? `${card2Info.shortDefinition} ${card2Info.paraphraseTrigger}`.trim()
+      : "Accurate explanation matching the core definition and paraphrase trigger.";
+
+    const autoEasyAnswerPromise = page.waitForResponse(
+      (res) =>
+        res.url().includes("/api/review/answer") &&
+        res.request().method() === "POST" &&
+        res.status() === 200,
+      { timeout: timeoutMs },
+    );
+
+    await recallInput.fill(card2Explanation);
+    await page.locator('[data-testid="active-recall-submit"]').click();
+    await page
+      .locator('[data-testid="active-recall-feedback"][data-verdict="correct"]')
+      .waitFor({ state: "visible" });
+    await page.locator('[data-testid="auto-easy-banner"]').waitFor({ state: "visible" });
+    await waitMs(expectReduced ? 120 : 420);
+
+    const celebrateState = await page.evaluate(() => {
+      const back = document.querySelector<HTMLElement>(".voka-card-face-back");
+      const sparkle = document.querySelector<HTMLElement>(".voka-celebrate-sparkle");
+      return {
+        hasCelebrateClass: back?.classList.contains("voka-card-celebrate") ?? false,
+        backAnimationName: back ? window.getComputedStyle(back).animationName : "",
+        sparkleDisplay: sparkle ? window.getComputedStyle(sparkle).display : "none",
+      };
+    });
+
+    if (!celebrateState.hasCelebrateClass) {
+      failures.push("Expected .voka-card-celebrate class on back face after correct recall");
+    }
+    if (expectReduced) {
+      if (celebrateState.backAnimationName !== "none") {
+        failures.push(
+          `Expected .voka-card-celebrate animationName="none" under reduced motion, got "${celebrateState.backAnimationName}"`,
+        );
+      }
+      if (celebrateState.sparkleDisplay !== "none") {
+        failures.push(
+          `Expected sparkles hidden under reduced motion, got display="${celebrateState.sparkleDisplay}"`,
+        );
+      }
+    }
+
+    const layoutRecallCorrect = await measureLayoutMetrics(page);
+    if (
+      layoutRecallCorrect.scrollWidth > layoutRecallCorrect.innerWidth ||
+      layoutRecallCorrect.overflowContainers.length > 0
+    ) {
+      failures.push(
+        `Horizontal overflow on celebratory active recall feedback: scrollWidth=${layoutRecallCorrect.scrollWidth} innerWidth=${layoutRecallCorrect.innerWidth}`,
+      );
+    }
+
+    const recallCorrectShot = join(outDir, `${prefix}-recall-correct.png`);
+    await page.screenshot({ path: recallCorrectShot });
+    screenshots.recallCorrect = toRepoRelativePath(recallCorrectShot, repoRoot);
+
+    // Wait for Auto-Easy to submit rating 4 and advance automatically to card 3
+    const autoEasyAnswerRes = await autoEasyAnswerPromise;
+    const autoEasyRequestBody = autoEasyAnswerRes.request().postDataJSON() as {
+      cardId?: number;
+      rating?: number;
+    };
+    const autoEasySubmittedRating4 = autoEasyRequestBody?.rating === 4;
+    if (!autoEasySubmittedRating4) {
+      failures.push(
+        `Expected Auto-Easy to submit rating=4, got ${JSON.stringify(autoEasyRequestBody)}`,
+      );
+    }
+
+    await page.waitForFunction(
+      (prevTerm: string) => {
+        const heading = document
+          .querySelector('[data-testid="review-flashcard"] h1')
+          ?.textContent?.trim();
+        return Boolean(heading) && heading !== prevTerm;
+      },
+      card2Term,
+    );
+    await waitForStableFrame(page);
+
+    // 3c. Verify cancelling Auto-Easy keeps card open AND emits zero POST /api/review/answer requests
+    const card3Term =
+      (await page.locator('[data-testid="review-flashcard"] h1').first().textContent())?.trim() ??
+      "";
+    const card3Info = cardMap.get(card3Term);
+    const card3Explanation = card3Info
+      ? `${card3Info.shortDefinition} ${card3Info.paraphraseTrigger}`.trim()
+      : "Accurate explanation matching the core definition and paraphrase trigger.";
+
+    let answerRequestsAfterCancel = 0;
+    const onAnswerAfterCancel = (req: import("playwright").Request) => {
+      if (req.url().includes("/api/review/answer") && req.method() === "POST") {
+        answerRequestsAfterCancel += 1;
+      }
+    };
+
+    await recallInput.fill(card3Explanation);
+    await page.locator('[data-testid="active-recall-submit"]').click();
+    await page.locator('[data-testid="cancel-auto-easy"]').waitFor({ state: "visible" });
+    page.on("request", onAnswerAfterCancel);
+    await page.locator('[data-testid="cancel-auto-easy"]').click();
+    await page.locator('[data-testid="auto-easy-paused"]').waitFor({ state: "visible" });
+    await waitMs(2100);
+    page.off("request", onAnswerAfterCancel);
+
+    const card3FlippedAfterCancel =
+      (await page.locator('[data-testid="review-flashcard"]').getAttribute("data-flipped")) ===
+      "true";
+    const card3BackTitleAfterCancel =
+      (await page.locator('[data-testid="review-flashcard"] h2').first().textContent())?.trim() ??
+      "";
+    const cancelKeptCardOpen =
+      card3FlippedAfterCancel &&
+      card3BackTitleAfterCancel === card3Term &&
+      answerRequestsAfterCancel === 0;
+    if (!cancelKeptCardOpen) {
+      failures.push(
+        `Cancelling Auto-Easy failed (flipped=${card3FlippedAfterCancel}, backTitle="${card3BackTitleAfterCancel}", expected="${card3Term}", answerRequests=${answerRequestsAfterCancel})`,
+      );
+    }
+
     if (recordVideo) {
       await waitMs(180);
     }
@@ -419,6 +663,13 @@ async function runSingleMotionScenario(options: {
       cardContextMatchesTerm: contextMatchesTerm,
       composerFontPx,
       replyMatchesCard,
+      imeCompositionIgnored,
+      stayedUnflippedWhileTyping,
+      autoEasyAbsentOnIncorrect: !autoEasyShownOnIncorrect,
+      celebrateClassApplied: celebrateState.hasCelebrateClass,
+      autoEasySubmittedRating4,
+      cancelKeptCardOpen,
+      answerRequestsAfterCancel,
     };
   } catch (err) {
     if (page) {
