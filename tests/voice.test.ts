@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PelenError } from "@pelen/kit/ai";
 import {
   createVoiceSettingsClient,
   transcribeChatAudio,
@@ -10,12 +11,14 @@ import {
 import {
   createTestRouter,
   expectRoutes,
+  fail,
   reply,
   scriptedProvider,
 } from "@pelen/kit/testing";
 import { createSqliteVoiceOverrideStore } from "../server/ai-store.ts";
 import { createApp } from "../server/app.ts";
 import { openDb } from "../server/db.ts";
+import { applyVoiceTranscriptToDraft } from "../src/lib/voice-draft.ts";
 
 const tempDirs: string[] = [];
 
@@ -30,6 +33,75 @@ afterEach(() => {
     const dir = tempDirs.pop()!;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe("Voice draft merging helper", () => {
+  test("deduplicates cumulative Browser Web Speech utterances while preserving base draft and manual edits", () => {
+    const first = applyVoiceTranscriptToDraft({
+      currentDraft: "Explain",
+      transcript: "idempotency",
+      mode: "browser",
+      browserAnchor: null,
+    });
+    expect(first.nextDraft).toBe("Explain idempotency");
+    expect(first.nextBrowserAnchor).not.toBeNull();
+
+    // Second cumulative callback from continuous Web Speech API must not repeat "idempotency"
+    const second = applyVoiceTranscriptToDraft({
+      currentDraft: first.nextDraft,
+      transcript: "idempotency keys in APIs",
+      mode: "browser",
+      browserAnchor: first.nextBrowserAnchor,
+    });
+    expect(second.nextDraft).toBe("Explain idempotency keys in APIs");
+
+    // Retroactive punctuation/capitalization revision by browser engine replaces cleanly from baseDraft
+    const revised = applyVoiceTranscriptToDraft({
+      currentDraft: second.nextDraft,
+      transcript: "Idempotency keys in APIs.",
+      mode: "browser",
+      browserAnchor: second.nextBrowserAnchor,
+    });
+    expect(revised.nextDraft).toBe("Explain Idempotency keys in APIs.");
+
+    // Manual edit mid-dictation preserves user text and appends only new delta suffix
+    const manualDraft = `${revised.nextDraft} (for Stripe)`;
+    const afterManual = applyVoiceTranscriptToDraft({
+      currentDraft: manualDraft,
+      transcript: "Idempotency keys in APIs. What about retries?",
+      mode: "browser",
+      browserAnchor: revised.nextBrowserAnchor,
+    });
+    expect(afterManual.nextDraft).toBe("Explain Idempotency keys in APIs. (for Stripe) What about retries?");
+  });
+
+  test("appends single-shot Provider and Local transcripts cleanly and ignores whitespace", () => {
+    const empty = applyVoiceTranscriptToDraft({
+      currentDraft: "Hello",
+      transcript: "   ",
+      mode: "provider",
+      browserAnchor: null,
+    });
+    expect(empty.nextDraft).toBe("Hello");
+
+    const providerResult = applyVoiceTranscriptToDraft({
+      currentDraft: "Explain",
+      transcript: "backpressure in TCP",
+      mode: "provider",
+      browserAnchor: null,
+    });
+    expect(providerResult.nextDraft).toBe("Explain backpressure in TCP");
+    expect(providerResult.nextBrowserAnchor).toBeNull();
+
+    const localResult = applyVoiceTranscriptToDraft({
+      currentDraft: "",
+      transcript: "What is linearizability?",
+      mode: "local",
+      browserAnchor: null,
+    });
+    expect(localResult.nextDraft).toBe("What is linearizability?");
+    expect(localResult.nextBrowserAnchor).toBeNull();
+  });
 });
 
 describe("SQLite voice override store", () => {
@@ -64,7 +136,7 @@ describe("SQLite voice override store", () => {
 describe("Voice AI settings endpoints (/api/ai/settings & /api/ai/settings/voice)", () => {
   const base = "http://127.0.0.1:3010";
 
-  test("exposes editable voiceSettings, persists override across restart, and rejects non-STT providers", async () => {
+  test("exposes editable voiceSettings, persists override across restart, and rejects invalid providers/models", async () => {
     const dir = makeTempDir();
     const dbPath = join(dir, "voice-settings.sqlite");
     const env = {
@@ -98,6 +170,16 @@ describe("Voice AI settings endpoints (/api/ai/settings & /api/ai/settings/voice
         }),
       );
       expect(rejectAnthropic.status).toBe(400);
+
+      // Chat-only model on a valid STT provider must also be rejected with HTTP 400
+      const rejectChatModel = await app1.fetch(
+        new Request(`${base}/api/ai/settings/voice`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ provider: "openai", model: "gpt-6.2-sol" }),
+        }),
+      );
+      expect(rejectChatModel.status).toBe(400);
 
       // Save an OpenAI STT override via the @pelen/kit/chat client helper
       const voiceClient = createVoiceSettingsClient({
@@ -139,17 +221,80 @@ describe("Voice AI settings endpoints (/api/ai/settings & /api/ai/settings/voice
     }
   });
 
-  test("disabling LM Studio clears a stale lmstudio voice override", async () => {
+  test("enforces CSRF Origin/Sec-Fetch-Site, JSON Content-Type, and 16 KiB body cap on /api/ai/settings/voice", async () => {
     const db = openDb(":memory:");
     try {
       const app = createApp(
-        {
-          VOKA_DB_PATH: ":memory:",
-          LMSTUDIO_BASE_URL: "http://127.0.0.1:1234/v1",
-          LMSTUDIO_MODEL: "whisper-local",
-        },
+        { VOKA_DB_PATH: ":memory:", OPENAI_API_KEY: "test-oai-key" },
         { db, autoSeed: false },
       );
+
+      const putCrossOrigin = await app.fetch(
+        new Request(`${base}/api/ai/settings/voice`, {
+          method: "PUT",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://evil.example",
+          },
+          body: JSON.stringify({ provider: "openai", model: "whisper-1" }),
+        }),
+      );
+      expect(putCrossOrigin.status).toBe(403);
+
+      const deleteCrossSite = await app.fetch(
+        new Request(`${base}/api/ai/settings/voice`, {
+          method: "DELETE",
+          headers: {
+            "sec-fetch-site": "cross-site",
+          },
+        }),
+      );
+      expect(deleteCrossSite.status).toBe(403);
+
+      const badCt = await app.fetch(
+        new Request(`${base}/api/ai/settings/voice`, {
+          method: "PUT",
+          headers: { "content-type": "text/plain" },
+          body: JSON.stringify({ provider: "openai", model: "whisper-1" }),
+        }),
+      );
+      expect(badCt.status).toBe(415);
+
+      const oversized = await app.fetch(
+        new Request(`${base}/api/ai/settings/voice`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ provider: "openai", model: "a".repeat(20_000) }),
+        }),
+      );
+      expect(oversized.status).toBe(413);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("LM Studio enablement from Offline Mode, model changes, and disablement keep SQLite voice overrides consistent", async () => {
+    const db = openDb(":memory:");
+    try {
+      // Start in Offline Mode, then enable LM Studio dynamically via /api/ai/runtime
+      const app = createApp(
+        { VOKA_DB_PATH: ":memory:", OPENCODE_AUTH_FILE: "none" },
+        { db, autoSeed: false },
+      );
+      const store = createSqliteVoiceOverrideStore(db);
+
+      const enableRes = await app.fetch(
+        new Request(`${base}/api/ai/runtime`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            enabled: true,
+            baseUrl: "http://127.0.0.1:1234/v1",
+            defaultModel: "whisper-local",
+          }),
+        }),
+      );
+      expect(enableRes.status).toBe(200);
 
       const saveRes = await app.fetch(
         new Request(`${base}/api/ai/settings/voice`, {
@@ -159,8 +304,23 @@ describe("Voice AI settings endpoints (/api/ai/settings & /api/ai/settings/voice
         }),
       );
       expect(saveRes.status).toBe(200);
+      expect(store.getOverride()).toEqual({ provider: "lmstudio", model: "whisper-local" });
 
-      // Disable LM Studio via /api/ai/runtime
+      // Changing defaultModel while enabled stays valid for openai-compatible custom STT model IDs
+      const changeModelRes = await app.fetch(
+        new Request(`${base}/api/ai/runtime`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            enabled: true,
+            baseUrl: "http://127.0.0.1:1234/v1",
+            defaultModel: "whisper-v3-local",
+          }),
+        }),
+      );
+      expect(changeModelRes.status).toBe(200);
+
+      // Disabling LM Studio must actually delete the persisted SQLite voice_override row
       const disableRes = await app.fetch(
         new Request(`${base}/api/ai/runtime`, {
           method: "PUT",
@@ -168,12 +328,26 @@ describe("Voice AI settings endpoints (/api/ai/settings & /api/ai/settings/voice
           body: JSON.stringify({
             enabled: false,
             baseUrl: "http://127.0.0.1:1234/v1",
-            defaultModel: "whisper-local",
+            defaultModel: "whisper-v3-local",
           }),
         }),
       );
       expect(disableRes.status).toBe(200);
+      expect(store.getOverride()).toBeNull();
 
+      // Re-enabling LM Studio must NOT resurrect the previously cleared override
+      const reEnableRes = await app.fetch(
+        new Request(`${base}/api/ai/runtime`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            enabled: true,
+            baseUrl: "http://127.0.0.1:1234/v1",
+            defaultModel: "whisper-local",
+          }),
+        }),
+      );
+      expect(reEnableRes.status).toBe(200);
       const afterRes = await app.fetch(new Request(`${base}/api/ai/settings`));
       expect(afterRes.status).toBe(200);
       const afterSnap = (await afterRes.json()) as AiSettingsSnapshot;
@@ -188,7 +362,7 @@ describe("Voice AI settings endpoints (/api/ai/settings & /api/ai/settings/voice
 describe("Chat audio transcription endpoint (POST /api/chat/transcribe)", () => {
   const base = "http://127.0.0.1:3010";
 
-  test("transcribes audio via transcribeChatAudio and respects persisted voice override", async () => {
+  test("transcribes raw/multipart audio, respects persisted voice override, and restores default on reset", async () => {
     const db = openDb(":memory:");
     try {
       const rig = createTestRouter({
@@ -198,6 +372,7 @@ describe("Chat audio transcription endpoint (POST /api/chat/transcribe)", () => 
             transcription: [
               reply.transcript("Explain idempotency keys.", { language: "en" }),
               reply.transcript("Second turn via whisper-1.", { language: "en" }),
+              reply.transcript("Third turn restored to default.", { language: "en" }),
             ],
           }),
           scriptedProvider("anthropic", [], {
@@ -221,9 +396,9 @@ describe("Chat audio transcription endpoint (POST /api/chat/transcribe)", () => 
       const appFetch: typeof fetch = (input, init) =>
         Promise.resolve(app.fetch(new Request(input, init)));
 
-      // Default STT route via client helper (raw mode matches Voka's browser client for audio/webm)
+      // Default STT route via client helper (raw mode with parameterized codecs MIME from MediaRecorder)
       const audioBlob = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02])], {
-        type: "audio/webm",
+        type: "audio/webm;codecs=opus",
       });
       const first = await transcribeChatAudio(audioBlob, {
         apiBase: `${base}/api`,
@@ -257,18 +432,78 @@ describe("Chat audio transcription endpoint (POST /api/chat/transcribe)", () => 
       });
       expect(second.text).toBe("Second turn via whisper-1.");
 
+      // Reset override and verify transcription returns to default STT model
+      const reset = await voiceClient.reset();
+      expect(reset.voiceSettings?.source).toBe("defaults");
+
+      const third = await transcribeChatAudio(audioBlob, {
+        apiBase: `${base}/api`,
+        language: "en",
+        mode: "raw",
+        fetch: appFetch,
+      });
+      expect(third.text).toBe("Third turn restored to default.");
+
       const transcribeCalls = rig
         .provider("openai")
         .calls.filter((call) => call.method === "transcribe");
-      expect(transcribeCalls).toHaveLength(2);
+      expect(transcribeCalls).toHaveLength(3);
+      expect(transcribeCalls[0]?.route.model).toBe("gpt-4o-mini-transcribe");
       expect(transcribeCalls[1]?.route.model).toBe("whisper-1");
+      expect(transcribeCalls[2]?.route.model).toBe("gpt-4o-mini-transcribe");
       rig.verify();
     } finally {
       db.close();
     }
   });
 
-  test("enforces MIME validation, non-empty payload, and cross-origin guards on /api/chat/transcribe", async () => {
+  test("sanitizes upstream provider errors without leaking internal secrets", async () => {
+    const db = openDb(":memory:");
+    try {
+      const secretLeak = "upstream-internal-detail-should-not-echo";
+      const rig = createTestRouter({
+        providers: [
+          scriptedProvider("openai", [], {
+            defaultModel: "gpt-6.2-sol",
+            transcription: [
+              fail.error(
+                new PelenError("provider_unavailable", {
+                  status: 503,
+                  hint: secretLeak,
+                }),
+              ),
+            ],
+          }),
+        ],
+        transcription: {
+          routes: [{ provider: "openai", model: "gpt-4o-mini-transcribe" }],
+        },
+      });
+
+      const app = createApp(
+        { VOKA_DB_PATH: ":memory:" },
+        { db, autoSeed: false, router: rig.router, mode: "live" },
+      );
+
+      const res = await app.fetch(
+        new Request(`${base}/api/chat/transcribe`, {
+          method: "POST",
+          headers: { "content-type": "audio/webm" },
+          body: new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]),
+        }),
+      );
+      expect(res.status).toBe(503);
+      const rawText = await res.text();
+      expect(rawText).not.toContain(secretLeak);
+      const body = JSON.parse(rawText) as { error?: { code?: string; retryable?: boolean } };
+      expect(body.error?.code).toBe("unavailable");
+      expect(body.error?.retryable).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("enforces MIME, Content-Encoding, size cap, non-empty payload, and cross-origin guards on /api/chat/transcribe", async () => {
     const db = openDb(":memory:");
     try {
       const app = createApp(
@@ -298,6 +533,32 @@ describe("Chat audio transcription endpoint (POST /api/chat/transcribe)", () => 
         }),
       );
       expect(badMime.status).toBe(415);
+
+      // Unsupported Content-Encoding must be rejected with 415
+      const gzipEncoded = await app.fetch(
+        new Request(`${base}/api/chat/transcribe`, {
+          method: "POST",
+          headers: {
+            "content-type": "audio/webm",
+            "content-encoding": "gzip",
+          },
+          body: new Uint8Array([0x1f, 0x8b, 0x08, 0x00]),
+        }),
+      );
+      expect(gzipEncoded.status).toBe(415);
+
+      // Declared > 10 MiB payload must be rejected with 413
+      const declaredOversized = await app.fetch(
+        new Request(`${base}/api/chat/transcribe`, {
+          method: "POST",
+          headers: {
+            "content-type": "audio/webm",
+            "content-length": String(10 * 1024 * 1024 + 1024),
+          },
+          body: new Uint8Array([1, 2, 3, 4]),
+        }),
+      );
+      expect(declaredOversized.status).toBe(413);
 
       // Empty audio payload must be rejected with 400
       const emptyAudio = await app.fetch(

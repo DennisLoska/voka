@@ -31,6 +31,8 @@ import {
   toast,
   type ComposerVoice,
   type OnnxRuntimeWebLike,
+  type VoiceMode,
+  type VoiceRecorderState,
 } from "@pelen/kit/ui";
 import { CardTutorDrawer, type TutorCardContext } from "./components/CardTutorDrawer.tsx";
 import { VokaLogo } from "./components/VokaBrand.tsx";
@@ -39,6 +41,10 @@ import { IconBarChart, IconBookOpen, IconFlip, IconLayers } from "./lib/domain-s
 import { buildAppNavItems, resolveShellNavPath, titleForPath } from "./lib/navigation.ts";
 import { flipDirection, toggleFlipDirection } from "./lib/preferences.ts";
 import { AppLink, currentPath, navigate, useHistorySync } from "./lib/router.ts";
+import {
+  applyVoiceTranscriptToDraft,
+  type BrowserDictationAnchor,
+} from "./lib/voice-draft.ts";
 import { ChatView } from "./views/ChatView.tsx";
 import { GlossaryView } from "./views/GlossaryView.tsx";
 import { GraphView } from "./views/GraphView.tsx";
@@ -168,21 +174,42 @@ function AppContent(): JSX.Element {
 
   type VoiceDraftTarget = { kind: "general" } | { kind: "tutor"; cardId: number };
   let activeVoiceTarget: VoiceDraftTarget | null = null;
+  let browserDictationAnchor: BrowserDictationAnchor | null = null;
 
   const resolveCurrentVoiceTarget = (): VoiceDraftTarget => {
-    const card = activeChatCard();
+    const card = untrack(activeChatCard);
     return card ? { kind: "tutor", cardId: card.id } : { kind: "general" };
   };
 
-  const appendTranscriptToDraft = (text: string, target: VoiceDraftTarget) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
+  const applyTranscriptToTarget = (
+    text: string,
+    mode: VoiceMode,
+    target: VoiceDraftTarget,
+  ) => {
     if (target.kind === "tutor") {
-      if (activeChatCard()?.id !== target.cardId) return;
-      setTutorDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${trimmed}` : trimmed));
+      if (untrack(activeChatCard)?.id !== target.cardId) return;
+      const result = applyVoiceTranscriptToDraft({
+        currentDraft: untrack(tutorDraft),
+        transcript: text,
+        mode,
+        browserAnchor: browserDictationAnchor,
+      });
+      browserDictationAnchor = result.nextBrowserAnchor;
+      if (result.nextDraft !== untrack(tutorDraft)) {
+        setTutorDraft(result.nextDraft);
+      }
       return;
     }
-    setGeneralDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${trimmed}` : trimmed));
+    const result = applyVoiceTranscriptToDraft({
+      currentDraft: untrack(generalDraft),
+      transcript: text,
+      mode,
+      browserAnchor: browserDictationAnchor,
+    });
+    browserDictationAnchor = result.nextBrowserAnchor;
+    if (result.nextDraft !== untrack(generalDraft)) {
+      setGeneralDraft(result.nextDraft);
+    }
   };
 
   const localVoiceEngine = createLocalWebGpuEngine({
@@ -206,13 +233,17 @@ function AppContent(): JSX.Element {
       };
     },
     localEngine: localVoiceEngine,
-    onTranscript: (text) => {
+    onTranscript: (text, mode) => {
       const target = activeVoiceTarget ?? resolveCurrentVoiceTarget();
-      activeVoiceTarget = null;
-      appendTranscriptToDraft(text, target);
+      if (mode !== "browser") {
+        activeVoiceTarget = null;
+        browserDictationAnchor = null;
+      }
+      applyTranscriptToTarget(text, mode, target);
     },
     onError: (message) => {
       activeVoiceTarget = null;
+      browserDictationAnchor = null;
       toast({
         title: "Voice input failed",
         description: message,
@@ -221,11 +252,25 @@ function AppContent(): JSX.Element {
     },
   });
 
+  // Reset per-session dictation target and browser anchor whenever voice returns to idle.
+  let prevVoiceState: VoiceRecorderState = "idle";
+  createEffect(() => {
+    const currentState = voice.state();
+    if (prevVoiceState !== "idle" && currentState === "idle") {
+      activeVoiceTarget = null;
+      browserDictationAnchor = null;
+    }
+    prevVoiceState = currentState;
+  });
+
   const cancelVoiceIfActive = () => {
     activeVoiceTarget = null;
-    if (voice.state() !== "idle") {
+    browserDictationAnchor = null;
+    // Always call voice.cancel() inside untrack() so pending async getUserMedia/start()
+    // calls abort immediately without subscribing enclosing effects to voice.state().
+    untrack(() => {
       voice.cancel();
-    }
+    });
   };
 
   const chatComposerVoice = createMemo<ComposerVoice>(() => {
@@ -233,13 +278,15 @@ function AppContent(): JSX.Element {
     return {
       ...base,
       onToggle: () => {
-        if (voice.state() === "idle") {
+        if (untrack(voice.state) === "idle") {
           activeVoiceTarget = resolveCurrentVoiceTarget();
+          browserDictationAnchor = null;
         }
         base.onToggle();
       },
       onCancel: () => {
         activeVoiceTarget = null;
+        browserDictationAnchor = null;
         base.onCancel?.();
       },
     };

@@ -1589,6 +1589,8 @@ export async function runVisualVerification(
 
           const drawerBox = await getBoundingBoxSummary(page, TUTOR_SIDEBAR_SELECTOR);
           const sendBox = await getBoundingBoxSummary(page, tutorSendSelector);
+          const tutorVoiceMicSelector = `${TUTOR_SIDEBAR_SELECTOR} button[aria-label="Start voice input"]`;
+          const tutorVoiceMicBox = await getBoundingBoxSummary(page, tutorVoiceMicSelector);
           const starterPrompts = await getMinControlHeightPx(page, tutorSuggestionsSelector);
           const composerFontPx = await getComputedFontSizePx(page, tutorInputSelector);
           const expandLinkVisible = await page.locator(tutorExpandSelector).isVisible();
@@ -1615,6 +1617,9 @@ export async function runVisualVerification(
               `AI tutor card context pill missing displayed term "${reviewCardTerm}"`,
             );
           }
+          if (!tutorVoiceMicBox || tutorVoiceMicBox.width <= 0 || tutorVoiceMicBox.height <= 0) {
+            tutorFailures.push("AI tutor drawer voice microphone button was not rendered");
+          }
           if (viewport.isMobile) {
             if (composerFontPx < 16) {
               tutorFailures.push(
@@ -1624,6 +1629,11 @@ export async function runVisualVerification(
             if (!sendBox || sendBox.height < 44 || sendBox.width < 44) {
               tutorFailures.push(
                 `Mobile AI tutor send button touch target < 44px: ${JSON.stringify(sendBox)}`,
+              );
+            }
+            if (!tutorVoiceMicBox || tutorVoiceMicBox.height < 44 || tutorVoiceMicBox.width < 44) {
+              tutorFailures.push(
+                `Mobile AI tutor voice mic button touch target < 44px: ${JSON.stringify(tutorVoiceMicBox)}`,
               );
             }
             if (starterPrompts.count < 1 || starterPrompts.minHeight < 44) {
@@ -1665,6 +1675,7 @@ export async function runVisualVerification(
               drawerHeight: drawerBox?.height ?? 0,
               composerFontPx,
               sendButtonHeight: sendBox?.height ?? 0,
+              voiceMicButtonHeight: tutorVoiceMicBox?.height ?? 0,
               minStarterPromptHeight: starterPrompts.minHeight,
               expandLinkVisible,
               resizeHandleVisible,
@@ -4504,6 +4515,7 @@ export async function runVisualVerification(
           // End-to-end 3-mode Voice & Speech-to-Text tabs verification (Browser / Provider API / Local WebGPU)
           let voiceModesVerified = false;
           let voiceTabsOverflow = false;
+          let minVoiceTabHeight = 0;
           const voiceHeading = page
             .getByRole("heading", { name: "Voice & Speech-to-Text", level: 3 })
             .first();
@@ -4515,10 +4527,27 @@ export async function runVisualVerification(
           await voiceTabProvider.waitFor({ state: "visible" });
           await voiceTabLocal.waitFor({ state: "visible" });
 
+          const tabHeights = await Promise.all([
+            voiceTabBrowser.boundingBox().then((b) => Math.round(b?.height ?? 0)),
+            voiceTabProvider.boundingBox().then((b) => Math.round(b?.height ?? 0)),
+            voiceTabLocal.boundingBox().then((b) => Math.round(b?.height ?? 0)),
+          ]);
+          minVoiceTabHeight = Math.min(...tabHeights);
+          const browserTabMetrics = await measureLayoutMetrics(page);
+          if (
+            browserTabMetrics.scrollWidth > browserTabMetrics.innerWidth ||
+            browserTabMetrics.overflowContainers.length > 0
+          ) {
+            voiceTabsOverflow = true;
+          }
+
           await voiceTabProvider.click();
           await waitForStableFrame(page);
           const providerTabMetrics = await measureLayoutMetrics(page);
-          if (providerTabMetrics.scrollWidth > providerTabMetrics.innerWidth) {
+          if (
+            providerTabMetrics.scrollWidth > providerTabMetrics.innerWidth ||
+            providerTabMetrics.overflowContainers.length > 0
+          ) {
             voiceTabsOverflow = true;
           }
           const voiceProviderShotPath = join(
@@ -4531,7 +4560,10 @@ export async function runVisualVerification(
           await voiceTabLocal.click();
           await waitForStableFrame(page);
           const localTabMetrics = await measureLayoutMetrics(page);
-          if (localTabMetrics.scrollWidth > localTabMetrics.innerWidth) {
+          if (
+            localTabMetrics.scrollWidth > localTabMetrics.innerWidth ||
+            localTabMetrics.overflowContainers.length > 0
+          ) {
             voiceTabsOverflow = true;
           }
           const hasLocalParakeet = ((await page.locator("main").textContent()) ?? "").includes(
@@ -4540,7 +4572,8 @@ export async function runVisualVerification(
 
           await voiceTabBrowser.click();
           await waitForStableFrame(page);
-          voiceModesVerified = !voiceTabsOverflow && hasLocalParakeet;
+          const mobileVoiceTabsHitOk = !viewport.isMobile || minVoiceTabHeight >= 44;
+          voiceModesVerified = !voiceTabsOverflow && hasLocalParakeet && mobileVoiceTabsHitOk;
 
           // End-to-end mouse interaction on Fallback Ladder model dropdown
           // (verifies workaround for @pelen/kit@0.8.0 pointer capture bug).
@@ -4686,7 +4719,7 @@ export async function runVisualVerification(
           }
           if (!voiceModesVerified) {
             settingsFailures.push(
-              `Voice & Speech-to-Text 3-mode card check failed (overflow=${voiceTabsOverflow})`,
+              `Voice & Speech-to-Text 3-mode card check failed (overflow=${voiceTabsOverflow}, minTabHeight=${minVoiceTabHeight}px)`,
             );
           }
           if (hasAppearanceThemeCard) {
@@ -5744,6 +5777,176 @@ export async function runVisualVerification(
           view: "review-progress",
           screenshot: "",
           layout: emptyLayout(desktopViewport),
+          consoleErrors: [],
+          pageErrors: [],
+          failedApiRequests: [],
+          assertions: {},
+          failures: [err instanceof Error ? err.message : String(err)],
+          passed: false,
+        });
+      } finally {
+        await context.close();
+      }
+    }
+
+    // Deterministic floating voice recording card & cumulative browser dictation verification
+    // across desktop (1280x800) and mobile (390x844) using a stubbed SpeechRecognition API.
+    const voiceDarkTheme = VISUAL_THEMES.find((t) => t.name === "dark")!;
+    for (const viewport of VISUAL_VIEWPORTS) {
+      const context = await browser.newContext({
+        viewport: { width: viewport.width, height: viewport.height },
+        colorScheme: voiceDarkTheme.colorScheme,
+        reducedMotion: "no-preference",
+      });
+      await context.addInitScript(() => {
+        window.localStorage.setItem("pelen-theme", "matte-black");
+        window.localStorage.setItem("voka-voice-mode", "browser");
+
+        type MockResult = { isFinal: boolean; 0: { transcript: string } };
+        let activeInstance: MockSpeechRecognition | null = null;
+
+        class MockSpeechRecognition {
+          lang = "en-US";
+          continuous = true;
+          interimResults = true;
+          maxAlternatives = 1;
+          onresult: ((ev: { results: MockResult[] }) => void) | null = null;
+          onerror: ((ev: { error: string }) => void) | null = null;
+          onend: (() => void) | null = null;
+
+          start() {
+            activeInstance = this;
+          }
+
+          stop() {
+            this.onend?.();
+          }
+
+          abort() {
+            this.onend?.();
+          }
+        }
+
+        (window as unknown as Record<string, unknown>).SpeechRecognition = MockSpeechRecognition;
+        (window as unknown as Record<string, unknown>).__emitMockSpeech = (
+          results: MockResult[],
+        ) => {
+          activeInstance?.onresult?.({ results });
+        };
+      });
+
+      const page = await context.newPage();
+      page.setDefaultTimeout(timeoutMs);
+      const diagnostics = attachPageDiagnostics(page);
+      try {
+        await page.goto(`${server.baseUrl}/chat`, { waitUntil: "networkidle" });
+        await page.locator('[data-testid="chat-page-view"]').waitFor({ state: "visible" });
+        await waitForStableFrame(page);
+
+        const textarea = page.locator(".voka-chat-composer textarea").first();
+        await textarea.fill("Explain");
+        const micBtn = page.locator('.voka-chat-composer button[aria-label="Start voice input"]');
+        await micBtn.click();
+
+        const recordingCard = page.locator("[data-voice-recording-card]");
+        await recordingCard.waitFor({ state: "visible" });
+        await waitForStableFrame(page);
+
+        // Emit interim + multi-utterance cumulative final speech results to verify live preview
+        // and verify continuous browser dictation does not duplicate earlier sentences.
+        await page.evaluate(() => {
+          const emit = (
+            window as unknown as {
+              __emitMockSpeech?: (
+                r: Array<{ isFinal: boolean; 0: { transcript: string } }>,
+              ) => void;
+            }
+          ).__emitMockSpeech;
+          emit?.([
+            { isFinal: true, 0: { transcript: "idempotency" } },
+            { isFinal: false, 0: { transcript: "keys in APIs" } },
+          ]);
+        });
+        await recordingCard.getByText("keys in APIs").waitFor({ state: "visible" });
+        await waitForStableFrame(page);
+
+        const recordingLayout = await measureLayoutMetrics(page);
+        const stopBtnBox = await getBoundingBoxSummary(
+          page,
+          '[data-voice-recording-card] button[aria-label="Stop recording"]',
+        );
+        const cancelBtnBox = await getBoundingBoxSummary(
+          page,
+          '[data-voice-recording-card] button[aria-label="Cancel recording"]',
+        );
+        const recordingShotPath = join(outDir, `chat-voice-recording-${viewport.name}-dark.png`);
+        await page.screenshot({ path: recordingShotPath });
+
+        // Emit second cumulative final utterance and stop recording
+        await page.evaluate(() => {
+          const emit = (
+            window as unknown as {
+              __emitMockSpeech?: (
+                r: Array<{ isFinal: boolean; 0: { transcript: string } }>,
+              ) => void;
+            }
+          ).__emitMockSpeech;
+          emit?.([
+            { isFinal: true, 0: { transcript: "idempotency" } },
+            { isFinal: true, 0: { transcript: "keys in APIs" } },
+          ]);
+        });
+        await page.locator('[data-voice-recording-card] button[aria-label="Stop recording"]').click();
+        await recordingCard.waitFor({ state: "hidden" });
+        await waitForStableFrame(page);
+
+        const finalDraft = await textarea.inputValue();
+        const voiceDiag = diagnostics.snapshot();
+        const voiceFailures = evaluateBaseFailures(recordingLayout, voiceDarkTheme, voiceDiag);
+
+        if (finalDraft !== "Explain idempotency keys in APIs") {
+          voiceFailures.push(
+            `Expected deduplicated continuous dictation draft "Explain idempotency keys in APIs", got "${finalDraft}"`,
+          );
+        }
+        if (viewport.isMobile) {
+          if (!stopBtnBox || stopBtnBox.height < 44 || stopBtnBox.width < 44) {
+            voiceFailures.push(
+              `Mobile recording card Stop button < 44px: ${JSON.stringify(stopBtnBox)}`,
+            );
+          }
+          if (!cancelBtnBox || cancelBtnBox.height < 44 || cancelBtnBox.width < 44) {
+            voiceFailures.push(
+              `Mobile recording card Cancel button < 44px: ${JSON.stringify(cancelBtnBox)}`,
+            );
+          }
+        }
+
+        checks.push({
+          id: `chat-voice-recording-${viewport.name}-dark`,
+          viewport: viewport.name,
+          theme: "dark",
+          view: "chat",
+          screenshot: toRepoRelativePath(recordingShotPath, repoRoot),
+          layout: recordingLayout,
+          ...voiceDiag,
+          assertions: {
+            recordingCardVisible: true,
+            stopButtonHeight: stopBtnBox?.height ?? 0,
+            cancelButtonHeight: cancelBtnBox?.height ?? 0,
+            deduplicatedDraft: finalDraft,
+          },
+          failures: voiceFailures,
+          passed: voiceFailures.length === 0,
+        });
+      } catch (err) {
+        checks.push({
+          id: `chat-voice-recording-${viewport.name}-dark`,
+          viewport: viewport.name,
+          theme: "dark",
+          view: "chat",
+          screenshot: "",
+          layout: emptyLayout(viewport),
           consoleErrors: [],
           pageErrors: [],
           failedApiRequests: [],
