@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { PelenError } from "@pelen/kit/ai";
+import { anthropic, PelenError, pelen } from "@pelen/kit/ai";
 import {
   createTestRouter,
   expectRoutes,
@@ -310,8 +310,89 @@ describe("POST /api/review/grade with @pelen/kit/testing live router", () => {
       expect(sysContent).toContain("Term: Linearizability");
       expect(sysContent).toContain("single-object consistency guarantee");
       expect(calls[0]?.request.maxTokens).toBeGreaterThanOrEqual(1024);
+      expect(calls[0]?.request.temperature).toBeUndefined();
 
       rig.verify();
+    } finally {
+      db.close();
+    }
+  });
+
+  test("omits temperature so Anthropic Messages models that reject sampling parameters succeed", async () => {
+    const { db, linearizabilityId } = setupSeededDb();
+    try {
+      const capturedBodies: Record<string, unknown>[] = [];
+      const fakeFetch: typeof fetch = async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        capturedBodies.push(body);
+        if ("temperature" in body) {
+          return new Response(
+            JSON.stringify({
+              type: "error",
+              error: {
+                type: "invalid_request_error",
+                message: "`temperature` is deprecated for this model.",
+              },
+            }),
+            { status: 400, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: "msg_test_grade",
+            type: "message",
+            role: "assistant",
+            model: "claude-haiku-5-5",
+            stop_reason: "end_turn",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  verdict: "correct",
+                  feedback: "Accurate explanation of post-write read freshness.",
+                  matchedPoints: ["completed writes", "latest value"],
+                  missingPoints: [],
+                }),
+              },
+            ],
+            usage: { input_tokens: 120, output_tokens: 45 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      };
+
+      const anthropicRouter = pelen({
+        providers: [
+          anthropic({
+            apiKey: "test-anthropic-key",
+            defaultModel: "claude-haiku-5-5",
+            fetch: fakeFetch,
+          }),
+        ],
+        fallback: ["anthropic"],
+      });
+
+      const app = createApp(
+        { VOKA_DB_PATH: ":memory:", OPENCODE_AUTH_FILE: "none" },
+        { db, autoSeed: false, router: anthropicRouter, mode: "live" },
+      );
+
+      const res = await postGrade(app, {
+        cardId: linearizabilityId,
+        explanation: "Once a write finishes, every later read must see the new value.",
+      });
+      expect(res.status).toBe(200);
+      expect(capturedBodies).toHaveLength(1);
+      expect("temperature" in capturedBodies[0]!).toBe(false);
+
+      const payload = (await res.json()) as {
+        correct: boolean;
+        verdict: string;
+        route: { provider: string; model: string };
+      };
+      expect(payload.correct).toBe(true);
+      expect(payload.verdict).toBe("correct");
+      expect(payload.route).toEqual({ provider: "anthropic", model: "claude-haiku-5-5" });
     } finally {
       db.close();
     }
