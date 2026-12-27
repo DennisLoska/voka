@@ -4192,19 +4192,67 @@ export async function runVisualVerification(
           // 6. Settings view
           currentView = "settings";
           diagnostics.reset();
-          await navigateToRoute(page, viewport, "Settings");
-          await page.locator('h1:has-text("Settings")').waitFor({ state: "visible" });
-          await page.getByText("Total Cards").waitFor({ state: "visible" });
-          await page.getByText("AI Providers & Local Endpoint").waitFor({ state: "visible" });
-          await page.getByText("Active AI Model").waitFor({ state: "visible" });
-          await page.getByText("Provider availability in fallback ladder order.").waitFor({
-            state: "visible",
+          let settingsGetRequests = 0;
+          const trackSettingsRequest = (req: { method(): string; url(): string }) => {
+            if (req.method() === "GET" && new URL(req.url()).pathname === "/api/ai/settings") {
+              settingsGetRequests += 1;
+            }
+          };
+          page.on("request", trackSettingsRequest);
+          try {
+            await navigateToRoute(page, viewport, "Settings");
+            await page.locator('h1:has-text("Settings")').waitFor({ state: "visible" });
+            await page.getByText("Total Cards").waitFor({ state: "visible" });
+            await page.getByRole("heading", { name: "Active AI Model", level: 3 }).waitFor({
+              state: "visible",
+            });
+            await page
+              .getByRole("heading", { name: "AI Providers & Local Endpoint", level: 3 })
+              .waitFor({ state: "visible" });
+            await page.getByRole("heading", { name: "Model override", level: 3 }).waitFor({
+              state: "visible",
+            });
+            await page.getByRole("heading", { name: "Fallback ladder", level: 3 }).waitFor({
+              state: "visible",
+            });
+            await page.getByRole("heading", { name: "Models", level: 3 }).waitFor({
+              state: "visible",
+            });
+            await page.getByText("Offline Mode").waitFor({ state: "visible" });
+            await waitForStableFrame(page);
+          } finally {
+            page.off("request", trackSettingsRequest);
+          }
+
+          const expectedCardOrder = [
+            "Study Preferences",
+            "Deck & Database Summary",
+            "Active AI Model",
+            "AI Providers & Local Endpoint",
+            "Model override",
+            "Fallback ladder",
+            "Models",
+          ];
+          const settingsCardHeadingInfo = await page.evaluate(() => {
+            const headings = Array.from(document.querySelectorAll<HTMLElement>("main h3"));
+            return headings.map((el) => ({
+              text: (el.textContent ?? "").trim(),
+              top: Math.round(el.getBoundingClientRect().top),
+            }));
           });
-          await page.getByText("Offline Mode").waitFor({ state: "visible" });
-          await waitForStableFrame(page);
+          const actualCardTitles = settingsCardHeadingInfo.map((h) => h.text);
+          const cardOrderMatches =
+            actualCardTitles.length === expectedCardOrder.length &&
+            expectedCardOrder.every((title, idx) => actualCardTitles[idx] === title);
+          const cardTopsMonotonic = settingsCardHeadingInfo.every(
+            (item, idx) => idx === 0 || item.top > settingsCardHeadingInfo[idx - 1]!.top,
+          );
 
           const settingsText = (await page.locator("main").textContent()) ?? "";
           const hasAppearanceThemeCard = /Appearance\s*Theme|Appearance/i.test(settingsText);
+          const hasRedundantProvidersCard =
+            actualCardTitles.includes("Providers") ||
+            settingsText.includes("Provider availability in fallback ladder order.");
           const hasAllProviders =
             settingsText.includes("Anthropic") &&
             settingsText.includes("OpenCode Go") &&
@@ -4214,9 +4262,152 @@ export async function runVisualVerification(
           const lmModelFontPx = await getComputedFontSizePx(page, "#lmstudio-default-model");
           const aiSectionBox = await getBoundingBoxSummary(page, "form:has(#lmstudio-base-url)");
           const settingsLayout = await measureLayoutMetrics(page);
+
+          const settingsShotPath = join(outDir, `settings-${viewport.name}-${theme.name}.png`);
+          await page.screenshot({ path: settingsShotPath });
+
+          // End-to-end mouse interaction on Fallback Ladder model dropdown
+          // (verifies workaround for @pelen/kit@0.8.0 pointer capture bug).
+          const ladderCombobox = page
+            .locator('button[role="combobox"][aria-label="Model for openai"]')
+            .first();
+          await ladderCombobox.scrollIntoViewIfNeeded();
+          await ladderCombobox.waitFor({ state: "visible" });
+          const initialLadderModel = ((await ladderCombobox.textContent()) ?? "").trim();
+          await ladderCombobox.click();
+          const ladderListbox = page.locator('[role="listbox"]').first();
+          await ladderListbox.waitFor({ state: "visible" });
+          const ladderOptions = ladderListbox.locator('[role="option"]');
+          await ladderOptions.nth(1).waitFor({ state: "visible" });
+          const ladderOptionCount = await ladderOptions.count();
+          let clickedOptionText = "";
+          for (let i = 0; i < ladderOptionCount; i += 1) {
+            const option = ladderOptions.nth(i);
+            const rawText = ((await option.textContent()) ?? "").trim();
+            if (rawText && !rawText.includes(initialLadderModel)) {
+              clickedOptionText = rawText;
+              await option.click();
+              break;
+            }
+          }
+          await ladderListbox.waitFor({ state: "hidden" });
+          await waitForStableFrame(page);
+          const updatedLadderModel = ((await ladderCombobox.textContent()) ?? "").trim();
+          const ladderDropdownUpdated =
+            clickedOptionText.length > 0 &&
+            updatedLadderModel.length > 0 &&
+            updatedLadderModel !== initialLadderModel;
+
+          const discardLadderBtn = page.getByRole("button", { name: "Discard changes" }).first();
+          if (await discardLadderBtn.isEnabled()) {
+            await discardLadderBtn.click();
+            await waitForStableFrame(page);
+          }
+
+          // End-to-end live synchronization check between lower Model override card
+          // and upper Active AI Model card (no reload required).
+          const activeModelCard = page
+            .locator("main h3", { hasText: /^Active AI Model$/ })
+            .locator("xpath=ancestor::div[contains(@class,'rounded-')][1]");
+          let activeModelSyncedOnOverride = false;
+          let activeModelSyncedOnReset = false;
+          try {
+            const overrideOptionBtn = page
+              .locator("main ul button[aria-pressed]")
+              .filter({ hasText: "gpt-6.2-sol" })
+              .first();
+            await overrideOptionBtn.scrollIntoViewIfNeeded();
+            await overrideOptionBtn.click();
+            const saveOverrideBtn = page.getByRole("button", { name: "Save Override" }).first();
+            await saveOverrideBtn.click();
+            await activeModelCard.getByText("Model Override").waitFor({ state: "visible" });
+            await activeModelCard.getByText("No active model").waitFor({ state: "visible" });
+            activeModelSyncedOnOverride = true;
+
+            const resetOverrideBtn = page.getByRole("button", { name: "Reset to Defaults" }).first();
+            await resetOverrideBtn.click();
+            await activeModelCard.getByText("Deployment Defaults").waitFor({ state: "visible" });
+            await activeModelCard.getByText("offline / offline").waitFor({ state: "visible" });
+            activeModelSyncedOnReset = true;
+          } finally {
+            if (!activeModelSyncedOnReset) {
+              await page.request.delete(`${server.baseUrl}/api/ai/settings`).catch(() => {});
+            }
+          }
+
+          // End-to-end LM Studio toggle/save -> Active AI Model refresh -> disable/restore
+          // (confirms zero stale HTTP 400 /api/ai/settings/models?provider=offline requests).
+          let lmStudioSyncedOnEnable = false;
+          let lmStudioSyncedOnDisable = false;
+          try {
+            const lmToggle = page.getByRole("switch", { name: "Enable LM Studio endpoint" });
+            const saveLmBtn = page.getByRole("button", { name: "Save LM Studio Settings" });
+            await lmToggle.scrollIntoViewIfNeeded();
+            await lmToggle.click();
+            await saveLmBtn.click();
+            await activeModelCard.getByText("lmstudio / local-model").waitFor({ state: "visible" });
+            await page.getByText("Live Mode").waitFor({ state: "visible" });
+            await waitForStableFrame(page);
+            lmStudioSyncedOnEnable = true;
+
+            await lmToggle.scrollIntoViewIfNeeded();
+            await lmToggle.click();
+            await saveLmBtn.click();
+            await activeModelCard.getByText("offline / offline").waitFor({ state: "visible" });
+            await page.getByText("Offline Mode").waitFor({ state: "visible" });
+            await waitForStableFrame(page);
+            lmStudioSyncedOnDisable = true;
+          } finally {
+            if (!lmStudioSyncedOnDisable) {
+              await page.request
+                .put(`${server.baseUrl}/api/ai/runtime`, {
+                  headers: { "content-type": "application/json" },
+                  data: {
+                    enabled: false,
+                    baseUrl: "http://127.0.0.1:1234/v1",
+                    defaultModel: "local-model",
+                  },
+                })
+                .catch(() => {});
+            }
+          }
+
           const settingsDiag = diagnostics.snapshot();
           const settingsFailures = evaluateBaseFailures(settingsLayout, theme, settingsDiag);
 
+          if (!cardOrderMatches) {
+            settingsFailures.push(
+              `Settings card order mismatch: expected ${JSON.stringify(expectedCardOrder)}, got ${JSON.stringify(actualCardTitles)}`,
+            );
+          }
+          if (!cardTopsMonotonic) {
+            settingsFailures.push(
+              `Settings cards are not vertically ordered top-to-bottom: ${JSON.stringify(settingsCardHeadingInfo)}`,
+            );
+          }
+          if (hasRedundantProvidersCard) {
+            settingsFailures.push("Settings view unexpectedly rendered the bottom Providers card");
+          }
+          if (settingsGetRequests !== 1) {
+            settingsFailures.push(
+              `Expected exactly 1 GET /api/ai/settings request on Settings load, got ${settingsGetRequests}`,
+            );
+          }
+          if (!ladderDropdownUpdated) {
+            settingsFailures.push(
+              `Fallback ladder model dropdown click did not update combobox (initial="${initialLadderModel}", clicked="${clickedOptionText}", updated="${updatedLadderModel}", options=${ladderOptionCount})`,
+            );
+          }
+          if (!activeModelSyncedOnOverride || !activeModelSyncedOnReset) {
+            settingsFailures.push(
+              `Active AI Model card did not sync live across override save/reset (save=${activeModelSyncedOnOverride}, reset=${activeModelSyncedOnReset})`,
+            );
+          }
+          if (!lmStudioSyncedOnEnable || !lmStudioSyncedOnDisable) {
+            settingsFailures.push(
+              `Active AI Model card did not sync live across LM Studio enable/disable (enable=${lmStudioSyncedOnEnable}, disable=${lmStudioSyncedOnDisable})`,
+            );
+          }
           if (hasAppearanceThemeCard) {
             settingsFailures.push("Settings view unexpectedly rendered an Appearance Theme card");
           }
@@ -4236,9 +4427,6 @@ export async function runVisualVerification(
             );
           }
 
-          const settingsShotPath = join(outDir, `settings-${viewport.name}-${theme.name}.png`);
-          await page.screenshot({ path: settingsShotPath });
-
           checks.push({
             id: `settings-${viewport.name}-${theme.name}`,
             viewport: viewport.name,
@@ -4249,6 +4437,15 @@ export async function runVisualVerification(
             ...settingsDiag,
             assertions: {
               appearanceThemeCardAbsent: !hasAppearanceThemeCard,
+              redundantProvidersCardAbsent: !hasRedundantProvidersCard,
+              cardOrderMatches,
+              cardTopsMonotonic,
+              settingsGetRequests,
+              ladderDropdownUpdated,
+              activeModelSyncedOnOverride,
+              activeModelSyncedOnReset,
+              lmStudioSyncedOnEnable,
+              lmStudioSyncedOnDisable,
               allProvidersRendered: hasAllProviders,
               lmUrlFontPx,
               lmModelFontPx,
