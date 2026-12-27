@@ -6,6 +6,7 @@ import {
   cn,
   IconMessage,
   IconSparkles,
+  type ComposerVoice,
   type PelenChat,
   type ShellLink,
 } from "@pelen/kit/ui";
@@ -34,6 +35,7 @@ export interface CardTutorDrawerProps {
   chat: PelenChat;
   draft: string;
   onDraftChange: (value: string) => void;
+  voice?: ComposerVoice;
   onNewChat: () => void;
   onExpandToFullPage?: () => void;
 }
@@ -208,6 +210,7 @@ export function CardTutorDrawer(props: CardTutorDrawerProps): JSX.Element {
         composer={{
           value: props.draft,
           onInput: props.onDraftChange,
+          ...(props.voice ? { voice: props.voice } : {}),
           placeholder: props.card
             ? `Ask about ${props.card.term}...`
             : "Ask Voka AI anything...",

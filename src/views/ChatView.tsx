@@ -23,6 +23,7 @@ import {
   SheetContent,
   SheetTitle,
   toast,
+  type ComposerVoice,
   type PelenChat,
 } from "@pelen/kit/ui";
 import {
@@ -51,6 +52,8 @@ export interface ChatViewProps {
   generalChat: PelenChat;
   draft: string;
   onDraftChange: (value: string) => void;
+  voice?: ComposerVoice;
+  onCancelVoice?: () => void;
   attachedCard: TutorCardContext | null;
   onClearAttachedCard: () => void;
   onClearGeneralDraft?: () => void;
@@ -281,6 +284,7 @@ export function ChatView(props: ChatViewProps): JSX.Element {
 
   const handleNewChat = () => {
     cancelPendingSessionLoad();
+    props.onCancelVoice?.();
     props.onNewChat();
     setMobileSessionsOpen(false);
   };
@@ -292,12 +296,14 @@ export function ChatView(props: ChatViewProps): JSX.Element {
     // even when switching back from an expanded card tutor.
     if (props.generalChat.sessionId() === id) {
       cancelPendingSessionLoad();
+      props.onCancelVoice?.();
       props.onClearAttachedCard();
       setMobileSessionsOpen(false);
       return;
     }
 
     cancelPendingSessionLoad();
+    props.onCancelVoice?.();
     const controller = new AbortController();
     loadSessionAbort = controller;
     loadingTargetId = id;
@@ -658,6 +664,7 @@ export function ChatView(props: ChatViewProps): JSX.Element {
           composer={{
             value: props.draft,
             onInput: props.onDraftChange,
+            ...(props.voice ? { voice: props.voice } : {}),
             disabled: switchingSession(),
             placeholder: switchingSession()
               ? "Loading conversation..."

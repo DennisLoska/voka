@@ -13,6 +13,7 @@ import {
   Select,
   Skeleton,
   type SelectOption,
+  type VoiceController,
 } from "@pelen/kit/ui";
 import { AiSettingsSection } from "../components/AiSettingsSection.tsx";
 import { fetchStats, type StatsResponse } from "../lib/api.ts";
@@ -31,7 +32,11 @@ const FLIP_DIRECTION_OPTIONS: SelectOption[] = [
   },
 ];
 
-export function SettingsView(): JSX.Element {
+export interface SettingsViewProps {
+  voiceController?: VoiceController;
+}
+
+export function SettingsView(props: SettingsViewProps): JSX.Element {
   const [stats, setStats] = createSignal<StatsResponse | null>(null);
   const [loadingStats, setLoadingStats] = createSignal(true);
   let abortCtrl: AbortController | null = null;
@@ -68,7 +73,7 @@ export function SettingsView(): JSX.Element {
       <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-3 pt-4 pb-[calc(var(--pelen-launcher-inset,0px)+1.5rem)] sm:px-6 sm:pt-6">
         <PageHeader
           title="Settings"
-          description="Customize flashcard direction, deck status, and AI routing."
+          description="Customize flashcard direction, deck status, AI routing, and voice input."
         />
 
         {/* Study Preferences */}
@@ -159,7 +164,7 @@ export function SettingsView(): JSX.Element {
         </Card>
 
         {/* AI Settings */}
-        <AiSettingsSection apiBase="/api" />
+        <AiSettingsSection apiBase="/api" voiceController={props.voiceController} />
       </div>
     </div>
   );

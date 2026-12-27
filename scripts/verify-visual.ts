@@ -3235,6 +3235,8 @@ export async function runVisualVerification(
             (await page.locator(CHAT_LAUNCHER_SELECTOR).count()) === 0;
           const chatComposerFontPx = await getComputedFontSizePx(page, chatInputSelector);
           const chatSendBox = await getBoundingBoxSummary(page, chatSendSelector);
+          const chatVoiceMicSelector = '.voka-chat-composer button[aria-label="Start voice input"]';
+          const chatVoiceMicBox = await getBoundingBoxSummary(page, chatVoiceMicSelector);
           const chatSuggestions = await getMinControlHeightPx(page, chatSuggestionsSelector);
           const desktopSessionsVisible = !viewport.isMobile
             ? await page.locator('aside[aria-label="Recent chats"]').isVisible()
@@ -3329,6 +3331,10 @@ export async function runVisualVerification(
           let desktopExpandedWidth = 0;
           let desktopKeyboardResizedOk = false;
 
+          if (!chatVoiceMicBox || chatVoiceMicBox.width <= 0 || chatVoiceMicBox.height <= 0) {
+            chatFailures.push("Chat composer voice microphone button was not rendered");
+          }
+
           if (viewport.isMobile) {
             if (!mobileActionsVisible) {
               chatFailures.push("Mobile /chat compact action triggers must be visible");
@@ -3341,6 +3347,11 @@ export async function runVisualVerification(
             if (!chatSendBox || chatSendBox.height < 44 || chatSendBox.width < 44) {
               chatFailures.push(
                 `Mobile /chat send button touch target < 44px: ${JSON.stringify(chatSendBox)}`,
+              );
+            }
+            if (!chatVoiceMicBox || chatVoiceMicBox.height < 44 || chatVoiceMicBox.width < 44) {
+              chatFailures.push(
+                `Mobile /chat voice mic button touch target < 44px: ${JSON.stringify(chatVoiceMicBox)}`,
               );
             }
             if (chatSuggestions.count < 1 || chatSuggestions.minHeight < 44) {
@@ -3896,6 +3907,7 @@ export async function runVisualVerification(
               expectedChatHeight,
               composerFontPx: chatComposerFontPx,
               sendButtonHeight: chatSendBox?.height ?? 0,
+              voiceMicButtonHeight: chatVoiceMicBox?.height ?? 0,
               minSuggestionHeight: chatSuggestions.minHeight,
               ...(viewport.isMobile
                 ? {
@@ -4437,6 +4449,9 @@ export async function runVisualVerification(
             await page.getByRole("heading", { name: "Models", level: 3 }).waitFor({
               state: "visible",
             });
+            await page.getByRole("heading", { name: "Voice & Speech-to-Text", level: 3 }).waitFor({
+              state: "visible",
+            });
             await page.getByText("Offline Mode").waitFor({ state: "visible" });
             await waitForStableFrame(page);
           } finally {
@@ -4451,6 +4466,7 @@ export async function runVisualVerification(
             "Model override",
             "Fallback ladder",
             "Models",
+            "Voice & Speech-to-Text",
           ];
           const settingsCardHeadingInfo = await page.evaluate(() => {
             const headings = Array.from(document.querySelectorAll<HTMLElement>("main h3"));
@@ -4484,6 +4500,47 @@ export async function runVisualVerification(
 
           const settingsShotPath = join(outDir, `settings-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: settingsShotPath });
+
+          // End-to-end 3-mode Voice & Speech-to-Text tabs verification (Browser / Provider API / Local WebGPU)
+          let voiceModesVerified = false;
+          let voiceTabsOverflow = false;
+          const voiceHeading = page
+            .getByRole("heading", { name: "Voice & Speech-to-Text", level: 3 })
+            .first();
+          await voiceHeading.scrollIntoViewIfNeeded();
+          const voiceTabBrowser = page.getByRole("tab", { name: /Browser \(Web Speech API\)/i });
+          const voiceTabProvider = page.getByRole("tab", { name: /Provider API \(Server\)/i });
+          const voiceTabLocal = page.getByRole("tab", { name: /Local in Browser \(WebGPU\)/i });
+          await voiceTabBrowser.waitFor({ state: "visible" });
+          await voiceTabProvider.waitFor({ state: "visible" });
+          await voiceTabLocal.waitFor({ state: "visible" });
+
+          await voiceTabProvider.click();
+          await waitForStableFrame(page);
+          const providerTabMetrics = await measureLayoutMetrics(page);
+          if (providerTabMetrics.scrollWidth > providerTabMetrics.innerWidth) {
+            voiceTabsOverflow = true;
+          }
+          const voiceProviderShotPath = join(
+            outDir,
+            `settings-voice-${viewport.name}-${theme.name}.png`,
+          );
+          await voiceHeading.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: voiceProviderShotPath });
+
+          await voiceTabLocal.click();
+          await waitForStableFrame(page);
+          const localTabMetrics = await measureLayoutMetrics(page);
+          if (localTabMetrics.scrollWidth > localTabMetrics.innerWidth) {
+            voiceTabsOverflow = true;
+          }
+          const hasLocalParakeet = ((await page.locator("main").textContent()) ?? "").includes(
+            "Parakeet",
+          );
+
+          await voiceTabBrowser.click();
+          await waitForStableFrame(page);
+          voiceModesVerified = !voiceTabsOverflow && hasLocalParakeet;
 
           // End-to-end mouse interaction on Fallback Ladder model dropdown
           // (verifies workaround for @pelen/kit@0.8.0 pointer capture bug).
@@ -4627,6 +4684,11 @@ export async function runVisualVerification(
               `Active AI Model card did not sync live across LM Studio enable/disable (enable=${lmStudioSyncedOnEnable}, disable=${lmStudioSyncedOnDisable})`,
             );
           }
+          if (!voiceModesVerified) {
+            settingsFailures.push(
+              `Voice & Speech-to-Text 3-mode card check failed (overflow=${voiceTabsOverflow})`,
+            );
+          }
           if (hasAppearanceThemeCard) {
             settingsFailures.push("Settings view unexpectedly rendered an Appearance Theme card");
           }
@@ -4665,6 +4727,7 @@ export async function runVisualVerification(
               activeModelSyncedOnReset,
               lmStudioSyncedOnEnable,
               lmStudioSyncedOnDisable,
+              voiceModesVerified,
               allProvidersRendered: hasAllProviders,
               lmUrlFontPx,
               lmModelFontPx,

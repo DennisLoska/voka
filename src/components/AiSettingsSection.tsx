@@ -37,6 +37,7 @@ import {
   Skeleton,
   Switch as ToggleSwitch,
   toast,
+  type VoiceController,
 } from "@pelen/kit/ui";
 import {
   fetchAiRuntime,
@@ -113,6 +114,7 @@ function createHttpModelsClient(apiBase: string): AiModelsClient {
 
 export interface AiSettingsSectionProps {
   apiBase?: string;
+  voiceController?: VoiceController;
   onRefresh?: () => void | Promise<void>;
   class?: string;
 }
@@ -235,6 +237,23 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
     }
   };
 
+  const handleVoiceSettingsSaved = (next: AiSettingsSnapshot): void => {
+    aiSettings.applySnapshot(next);
+    const voiceSettings = next.voiceSettings;
+    if (voiceSettings?.source === "override" && voiceSettings.override) {
+      toast({
+        title: "Voice model override saved",
+        description: `${voiceSettings.override.provider} / ${voiceSettings.override.model}`,
+        variant: "success",
+      });
+    } else if (voiceSettings?.source === "defaults") {
+      toast({
+        title: "Voice model reset to defaults",
+        variant: "success",
+      });
+    }
+  };
+
   const handleSaveLmStudio = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
     if (savingLm()) return;
@@ -301,6 +320,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
                 fallbackLadder: false,
                 modelManager: false,
                 providers: false,
+                voice: false,
               }}
               class="min-w-0 gap-5 [&>*]:min-w-0"
             />
@@ -481,10 +501,13 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
               snapshot={snap()}
               ladderClient={aiSettings.ladder}
               modelsClient={modelsClient()}
+              voiceClient={aiSettings.voice}
+              voiceController={props.voiceController}
               onSaveOverride={handleSaveOverride}
               onResetOverride={handleResetOverride}
               onLadderSaved={(next) => aiSettings.applySnapshot(next)}
               onModelsSaved={(next) => aiSettings.applySnapshot(next)}
+              onVoiceSettingsSaved={handleVoiceSettingsSaved}
               onRefresh={handlePanelRefresh}
               sections={{
                 activeModel: false,
@@ -492,6 +515,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
                 fallbackLadder: true,
                 modelManager: true,
                 providers: false,
+                voice: true,
               }}
               class="min-w-0 gap-5 [&>*]:min-w-0"
             />
