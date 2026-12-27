@@ -203,32 +203,36 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const handleSaveOverride = async (override: AiModelOverride): Promise<void> => {
     await aiSettings.save(override);
     if (aiSettings.error()) {
-      toast({
-        title: "Could not save model override",
-        variant: "destructive",
-      });
+      // Controlled AiSettingsPanel renders its inline destructive Alert on throw.
       throw new Error("Could not save model override.");
     }
-    toast({
-      title: "Model override saved",
-      description: `${override.provider} / ${override.model}`,
-      variant: "success",
-    });
+    const committed = aiSettings.snapshot();
+    if (
+      committed?.source === "override" &&
+      committed.override?.provider === override.provider &&
+      committed.override?.model === override.model
+    ) {
+      toast({
+        title: "Model override saved",
+        description: `${override.provider} / ${override.model}`,
+        variant: "success",
+      });
+    }
   };
 
   const handleResetOverride = async (): Promise<void> => {
     await aiSettings.reset();
     if (aiSettings.error()) {
-      toast({
-        title: "Could not reset model override",
-        variant: "destructive",
-      });
+      // Controlled AiSettingsPanel renders its inline destructive Alert on throw.
       throw new Error("Could not reset model override.");
     }
-    toast({
-      title: "Model override reset to defaults",
-      variant: "success",
-    });
+    const committed = aiSettings.snapshot();
+    if (committed?.source === "defaults" && committed.override === null) {
+      toast({
+        title: "Model override reset to defaults",
+        variant: "success",
+      });
+    }
   };
 
   const handleSaveLmStudio = async (event: SubmitEvent): Promise<void> => {
@@ -248,8 +252,22 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
       setLmEnabled(updated.lmstudio.enabled);
       setLmBaseUrl(updated.lmstudio.baseUrl);
       setLmModel(updated.lmstudio.defaultModel);
-      setModelsGeneration((generation) => generation + 1);
+
+      // Refresh the shared AI settings snapshot before resetting model discovery so
+      // controlledModels never queries a stale pre-save provider (e.g. offline -> HTTP 400).
       await aiSettings.refresh();
+      if (aiSettings.error()) {
+        const message =
+          "LM Studio settings were saved, but AI settings failed to refresh. Try again.";
+        setLmError(message);
+        toast({
+          title: "LM Studio saved, but AI settings failed to refresh",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      setModelsGeneration((generation) => generation + 1);
       toast({
         title: updated.lmstudio.enabled
           ? "LM Studio provider saved"

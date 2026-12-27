@@ -3715,6 +3715,7 @@ export async function runVisualVerification(
           const ladderListbox = page.locator('[role="listbox"]').first();
           await ladderListbox.waitFor({ state: "visible" });
           const ladderOptions = ladderListbox.locator('[role="option"]');
+          await ladderOptions.nth(1).waitFor({ state: "visible" });
           const ladderOptionCount = await ladderOptions.count();
           let clickedOptionText = "";
           for (let i = 0; i < ladderOptionCount; i += 1) {
@@ -3771,6 +3772,43 @@ export async function runVisualVerification(
             }
           }
 
+          // End-to-end LM Studio toggle/save -> Active AI Model refresh -> disable/restore
+          // (confirms zero stale HTTP 400 /api/ai/settings/models?provider=offline requests).
+          let lmStudioSyncedOnEnable = false;
+          let lmStudioSyncedOnDisable = false;
+          try {
+            const lmToggle = page.getByRole("switch", { name: "Enable LM Studio endpoint" });
+            const saveLmBtn = page.getByRole("button", { name: "Save LM Studio Settings" });
+            await lmToggle.scrollIntoViewIfNeeded();
+            await lmToggle.click();
+            await saveLmBtn.click();
+            await activeModelCard.getByText("lmstudio / local-model").waitFor({ state: "visible" });
+            await page.getByText("Live Mode").waitFor({ state: "visible" });
+            await waitForStableFrame(page);
+            lmStudioSyncedOnEnable = true;
+
+            await lmToggle.scrollIntoViewIfNeeded();
+            await lmToggle.click();
+            await saveLmBtn.click();
+            await activeModelCard.getByText("offline / offline").waitFor({ state: "visible" });
+            await page.getByText("Offline Mode").waitFor({ state: "visible" });
+            await waitForStableFrame(page);
+            lmStudioSyncedOnDisable = true;
+          } finally {
+            if (!lmStudioSyncedOnDisable) {
+              await page.request
+                .put(`${server.baseUrl}/api/ai/runtime`, {
+                  headers: { "content-type": "application/json" },
+                  data: {
+                    enabled: false,
+                    baseUrl: "http://127.0.0.1:1234/v1",
+                    defaultModel: "local-model",
+                  },
+                })
+                .catch(() => {});
+            }
+          }
+
           const settingsDiag = diagnostics.snapshot();
           const settingsFailures = evaluateBaseFailures(settingsLayout, theme, settingsDiag);
 
@@ -3800,6 +3838,11 @@ export async function runVisualVerification(
           if (!activeModelSyncedOnOverride || !activeModelSyncedOnReset) {
             settingsFailures.push(
               `Active AI Model card did not sync live across override save/reset (save=${activeModelSyncedOnOverride}, reset=${activeModelSyncedOnReset})`,
+            );
+          }
+          if (!lmStudioSyncedOnEnable || !lmStudioSyncedOnDisable) {
+            settingsFailures.push(
+              `Active AI Model card did not sync live across LM Studio enable/disable (enable=${lmStudioSyncedOnEnable}, disable=${lmStudioSyncedOnDisable})`,
             );
           }
           if (hasAppearanceThemeCard) {
@@ -3838,6 +3881,8 @@ export async function runVisualVerification(
               ladderDropdownUpdated,
               activeModelSyncedOnOverride,
               activeModelSyncedOnReset,
+              lmStudioSyncedOnEnable,
+              lmStudioSyncedOnDisable,
               allProvidersRendered: hasAllProviders,
               lmUrlFontPx,
               lmModelFontPx,
