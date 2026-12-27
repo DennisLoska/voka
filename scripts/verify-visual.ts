@@ -626,6 +626,10 @@ async function measureSrOnlyHeading(
       const hasSrOnlyClass = match.classList.contains("sr-only");
       const visuallyHidden =
         hasSrOnlyClass &&
+        style.display !== "none" &&
+        style.visibility !== "hidden" &&
+        rect.width > 0 &&
+        rect.height > 0 &&
         rect.width <= 1.5 &&
         rect.height <= 1.5 &&
         style.overflow === "hidden";
@@ -1746,20 +1750,44 @@ export async function runVisualVerification(
               `Expected exactly one sr-only "Glossary" h1 without visible headline, got ${JSON.stringify(glossaryHeading)}`,
             );
           }
-          if (!glossarySwitchBox || !glossaryAddCardBox) {
+          if (!glossaryContainerBox || !glossarySwitchBox || !glossaryAddCardBox) {
             glossaryFailures.push(
-              `Missing Glossary header controls (switch=${JSON.stringify(glossarySwitchBox)}, addCard=${JSON.stringify(glossaryAddCardBox)})`,
+              `Missing Glossary header controls (container=${JSON.stringify(glossaryContainerBox)}, switch=${JSON.stringify(glossarySwitchBox)}, addCard=${JSON.stringify(glossaryAddCardBox)})`,
             );
-          } else if (!viewport.isMobile) {
+          } else {
             const switchMidY = glossarySwitchBox.y + glossarySwitchBox.height / 2;
             const addCardMidY = glossaryAddCardBox.y + glossaryAddCardBox.height / 2;
-            if (
-              glossaryAddCardBox.x <= glossarySwitchBox.x + glossarySwitchBox.width ||
-              Math.abs(addCardMidY - switchMidY) > 8
-            ) {
-              glossaryFailures.push(
-                `Desktop Glossary top header misaligned (switch=${JSON.stringify(glossarySwitchBox)}, addCard=${JSON.stringify(glossaryAddCardBox)})`,
-              );
+            const switchRight = glossarySwitchBox.x + glossarySwitchBox.width;
+            const addCardRight = glossaryAddCardBox.x + glossaryAddCardBox.width;
+            if (!viewport.isMobile) {
+              const containerInnerRight = glossaryContainerBox.x + glossaryContainerBox.width - 24;
+              if (
+                glossaryAddCardBox.x <= switchRight ||
+                Math.abs(addCardMidY - switchMidY) > 8 ||
+                Math.abs(containerInnerRight - addCardRight) > 16
+              ) {
+                glossaryFailures.push(
+                  `Desktop Glossary top header misaligned (switch=${JSON.stringify(glossarySwitchBox)}, addCard=${JSON.stringify(glossaryAddCardBox)}, containerInnerRight=${containerInnerRight})`,
+                );
+              }
+            } else {
+              const mobileInnerRight = glossaryContainerBox.x + glossaryContainerBox.width - 12;
+              const sameRowNonOverlapping =
+                glossaryAddCardBox.x >= switchRight - 1 && Math.abs(addCardMidY - switchMidY) <= 8;
+              const stackedNonOverlapping =
+                glossaryAddCardBox.y >= glossarySwitchBox.y + glossarySwitchBox.height - 1;
+              if (
+                glossarySwitchBox.x < 0 ||
+                switchRight > viewport.width + 1 ||
+                glossaryAddCardBox.x < 0 ||
+                addCardRight > viewport.width + 1 ||
+                (!sameRowNonOverlapping && !stackedNonOverlapping) ||
+                Math.abs(mobileInnerRight - addCardRight) > 16
+              ) {
+                glossaryFailures.push(
+                  `Mobile Glossary top header misaligned or out of bounds (switch=${JSON.stringify(glossarySwitchBox)}, addCard=${JSON.stringify(glossaryAddCardBox)}, mobileInnerRight=${mobileInnerRight})`,
+                );
+              }
             }
           }
           if (!/^\d+\s+cards?$/.test(glossaryCountPillText)) {
@@ -1812,15 +1840,18 @@ export async function runVisualVerification(
               );
             }
           } else {
+            const searchBottom = glossarySearchBox.y + glossarySearchBox.height;
             const selectMidY = glossaryStateFilterBox.y + glossaryStateFilterBox.height / 2;
             const pillMidY = glossaryCountPillBox.y + glossaryCountPillBox.height / 2;
             if (
+              glossaryStateFilterBox.y < searchBottom - 1 ||
+              glossaryCountPillBox.y < searchBottom - 1 ||
               glossaryCountPillBox.x < glossaryStateFilterBox.x + glossaryStateFilterBox.width - 1 ||
               Math.abs(pillMidY - selectMidY) > 8 ||
               glossaryCountPillBox.x + glossaryCountPillBox.width > viewport.width + 1
             ) {
               glossaryFailures.push(
-                `Mobile Glossary state select and card count pill misaligned (select=${JSON.stringify(glossaryStateFilterBox)}, pill=${JSON.stringify(glossaryCountPillBox)})`,
+                `Mobile Glossary search, state select, and card count pill misaligned or overlapping (search=${JSON.stringify(glossarySearchBox)}, select=${JSON.stringify(glossaryStateFilterBox)}, pill=${JSON.stringify(glossaryCountPillBox)})`,
               );
             }
           }
@@ -2217,9 +2248,9 @@ export async function runVisualVerification(
               `Expected exactly one sr-only "Concept Graph" h1 without visible headline, got ${JSON.stringify(graphHeading)}`,
             );
           }
-          if (!graphSwitchBox || !graphBackendBadgeBox || !graphReindexBox) {
+          if (!graphContainerBox || !graphSwitchBox || !graphBackendBadgeBox || !graphReindexBox) {
             graphFailures.push(
-              `Missing Concept Graph header controls (switch=${JSON.stringify(graphSwitchBox)}, badge=${JSON.stringify(graphBackendBadgeBox)}, reindex=${JSON.stringify(graphReindexBox)})`,
+              `Missing Concept Graph header controls (container=${JSON.stringify(graphContainerBox)}, switch=${JSON.stringify(graphSwitchBox)}, badge=${JSON.stringify(graphBackendBadgeBox)}, reindex=${JSON.stringify(graphReindexBox)})`,
             );
           } else {
             if (
@@ -2233,27 +2264,35 @@ export async function runVisualVerification(
             }
             const badgeMidY = graphBackendBadgeBox.y + graphBackendBadgeBox.height / 2;
             const reindexMidY = graphReindexBox.y + graphReindexBox.height / 2;
+            const reindexRight = graphReindexBox.x + graphReindexBox.width;
             if (!viewport.isMobile) {
               const switchMidY = graphSwitchBox.y + graphSwitchBox.height / 2;
               const badgeRight = graphBackendBadgeBox.x + graphBackendBadgeBox.width;
+              const graphContainerInnerRight = graphContainerBox.x + graphContainerBox.width - 24;
               if (
                 graphBackendBadgeBox.x <= graphSwitchBox.x + graphSwitchBox.width + 20 ||
                 graphReindexBox.x < badgeRight - 1 ||
                 graphReindexBox.x - badgeRight > 20 ||
                 Math.abs(badgeMidY - switchMidY) > 8 ||
-                Math.abs(reindexMidY - switchMidY) > 8
+                Math.abs(reindexMidY - switchMidY) > 8 ||
+                Math.abs(graphContainerInnerRight - reindexRight) > 16
               ) {
                 graphFailures.push(
-                  `Desktop Concept Graph embedding badge must sit beside Reindex in the right action cluster on the top header row (switch=${JSON.stringify(graphSwitchBox)}, badge=${JSON.stringify(graphBackendBadgeBox)}, reindex=${JSON.stringify(graphReindexBox)})`,
+                  `Desktop Concept Graph embedding badge must sit beside Reindex in the right action cluster on the top header row (switch=${JSON.stringify(graphSwitchBox)}, badge=${JSON.stringify(graphBackendBadgeBox)}, reindex=${JSON.stringify(graphReindexBox)}, containerInnerRight=${graphContainerInnerRight})`,
                 );
               }
             } else {
+              const switchBottom = graphSwitchBox.y + graphSwitchBox.height;
               if (
+                graphBackendBadgeBox.y < switchBottom - 1 ||
+                graphReindexBox.y < switchBottom - 1 ||
+                graphBackendBadgeBox.x < 0 ||
+                reindexRight > viewport.width + 1 ||
                 graphReindexBox.x < graphBackendBadgeBox.x + graphBackendBadgeBox.width - 1 ||
                 Math.abs(badgeMidY - reindexMidY) > 8
               ) {
                 graphFailures.push(
-                  `Mobile Concept Graph embedding badge and Reindex button misaligned (badge=${JSON.stringify(graphBackendBadgeBox)}, reindex=${JSON.stringify(graphReindexBox)})`,
+                  `Mobile Concept Graph header controls misaligned or overlapping (switch=${JSON.stringify(graphSwitchBox)}, badge=${JSON.stringify(graphBackendBadgeBox)}, reindex=${JSON.stringify(graphReindexBox)})`,
                 );
               }
             }

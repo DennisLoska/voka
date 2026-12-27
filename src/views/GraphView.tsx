@@ -2116,13 +2116,13 @@ export function GraphView(props: GraphViewProps): JSX.Element {
 
           <div
             data-testid="graph-header-actions"
-            class="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end"
+            class="flex w-full min-w-0 flex-wrap items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end"
           >
             <Show when={graph()}>
               {(g) => (
                 <Badge
                   variant={g().status.backend === "lmstudio" ? "success" : "secondary"}
-                  class="text-[11px]"
+                  class="min-w-0 truncate text-[11px]"
                   data-testid="embedding-backend-badge"
                 >
                   {backendLabel()}
@@ -2135,7 +2135,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
               size="sm"
               loading={reindexing()}
               onClick={() => void handleReindex()}
-              class="ml-auto gap-1.5 sm:ml-0"
+              class="ml-auto shrink-0 gap-1.5 sm:ml-0"
               data-testid="reindex-embeddings-btn"
             >
               <Show when={!reindexing()}>

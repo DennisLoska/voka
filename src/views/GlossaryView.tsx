@@ -363,7 +363,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
             size="sm"
             data-testid="glossary-add-card-btn"
             onClick={handleOpenAdd}
-            class="ml-auto gap-1.5 sm:ml-0"
+            class="ml-auto gap-1.5"
           >
             <IconPlus size={15} />
             <span>Add Card</span>
