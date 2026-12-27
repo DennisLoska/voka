@@ -1161,7 +1161,7 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
 
     const domain = c.req.query("domain")?.trim() || undefined;
     const minSimilarity = parseOptionalFloat(c.req.query("minSimilarity"), "minSimilarity", 0, 1);
-    const limit = parseOptionalInt(c.req.query("limit"), "limit", 80, 1, 500);
+    const limit = parseOptionalInt(c.req.query("limit"), "limit", 80, 1, 2000);
 
     const graph = await getConceptGraph(
       db,

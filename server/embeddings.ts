@@ -1296,8 +1296,10 @@ interface LayoutNodeInput {
 }
 
 /**
- * Deterministic radial-cluster + spring-embedder layout returning normalized coordinates in [0.1, 0.9].
- * Uses zero randomness so snapshots, SSR, and visual tests remain rock-steady.
+ * Deterministic density-scaled cluster + force + collision-avoidance layout returning
+ * normalized coordinates in [0.06, 0.94]. Scales world spacing with sqrt(N) and enforces
+ * minimum pairwise separation before normalizing so dense decks never stack nodes on top
+ * of each other while keeping snapshots and API coordinates rock-steady.
  */
 function computeDeterministicLayout(
   nodes: readonly LayoutNodeInput[],
@@ -1313,45 +1315,58 @@ function computeDeterministicLayout(
   }
 
   const effectiveClusters = Math.max(1, clusterCount);
-  const anchors: Array<{ x: number; y: number }> = [];
-  if (effectiveClusters === 1) {
-    anchors.push({ x: 0, y: 0 });
-  } else {
-    const clusterRadius = 1.15;
-    for (let c = 0; c < effectiveClusters; c += 1) {
-      const angle = (2 * Math.PI * c) / effectiveClusters - Math.PI / 2;
-      anchors.push({
-        x: Math.cos(angle) * clusterRadius,
-        y: Math.sin(angle) * clusterRadius,
-      });
-    }
-  }
-
   const clusterMembers = new Map<number, number[]>();
+  const indexById = new Map<number, number>();
+
   for (let i = 0; i < n; i += 1) {
+    indexById.set(nodes[i]!.id, i);
     const cluster = nodes[i]!.clusterIndex;
     const list = clusterMembers.get(cluster) ?? [];
     list.push(i);
     clusterMembers.set(cluster, list);
   }
 
+  const nodeStep = 1.0;
+  const clusterRadii: number[] = [];
+  for (let c = 0; c < effectiveClusters; c += 1) {
+    const count = clusterMembers.get(c)?.length ?? 0;
+    clusterRadii.push(count <= 1 ? nodeStep * 0.8 : nodeStep * (0.65 * Math.sqrt(count) + 0.5));
+  }
+
+  const anchors: Array<{ x: number; y: number }> = [];
+  if (effectiveClusters === 1) {
+    anchors.push({ x: 0, y: 0 });
+  } else {
+    const clusterPad = nodeStep * 1.6;
+    const totalR = clusterRadii.reduce((acc, r) => acc + r, 0);
+    const ringRadius = Math.max(2.2, (totalR * 2 + effectiveClusters * clusterPad) / (2 * Math.PI));
+    for (let c = 0; c < effectiveClusters; c += 1) {
+      const angle = (2 * Math.PI * c) / effectiveClusters - Math.PI / 2;
+      anchors.push({
+        x: Math.cos(angle) * ringRadius * 1.2,
+        y: Math.sin(angle) * ringRadius * 0.9,
+      });
+    }
+  }
+
   const posX = new Float64Array(n);
   const posY = new Float64Array(n);
-  const indexById = new Map<number, number>();
-
-  for (let i = 0; i < n; i += 1) {
-    indexById.set(nodes[i]!.id, i);
-  }
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 
   for (const [cluster, memberIndices] of clusterMembers.entries()) {
     const anchor = anchors[cluster % anchors.length] ?? { x: 0, y: 0 };
     const count = memberIndices.length;
-    const ringRadius = count === 1 ? 0 : Math.min(0.62, 0.28 + Math.sqrt(count) * 0.14);
     for (let k = 0; k < count; k += 1) {
       const idx = memberIndices[k]!;
-      const angle = (2 * Math.PI * k) / Math.max(1, count) + cluster * 0.65;
-      posX[idx] = anchor.x + Math.cos(angle) * ringRadius;
-      posY[idx] = anchor.y + Math.sin(angle) * ringRadius;
+      if (count === 1) {
+        posX[idx] = anchor.x;
+        posY[idx] = anchor.y;
+      } else {
+        const spiralR = nodeStep * 0.62 * Math.sqrt(k + 0.45);
+        const angle = k * goldenAngle + cluster * 0.65;
+        posX[idx] = anchor.x + Math.cos(angle) * spiralR;
+        posY[idx] = anchor.y + Math.sin(angle) * spiralR;
+      }
     }
   }
 
@@ -1366,31 +1381,78 @@ function computeDeterministicLayout(
 
   const dispX = new Float64Array(n);
   const dispY = new Float64Array(n);
-  const iterations = n > 250 ? 25 : Math.min(85, Math.max(40, n * 3));
-  const repulsionK = 0.24;
+  const iterations = n > 250 ? 24 : n > 100 ? 36 : 55;
+  const repulseRange = nodeStep * 3.0;
+  const repulseRangeSq = repulseRange * repulseRange;
 
   for (let iter = 0; iter < iterations; iter += 1) {
     dispX.fill(0);
     dispY.fill(0);
 
-    for (let i = 0; i < n; i += 1) {
-      for (let j = i + 1; j < n; j += 1) {
-        let dx = posX[i]! - posX[j]!;
-        let dy = posY[i]! - posY[j]!;
-        let distSq = dx * dx + dy * dy;
-        if (distSq < 1e-6) {
-          dx = ((i + 1) % 3 - 1) * 0.01 + 0.005;
-          dy = ((j + 1) % 3 - 1) * 0.01 - 0.005;
-          distSq = dx * dx + dy * dy;
+    if (n <= 180) {
+      for (let i = 0; i < n; i += 1) {
+        for (let j = i + 1; j < n; j += 1) {
+          let dx = posX[i]! - posX[j]!;
+          let dy = posY[i]! - posY[j]!;
+          let distSq = dx * dx + dy * dy;
+          if (distSq > repulseRangeSq) continue;
+          if (distSq < 1e-6) {
+            dx = ((i + 1) % 3 - 1) * 0.02 + 0.01;
+            dy = ((j + 1) % 3 - 1) * 0.02 - 0.01;
+            distSq = dx * dx + dy * dy;
+          }
+          const dist = Math.sqrt(distSq);
+          const force = (nodeStep * nodeStep * 0.5) / Math.max(0.15, distSq);
+          const fx = (dx / dist) * force;
+          const fy = (dy / dist) * force;
+          dispX[i]! += fx;
+          dispY[i]! += fy;
+          dispX[j]! -= fx;
+          dispY[j]! -= fy;
         }
-        const dist = Math.sqrt(distSq);
-        const force = (repulsionK * repulsionK) / Math.max(0.08, distSq);
-        const fx = (dx / dist) * force;
-        const fy = (dy / dist) * force;
-        dispX[i]! += fx;
-        dispY[i]! += fy;
-        dispX[j]! -= fx;
-        dispY[j]! -= fy;
+      }
+    } else {
+      const invCell = 1 / repulseRange;
+      const grid = new Map<string, number[]>();
+      for (let i = 0; i < n; i += 1) {
+        const key = `${Math.floor(posX[i]! * invCell)},${Math.floor(posY[i]! * invCell)}`;
+        let bucket = grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          grid.set(key, bucket);
+        }
+        bucket.push(i);
+      }
+      for (let i = 0; i < n; i += 1) {
+        const gx = Math.floor(posX[i]! * invCell);
+        const gy = Math.floor(posY[i]! * invCell);
+        for (let ox = -1; ox <= 1; ox += 1) {
+          for (let oy = -1; oy <= 1; oy += 1) {
+            const bucket = grid.get(`${gx + ox},${gy + oy}`);
+            if (!bucket) continue;
+            for (let b = 0; b < bucket.length; b += 1) {
+              const j = bucket[b]!;
+              if (j <= i) continue;
+              let dx = posX[i]! - posX[j]!;
+              let dy = posY[i]! - posY[j]!;
+              let distSq = dx * dx + dy * dy;
+              if (distSq > repulseRangeSq) continue;
+              if (distSq < 1e-6) {
+                dx = ((i + 1) % 3 - 1) * 0.02 + 0.01;
+                dy = ((j + 1) % 3 - 1) * 0.02 - 0.01;
+                distSq = dx * dx + dy * dy;
+              }
+              const dist = Math.sqrt(distSq);
+              const force = (nodeStep * nodeStep * 0.5) / Math.max(0.15, distSq);
+              const fx = (dx / dist) * force;
+              const fy = (dy / dist) * force;
+              dispX[i]! += fx;
+              dispY[i]! += fy;
+              dispX[j]! -= fx;
+              dispY[j]! -= fy;
+            }
+          }
+        }
       }
     }
 
@@ -1398,8 +1460,8 @@ function computeDeterministicLayout(
       const dx = posX[edge.b]! - posX[edge.a]!;
       const dy = posY[edge.b]! - posY[edge.a]!;
       const dist = Math.sqrt(dx * dx + dy * dy) || 0.001;
-      const targetDist = edge.crossDomain ? 0.95 : 0.48;
-      const spring = (dist - targetDist) * (edge.crossDomain ? 0.18 : 0.35) * (0.5 + edge.weight);
+      const targetDist = edge.crossDomain ? nodeStep * 2.4 : nodeStep * 1.1;
+      const spring = (dist - targetDist) * (edge.crossDomain ? 0.06 : 0.22) * (0.5 + edge.weight);
       const fx = (dx / dist) * spring;
       const fy = (dy / dist) * spring;
       dispX[edge.a]! += fx;
@@ -1414,7 +1476,7 @@ function computeDeterministicLayout(
       dispY[i]! += (anchor.y - posY[i]!) * 0.14;
     }
 
-    const temp = 0.22 * (1 - iter / iterations) + 0.015;
+    const temp = 0.4 * (1 - iter / iterations) + 0.03;
     for (let i = 0; i < n; i += 1) {
       const dx = dispX[i]!;
       const dy = dispY[i]!;
@@ -1425,6 +1487,55 @@ function computeDeterministicLayout(
         posY[i]! += (dy / mag) * step;
       }
     }
+  }
+
+  // Collision-resolution pass ensuring minimum pairwise separation in world coordinates.
+  const minSep = nodeStep * 0.92;
+  const invSepCell = 1 / (minSep * 1.2);
+  for (let pass = 0; pass < 45; pass += 1) {
+    const grid = new Map<string, number[]>();
+    for (let i = 0; i < n; i += 1) {
+      const key = `${Math.floor(posX[i]! * invSepCell)},${Math.floor(posY[i]! * invSepCell)}`;
+      let bucket = grid.get(key);
+      if (!bucket) {
+        bucket = [];
+        grid.set(key, bucket);
+      }
+      bucket.push(i);
+    }
+    let moved = false;
+    for (let i = 0; i < n; i += 1) {
+      const gx = Math.floor(posX[i]! * invSepCell);
+      const gy = Math.floor(posY[i]! * invSepCell);
+      for (let ox = -1; ox <= 1; ox += 1) {
+        for (let oy = -1; oy <= 1; oy += 1) {
+          const bucket = grid.get(`${gx + ox},${gy + oy}`);
+          if (!bucket) continue;
+          for (let b = 0; b < bucket.length; b += 1) {
+            const j = bucket[b]!;
+            if (j <= i) continue;
+            let dx = posX[j]! - posX[i]!;
+            let dy = posY[j]! - posY[i]!;
+            const distSq = dx * dx + dy * dy;
+            if (distSq >= minSep * minSep) continue;
+            moved = true;
+            let dist = Math.sqrt(distSq);
+            if (dist < 1e-6) {
+              const angle = ((i * 7 + j * 13) % 360) * (Math.PI / 180);
+              dx = Math.cos(angle);
+              dy = Math.sin(angle);
+              dist = 1;
+            }
+            const push = (minSep - dist) * 0.52;
+            posX[i]! -= (dx / dist) * push;
+            posY[i]! -= (dy / dist) * push;
+            posX[j]! += (dx / dist) * push;
+            posY[j]! += (dy / dist) * push;
+          }
+        }
+      }
+    }
+    if (!moved) break;
   }
 
   let minX = Number.POSITIVE_INFINITY;
@@ -1442,8 +1553,8 @@ function computeDeterministicLayout(
   const spanY = maxY - minY;
 
   for (let i = 0; i < n; i += 1) {
-    const nx = spanX < 1e-4 ? 0.5 : 0.1 + ((posX[i]! - minX) / spanX) * 0.8;
-    const ny = spanY < 1e-4 ? 0.5 : 0.12 + ((posY[i]! - minY) / spanY) * 0.76;
+    const nx = spanX < 1e-4 ? 0.5 : 0.06 + ((posX[i]! - minX) / spanX) * 0.88;
+    const ny = spanY < 1e-4 ? 0.5 : 0.08 + ((posY[i]! - minY) / spanY) * 0.84;
     coords.set(nodes[i]!.id, {
       x: roundNum(nx, 4),
       y: roundNum(ny, 4),

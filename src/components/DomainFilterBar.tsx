@@ -1,17 +1,16 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { cn, IconChevronDown, IconChevronUp } from "@pelen/kit/ui";
-import type { DomainDTO } from "../lib/api.ts";
-import { partitionDomainsForDisplay } from "../lib/domain-filter.ts";
+import { partitionDomainsForDisplay, type DomainFilterItem } from "../lib/domain-filter.ts";
 import { getDomainAccentColor, shortenDomainName } from "../lib/domain-style.tsx";
 
-export interface DomainFilterBarProps {
-  domains: readonly DomainDTO[];
+export interface DomainFilterBarProps<T extends DomainFilterItem = DomainFilterItem> {
+  domains: readonly T[];
   selectedDomain: string;
   onSelectDomain: (domainSlug: string) => void;
   ariaLabel: string;
   allLabel?: string;
   allCount?: number;
-  getCount?: (domain: DomainDTO) => number;
+  getCount?: (domain: T) => number;
   maxVisibleDesktop?: number;
   maxVisibleMobile?: number;
   class?: string;
@@ -20,7 +19,9 @@ export interface DomainFilterBarProps {
 const DEFAULT_DESKTOP_MAX = 6;
 const DEFAULT_MOBILE_MAX = 3;
 
-export function DomainFilterBar(props: DomainFilterBarProps): JSX.Element {
+export function DomainFilterBar<T extends DomainFilterItem = DomainFilterItem>(
+  props: DomainFilterBarProps<T>,
+): JSX.Element {
   const [expanded, setExpanded] = createSignal(false);
   const [isDesktop, setIsDesktop] = createSignal(
     typeof window !== "undefined" ? window.matchMedia("(min-width: 768px)").matches : true,
