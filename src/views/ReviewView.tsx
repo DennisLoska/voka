@@ -17,12 +17,10 @@ import {
   Button,
   cn,
   IconAlert,
-  IconButton,
   IconCheck,
   IconRefresh,
   IconSparkles,
   IconX,
-  Kbd,
   ProgressBar,
   Skeleton,
   toast,
@@ -51,12 +49,11 @@ import {
   getDomainAccentColor,
   getDomainIcon,
   IconFlame,
-  IconFlip,
   shortenDomainName,
   stateBadgeVariant,
   stateLabel,
 } from "../lib/domain-style.tsx";
-import { flipDirection, toggleFlipDirection } from "../lib/preferences.ts";
+import { flipDirection } from "../lib/preferences.ts";
 
 export interface ReviewViewProps {
   selectedDomain: string;
@@ -66,6 +63,7 @@ export interface ReviewViewProps {
   onOpenGraphForCard?: (cardId: number) => void;
   tutorOpen?: boolean;
   onActiveCardChange?: (card: TutorCardContext | null) => void;
+  onBottomBarHeightChange?: (heightPx: number) => void;
 }
 
 interface RatingButtonSpec {
@@ -161,8 +159,12 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
   const [autoEasyPending, setAutoEasyPending] = createSignal(false);
   const [autoEasyCancelled, setAutoEasyCancelled] = createSignal(false);
   const [recallHistoryOpen, setRecallHistoryOpen] = createSignal(false);
+  const [bottomBarEl, setBottomBarEl] = createSignal<HTMLDivElement | null>(null);
 
   let stageEl: HTMLDivElement | undefined;
+  let frontFaceEl: HTMLElement | undefined;
+  let backFaceEl: HTMLElement | undefined;
+  let frontFlipBtnEl: HTMLButtonElement | undefined;
   let backFlipBtnEl: HTMLButtonElement | undefined;
   let cancelAutoEasyBtnEl: HTMLButtonElement | undefined;
   let loadAbort: AbortController | null = null;
@@ -224,6 +226,7 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
   };
 
   const activeCard = createMemo<CardWithPreviewsDTO | null>(() => queue()[0] ?? null);
+  const hasBottomBar = createMemo(() => !loading() && !error() && Boolean(activeCard()));
 
   const totalDueAllDomains = createMemo(() =>
     domains().reduce((sum, d) => sum + d.dueCards, 0),
@@ -310,12 +313,47 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
     }
   });
 
+  // Reset in-flight recall/grading state whenever flip direction changes from AppHeader.
+  let previousFlipDirection = flipDirection();
+  createEffect(() => {
+    const nextDirection = flipDirection();
+    if (nextDirection !== previousFlipDirection) {
+      previousFlipDirection = nextDirection;
+      resetRecallState();
+    }
+  });
+
+  // Dynamically measure the bottom bar height (composer multiline growth, errors, FSRS ratings)
+  // so App's floating ChatLauncher always clears it cleanly on mobile and tablet viewports.
+  createEffect(() => {
+    if (!hasBottomBar()) {
+      props.onBottomBarHeightChange?.(0);
+      return;
+    }
+    const el = bottomBarEl();
+    if (!el) {
+      props.onBottomBarHeightChange?.(0);
+      return;
+    }
+    const reportHeight = () => {
+      props.onBottomBarHeightChange?.(Math.ceil(el.getBoundingClientRect().height));
+    };
+    reportHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => reportHeight());
+    observer.observe(el);
+    onCleanup(() => {
+      observer.disconnect();
+    });
+  });
+
   onCleanup(() => {
     disposed = true;
     loadAbort?.abort();
     clearPendingAdvance();
     resetRecallState();
     props.onActiveCardChange?.(null);
+    props.onBottomBarHeightChange?.(0);
   });
 
   const handleFlip = () => {
@@ -329,12 +367,33 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
       cancelAutoEasy();
       return;
     }
-    setFlipped((prev) => !prev);
-  };
+    const wasFlipped = flipped();
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    const leavingFace = wasFlipped ? backFaceEl : frontFaceEl;
+    const focusWasInsideLeavingFace = Boolean(
+      activeEl instanceof HTMLElement && leavingFace?.contains(activeEl),
+    );
+    const wasKeyboardFocus = Boolean(
+      activeEl instanceof HTMLElement &&
+        typeof activeEl.matches === "function" &&
+        activeEl.matches(":focus-visible"),
+    );
 
-  const handleToggleFlipDirection = () => {
-    resetRecallState();
-    toggleFlipDirection();
+    const nextFlipped = !wasFlipped;
+    setFlipped(nextFlipped);
+
+    if (focusWasInsideLeavingFace) {
+      if (wasKeyboardFocus) {
+        const epoch = sessionEpoch;
+        queueMicrotask(() => {
+          if (disposed || epoch !== sessionEpoch || flipped() !== nextFlipped) return;
+          const target = nextFlipped ? backFlipBtnEl : frontFlipBtnEl;
+          target?.focus({ preventScroll: true });
+        });
+      } else if (activeEl instanceof HTMLElement) {
+        activeEl.blur();
+      }
+    }
   };
 
   const handleGradeExplanation = async () => {
@@ -650,10 +709,10 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
       if (grading()) return;
 
       if (event.code === "Space") {
-        // Avoid double-triggering if focus is already on an interactive control.
+        // Avoid double-triggering if focus is already on a Space-activatable control.
         if (
           event.target instanceof HTMLElement &&
-          event.target.closest('button, a, [role="button"], [role="tab"]')
+          event.target.closest('button, [role="button"], [role="tab"]')
         ) {
           return;
         }
@@ -728,110 +787,20 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
 
   const progressMax = () => Math.max(1, sessionTotal());
   const progressValue = () => (sessionTotal() > 0 ? Math.min(reviewedCount(), progressMax()) : 0);
-  const progressPercent = () =>
-    sessionTotal() > 0 ? Math.min(100, Math.max(0, (progressValue() / progressMax()) * 100)) : 0;
 
   return (
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Slim Top Session Progress Bar + Ghost Flip Direction Toggle */}
-      <div class="shrink-0 border-b border-border/70 bg-background/95">
-        <div class="mx-auto flex w-full max-w-3xl items-center gap-2 px-3 py-1.5 sm:gap-2.5 sm:px-6 sm:py-2.5">
-          {/* Minimal dismissible chip ONLY when jumped into Review filtered to a specific domain */}
-          <Show when={props.selectedDomain}>
-            <button
-              type="button"
-              data-testid="review-active-domain-chip"
-              onClick={() => props.onSelectDomain("")}
-              aria-label={`Clear domain filter: ${activeDomainMeta() ? shortenDomainName(activeDomainMeta()!.name) : props.selectedDomain}`}
-              title="Clear domain filter and study all cards"
-              class="inline-flex min-h-[44px] max-w-[160px] shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:max-w-[220px] md:min-h-[28px] md:px-2.5"
-            >
-              <Show when={activeDomainMeta()}>
-                {(meta) => (
-                  <span
-                    class="size-2 shrink-0 rounded-full"
-                    style={{ "background-color": getDomainAccentColor(meta().color) }}
-                    aria-hidden="true"
-                  />
-                )}
-              </Show>
-              <span class="truncate">
-                {activeDomainMeta()
-                  ? shortenDomainName(activeDomainMeta()!.name)
-                  : props.selectedDomain}
-              </span>
-              <IconX size={12} class="shrink-0 text-muted-foreground" />
-            </button>
-          </Show>
-
-          {/* Centered Session Progress Bar with high-contrast split-clipped count */}
-          <div data-testid="review-progress-bar" class="relative min-w-0 flex-1">
-            <ProgressBar
-              value={progressValue()}
-              max={progressMax()}
-              ariaLabel="Review session progress"
-              formatValue={() => `${reviewedCount()} / ${sessionTotal()}`}
-              size="md"
-              tone={cramMode() ? "info" : "primary"}
-              class="voka-review-progress"
-            />
-            <span
-              data-testid="review-progress-label"
-              aria-hidden="true"
-              class="voka-review-progress-label pointer-events-none absolute inset-px flex items-center justify-center text-xs font-semibold leading-none tracking-tight text-foreground/85 tabular-nums select-none transition-[clip-path] duration-200"
-              style={{
-                "clip-path": `inset(0 0 0 ${progressPercent().toFixed(2)}%)`,
-              }}
-            >
-              {reviewedCount()} / {sessionTotal()}
-            </span>
-            <span
-              data-testid="review-progress-fill-label"
-              aria-hidden="true"
-              class={cn(
-                "voka-review-progress-fill-label pointer-events-none absolute inset-px flex items-center justify-center text-xs font-semibold leading-none tracking-tight tabular-nums select-none transition-[clip-path] duration-200",
-                cramMode() ? "text-info-foreground" : "text-primary-foreground",
-              )}
-              style={{
-                "clip-path": `inset(0 ${(100 - progressPercent()).toFixed(2)}% 0 0)`,
-              }}
-            >
-              {reviewedCount()} / {sessionTotal()}
-            </span>
-          </div>
-
-          <Show when={cramMode()}>
-            <Badge variant="info" class="shrink-0 text-[10px]">
-              Cram
-            </Badge>
-          </Show>
-
-          <IconButton
-            variant="ghost"
-            size="sm"
-            data-testid="review-flip-direction-toggle"
-            onClick={handleToggleFlipDirection}
-            aria-pressed={flipDirection() === "paraphrase-first"}
-            label={
-              flipDirection() === "term-first"
-                ? "Prompt direction: Term to Definition. Switch to Trigger to Term"
-                : "Prompt direction: Trigger to Term. Switch to Term to Definition"
-            }
-            title={
-              flipDirection() === "term-first"
-                ? "Term -> Def (switch to Trigger -> Term)"
-                : "Trigger -> Term (switch to Term -> Def)"
-            }
-            class={cn(
-              "shrink-0 rounded-full",
-              flipDirection() === "paraphrase-first"
-                ? "text-primary hover:text-primary"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <IconFlip size={16} />
-          </IconButton>
-        </div>
+      {/* Ultra-Slim Flush Session Progress Track (zero second header row) */}
+      <div data-testid="review-progress-bar" class="shrink-0">
+        <ProgressBar
+          value={progressValue()}
+          max={progressMax()}
+          ariaLabel="Review session progress"
+          formatValue={() => `${reviewedCount()} / ${sessionTotal()}`}
+          size="sm"
+          tone={cramMode() ? "info" : "primary"}
+          class="voka-review-progress"
+        />
       </div>
 
       {/* Scrollable 3D Flashcard Stage */}
@@ -900,40 +869,97 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                       >
                         {/* FRONT FACE */}
                         <section
+                          ref={(el) => {
+                            frontFaceEl = el;
+                          }}
                           aria-hidden={flipped()}
                           inert={flipped()}
-                          class="voka-card-face voka-card-face-front flex min-h-[380px] cursor-pointer flex-col justify-between gap-5 rounded-2xl border border-border bg-card p-5 shadow-md sm:min-h-[450px] sm:p-9"
+                          class="voka-card-face voka-card-face-front flex min-h-[340px] cursor-pointer flex-col justify-between gap-5 rounded-2xl border border-border bg-card p-4 shadow-md sm:min-h-[430px] sm:p-9"
                         >
-                          <div class="flex w-full flex-wrap items-center justify-between gap-2">
-                            <span class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground">
-                              <span
-                                class="size-2 shrink-0 rounded-full"
-                                style={{
-                                  "background-color": getDomainAccentColor(card().domainColor),
-                                }}
-                                aria-hidden="true"
-                              />
-                              <Dynamic
-                                component={getDomainIcon(card().domainIcon)}
-                                size={13}
-                                class="shrink-0 text-muted-foreground"
-                              />
-                              <span class="truncate">{shortenDomainName(card().domainName)}</span>
+                          <div class="grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:gap-2">
+                            <div class="flex min-w-0 items-center justify-start">
+                              <Show
+                                when={props.selectedDomain}
+                                fallback={
+                                  <span class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/80 bg-muted/60 px-2 py-1 text-xs font-medium text-foreground sm:px-2.5">
+                                    <span
+                                      class="size-2 shrink-0 rounded-full"
+                                      style={{
+                                        "background-color": getDomainAccentColor(
+                                          card().domainColor,
+                                        ),
+                                      }}
+                                      aria-hidden="true"
+                                    />
+                                    <Dynamic
+                                      component={getDomainIcon(card().domainIcon)}
+                                      size={13}
+                                      class="hidden shrink-0 text-muted-foreground sm:inline-block"
+                                    />
+                                    <span class="truncate">
+                                      {shortenDomainName(card().domainName)}
+                                    </span>
+                                  </span>
+                                }
+                              >
+                                <button
+                                  type="button"
+                                  data-testid={!flipped() ? "review-active-domain-chip" : undefined}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    props.onSelectDomain("");
+                                  }}
+                                  aria-label={`Clear domain filter: ${activeDomainMeta() ? shortenDomainName(activeDomainMeta()!.name) : shortenDomainName(card().domainName)}`}
+                                  title="Clear domain filter and study all cards"
+                                  class="inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border border-border bg-muted/70 px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:px-2.5 md:min-h-[28px]"
+                                >
+                                  <span
+                                    class="size-2 shrink-0 rounded-full"
+                                    style={{
+                                      "background-color": getDomainAccentColor(
+                                        activeDomainMeta()?.color ?? card().domainColor,
+                                      ),
+                                    }}
+                                    aria-hidden="true"
+                                  />
+                                  <span class="truncate">
+                                    {activeDomainMeta()
+                                      ? shortenDomainName(activeDomainMeta()!.name)
+                                      : shortenDomainName(card().domainName)}
+                                  </span>
+                                  <IconX size={12} class="shrink-0 text-muted-foreground" />
+                                </button>
+                              </Show>
+                            </div>
+
+                            <span
+                              data-testid={!flipped() ? "review-progress-label" : undefined}
+                              class="shrink-0 text-center text-xs font-medium text-muted-foreground tabular-nums select-none"
+                            >
+                              {reviewedCount()} / {sessionTotal()}
                             </span>
 
-                            <div class="flex items-center gap-1.5">
+                            <div class="flex min-w-0 flex-wrap items-center justify-end gap-1 sm:gap-1.5">
+                              <Show when={cramMode()}>
+                                <Badge variant="info" class="shrink-0 text-[10px]">
+                                  Cram
+                                </Badge>
+                              </Show>
                               <Show when={isRecallMode()}>
-                                <Badge variant="outline" class="text-[11px]">
+                                <Badge variant="outline" class="shrink-0 text-[11px]">
                                   Recall
                                 </Badge>
                               </Show>
-                              <Badge variant={stateBadgeVariant(card().state)} class="text-[11px]">
+                              <Badge
+                                variant={stateBadgeVariant(card().state)}
+                                class="shrink-0 text-[11px]"
+                              >
                                 {stateLabel(card().state)}
                               </Badge>
                             </div>
                           </div>
 
-                          <div class="my-auto flex w-full flex-col items-center py-4 text-center sm:py-8">
+                          <div class="my-auto flex w-full flex-col items-center py-6 text-center sm:py-10">
                             <Show
                               when={!isRecallMode()}
                               fallback={
@@ -958,7 +984,11 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                               </p>
                             </Show>
 
+                            {/* Keyboard & screen-reader flip control (visually hidden until keyboard-focused) */}
                             <button
+                              ref={(el) => {
+                                frontFlipBtnEl = el;
+                              }}
                               type="button"
                               data-testid="flashcard-flip-surface"
                               aria-pressed={flipped()}
@@ -968,76 +998,123 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
                                   : `Reveal answer for ${card().term}`
                               }
                               onClick={handleFlip}
-                              class="mt-4 inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:min-h-[36px]"
+                              class="sr-only focus-visible:not-sr-only focus-visible:mt-4 focus-visible:inline-flex focus-visible:min-h-[44px] focus-visible:cursor-pointer focus-visible:items-center focus-visible:justify-center focus-visible:rounded-lg focus-visible:border focus-visible:border-border focus-visible:bg-accent/70 focus-visible:px-3 focus-visible:py-1 focus-visible:text-xs focus-visible:font-medium focus-visible:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:focus-visible:min-h-[36px]"
                             >
-                              <span>Tap card to flip</span>
-                              <Kbd class="hidden sm:inline-flex">Space</Kbd>
+                              Reveal answer
                             </button>
                           </div>
 
-                          <ActiveRecallPrompt
-                            direction={flipDirection()}
-                            value={recallInput()}
-                            onInput={(val) => {
-                              setRecallInput(val);
-                              if (gradeError()) setGradeError(null);
-                            }}
-                            onSubmit={() => void handleGradeExplanation()}
-                            grading={grading()}
-                            disabled={submitting() || exitDirection() !== "none"}
-                            error={gradeError()}
-                            onDismissError={() => setGradeError(null)}
-                          />
+                          <div class="h-3 shrink-0" aria-hidden="true" />
                         </section>
 
                         {/* BACK FACE */}
                         <section
+                          ref={(el) => {
+                            backFaceEl = el;
+                          }}
                           aria-hidden={!flipped()}
                           inert={!flipped()}
                           class={cn(
-                            "voka-card-face voka-card-face-back flex min-h-[380px] cursor-pointer flex-col gap-4 rounded-2xl border bg-card p-5 shadow-md sm:min-h-[450px] sm:p-8",
+                            "voka-card-face voka-card-face-back flex min-h-[340px] cursor-pointer flex-col gap-4 rounded-2xl border bg-card p-4 shadow-md sm:min-h-[430px] sm:p-8",
                             gradeResult()?.correct
                               ? "voka-card-celebrate border-success/55"
                               : "border-primary/35",
                           )}
                         >
-                          <div class="flex w-full flex-wrap items-start justify-between gap-2 border-b border-border/70 pb-3">
-                            <div class="min-w-0 flex-1">
-                              <div class="mb-1 flex flex-wrap items-center gap-1.5">
-                                <span
-                                  class="size-2 shrink-0 rounded-full"
-                                  style={{
-                                    "background-color": getDomainAccentColor(card().domainColor),
-                                  }}
-                                  aria-hidden="true"
-                                />
-                                <span class="text-xs font-medium text-muted-foreground">
-                                  {shortenDomainName(card().domainName)}
-                                </span>
+                          <div class="flex w-full flex-col gap-2 border-b border-border/70 pb-3">
+                            <div class="grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:gap-2">
+                              <div class="flex min-w-0 items-center justify-start">
+                                <Show
+                                  when={props.selectedDomain}
+                                  fallback={
+                                    <span class="inline-flex max-w-full items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                                      <span
+                                        class="size-2 shrink-0 rounded-full"
+                                        style={{
+                                          "background-color": getDomainAccentColor(
+                                            card().domainColor,
+                                          ),
+                                        }}
+                                        aria-hidden="true"
+                                      />
+                                      <span class="truncate">
+                                        {shortenDomainName(card().domainName)}
+                                      </span>
+                                    </span>
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    data-testid={
+                                      flipped() ? "review-active-domain-chip" : undefined
+                                    }
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      props.onSelectDomain("");
+                                    }}
+                                    aria-label={`Clear domain filter: ${activeDomainMeta() ? shortenDomainName(activeDomainMeta()!.name) : shortenDomainName(card().domainName)}`}
+                                    title="Clear domain filter and study all cards"
+                                    class="inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border border-border bg-muted/70 px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring sm:px-2.5 md:min-h-[28px]"
+                                  >
+                                    <span
+                                      class="size-2 shrink-0 rounded-full"
+                                      style={{
+                                        "background-color": getDomainAccentColor(
+                                          activeDomainMeta()?.color ?? card().domainColor,
+                                        ),
+                                      }}
+                                      aria-hidden="true"
+                                    />
+                                    <span class="truncate">
+                                      {activeDomainMeta()
+                                        ? shortenDomainName(activeDomainMeta()!.name)
+                                        : shortenDomainName(card().domainName)}
+                                    </span>
+                                    <IconX size={12} class="shrink-0 text-muted-foreground" />
+                                  </button>
+                                </Show>
                               </div>
+
+                              <span
+                                data-testid={flipped() ? "review-progress-label" : undefined}
+                                class="shrink-0 text-center text-xs font-medium text-muted-foreground tabular-nums select-none"
+                              >
+                                {reviewedCount()} / {sessionTotal()}
+                              </span>
+
+                              <div class="flex min-w-0 items-center justify-end">
+                                <button
+                                  ref={(el) => {
+                                    backFlipBtnEl = el;
+                                  }}
+                                  type="button"
+                                  data-testid="flashcard-flip-back"
+                                  aria-pressed={flipped()}
+                                  aria-label={
+                                    autoEasyPending()
+                                      ? cramMode()
+                                        ? `${card().term} answer shown. Activate to pause auto-advance and stay on card.`
+                                        : `${card().term} answer shown. Activate to pause Auto-Easy and stay on card.`
+                                      : `${card().term} answer shown. Activate to flip back to prompt.`
+                                  }
+                                  onClick={handleFlip}
+                                  class="inline-flex min-h-[44px] max-w-full cursor-pointer items-center justify-end rounded-lg px-2 py-1 text-right text-[11px] leading-tight font-medium text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:min-h-[32px]"
+                                >
+                                  {autoEasyPending() ? "Tap card to stay" : "Tap to flip back"}
+                                </button>
+                              </div>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-2">
                               <h2 class="text-xl leading-tight font-bold tracking-tight text-foreground sm:text-2xl">
                                 {card().term}
                               </h2>
+                              <Show when={cramMode()}>
+                                <Badge variant="info" class="shrink-0 text-[10px]">
+                                  Cram
+                                </Badge>
+                              </Show>
                             </div>
-                            <button
-                              ref={(el) => {
-                                backFlipBtnEl = el;
-                              }}
-                              type="button"
-                              data-testid="flashcard-flip-back"
-                              aria-pressed={flipped()}
-                              aria-label={
-                                autoEasyPending()
-                                  ? cramMode()
-                                    ? `${card().term} answer shown. Activate to pause auto-advance and stay on card.`
-                                    : `${card().term} answer shown. Activate to pause Auto-Easy and stay on card.`
-                                  : `${card().term} answer shown. Activate to flip back to prompt.`
-                              }
-                              onClick={handleFlip}
-                              class="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-lg px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring md:min-h-[36px]"
-                            >
-                              {autoEasyPending() ? "Tap card to stay" : "Tap to flip back"}
-                            </button>
                           </div>
 
                           <Show when={gradeResult()}>
@@ -1145,7 +1222,49 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
 
           {/* Encouraging Empty State Celebration */}
           <Show when={!loading() && !error() && !activeCard()}>
-            <div class="mx-auto flex w-full max-w-lg flex-col items-center rounded-2xl border border-border bg-card px-6 py-10 text-center shadow-sm">
+            <div class="mx-auto flex w-full max-w-lg flex-col items-center rounded-2xl border border-border bg-card px-6 py-8 text-center shadow-sm sm:py-10">
+              <div class="mb-4 flex w-full flex-wrap items-center justify-center gap-2">
+                <Show when={props.selectedDomain}>
+                  <button
+                    type="button"
+                    data-testid="review-active-domain-chip"
+                    onClick={() => props.onSelectDomain("")}
+                    aria-label={`Clear domain filter: ${activeDomainMeta() ? shortenDomainName(activeDomainMeta()!.name) : props.selectedDomain}`}
+                    title="Clear domain filter and study all cards"
+                    class="inline-flex min-h-[44px] max-w-[220px] items-center gap-1.5 rounded-full border border-border bg-muted/70 px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring md:min-h-[28px] md:px-2.5"
+                  >
+                    <Show when={activeDomainMeta()}>
+                      {(meta) => (
+                        <span
+                          class="size-2 shrink-0 rounded-full"
+                          style={{ "background-color": getDomainAccentColor(meta().color) }}
+                          aria-hidden="true"
+                        />
+                      )}
+                    </Show>
+                    <span class="truncate">
+                      {activeDomainMeta()
+                        ? shortenDomainName(activeDomainMeta()!.name)
+                        : props.selectedDomain}
+                    </span>
+                    <IconX size={12} class="shrink-0 text-muted-foreground" />
+                  </button>
+                </Show>
+
+                <span
+                  data-testid="review-progress-label"
+                  class="text-xs font-medium text-muted-foreground tabular-nums select-none"
+                >
+                  {reviewedCount()} / {sessionTotal()}
+                </span>
+
+                <Show when={cramMode()}>
+                  <Badge variant="info" class="shrink-0 text-[10px]">
+                    Cram
+                  </Badge>
+                </Show>
+              </div>
+
               <div class="mb-4 grid size-14 place-items-center rounded-2xl bg-success/15 text-success">
                 <IconCheck size={28} />
               </div>
@@ -1221,24 +1340,31 @@ export function ReviewView(props: ReviewViewProps): JSX.Element {
         </div>
       </div>
 
-      {/* Thumb-Reachable Bottom FSRS Rating Bar */}
+      {/* Thumb-Reachable Bottom Active Recall Composer / FSRS Rating Bar */}
       <Show when={!loading() && !error() && activeCard()}>
         {(card) => (
-          <div class="shrink-0 border-t border-border/80 bg-card/95 px-3 py-2.5 backdrop-blur-md sm:border-t-0 sm:bg-transparent sm:px-6 sm:pt-1 sm:pb-5">
+          <div
+            ref={(el) => setBottomBarEl(el)}
+            data-testid="review-bottom-bar"
+            class="shrink-0 bg-background/95 px-3 pt-1.5 pb-2.5 sm:bg-transparent sm:px-6 sm:pt-1 sm:pb-5"
+          >
             <div class="mx-auto w-full max-w-3xl">
               <Show
                 when={flipped()}
                 fallback={
-                  <Button
-                    size="lg"
-                    onClick={handleFlip}
-                    class="min-h-[48px] w-full gap-2 text-base font-semibold shadow-sm"
-                  >
-                    <span>Show Answer</span>
-                    <Kbd class="hidden border-primary-foreground/30 bg-primary-foreground/15 text-primary-foreground sm:inline-flex">
-                      Space
-                    </Kbd>
-                  </Button>
+                  <ActiveRecallPrompt
+                    direction={flipDirection()}
+                    value={recallInput()}
+                    onInput={(val) => {
+                      setRecallInput(val);
+                      if (gradeError()) setGradeError(null);
+                    }}
+                    onSubmit={() => void handleGradeExplanation()}
+                    grading={grading()}
+                    disabled={submitting() || exitDirection() !== "none"}
+                    error={gradeError()}
+                    onDismissError={() => setGradeError(null)}
+                  />
                 }
               >
                 <Show

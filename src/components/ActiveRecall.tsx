@@ -95,12 +95,39 @@ export function ActiveRecallPrompt(props: ActiveRecallPromptProps): JSX.Element 
     <div
       data-no-flip
       data-testid="active-recall-section"
-      class="w-full min-w-0 cursor-default pt-1 text-left"
+      class="w-full min-w-0 cursor-default text-left"
     >
       <form onSubmit={handleSubmit} class="flex flex-col gap-2">
+        <Show when={props.error}>
+          {(errMsg) => (
+            <div
+              role="alert"
+              data-testid="active-recall-error"
+              class="flex items-center justify-between gap-2 rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              <span class="flex min-w-0 items-start gap-1.5">
+                <IconAlert size={14} class="mt-0.5 shrink-0" />
+                <span class="break-words">{errMsg()}</span>
+              </span>
+              <button
+                type="button"
+                data-testid="active-recall-dismiss-error"
+                aria-label="Dismiss grading error"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onDismissError();
+                }}
+                class="-my-2 -mr-2 grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded text-destructive/80 hover:bg-destructive/15 hover:text-destructive focus-visible:outline-2 focus-visible:outline-ring md:my-0 md:mr-0 md:min-h-[28px] md:min-w-[28px]"
+              >
+                <IconX size={14} />
+              </button>
+            </div>
+          )}
+        </Show>
+
         <div
           data-testid="active-recall-composer"
-          class="flex min-w-0 items-end gap-1.5 rounded-2xl border border-input bg-background/85 p-1.5 shadow-sm transition-[border-color,box-shadow] focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring"
+          class="flex min-w-0 items-end gap-1.5 rounded-2xl border border-border bg-card p-1.5 shadow-sm transition-[border-color,box-shadow] focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring"
         >
           <textarea
             ref={(el) => {
@@ -142,33 +169,6 @@ export function ActiveRecallPrompt(props: ActiveRecallPromptProps): JSX.Element 
             </Show>
           </IconButton>
         </div>
-
-        <Show when={props.error}>
-          {(errMsg) => (
-            <div
-              role="alert"
-              data-testid="active-recall-error"
-              class="flex items-center justify-between gap-2 rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-            >
-              <span class="flex min-w-0 items-start gap-1.5">
-                <IconAlert size={14} class="mt-0.5 shrink-0" />
-                <span class="break-words">{errMsg()}</span>
-              </span>
-              <button
-                type="button"
-                data-testid="active-recall-dismiss-error"
-                aria-label="Dismiss grading error"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  props.onDismissError();
-                }}
-                class="-my-2 -mr-2 grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded text-destructive/80 hover:bg-destructive/15 hover:text-destructive focus-visible:outline-2 focus-visible:outline-ring md:my-0 md:mr-0 md:min-h-[28px] md:min-w-[28px]"
-              >
-                <IconX size={14} />
-              </button>
-            </div>
-          )}
-        </Show>
       </form>
     </div>
   );
