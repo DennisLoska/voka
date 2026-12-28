@@ -4508,6 +4508,9 @@ export async function runVisualVerification(
             await page.getByRole("heading", { name: "Models", level: 3 }).waitFor({
               state: "visible",
             });
+            await page.getByRole("heading", { name: "Chat", level: 3 }).waitFor({
+              state: "visible",
+            });
             await page.getByRole("heading", { name: "Voice & Speech-to-Text", level: 3 }).waitFor({
               state: "visible",
             });
@@ -4525,6 +4528,7 @@ export async function runVisualVerification(
             "Model override",
             "Fallback ladder",
             "Models",
+            "Chat",
             "Voice & Speech-to-Text",
           ];
           const settingsCardHeadingInfo = await page.evaluate(() => {
@@ -4624,7 +4628,7 @@ export async function runVisualVerification(
           voiceModesVerified = !voiceTabsOverflow && hasLocalParakeet && mobileVoiceTabsHitOk;
 
           // End-to-end mouse interaction on Fallback Ladder model dropdown
-          // (verifies workaround for @pelen/kit@0.8.0 pointer capture bug).
+          // (verifies upstream @pelen/kit@0.11.0 drag-capture fix for portaled Kobalte Select).
           const ladderCombobox = page
             .locator('button[role="combobox"][aria-label="Model for openai"]')
             .first();

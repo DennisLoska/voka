@@ -16,6 +16,7 @@ import {
   Badge,
   Button,
   ChatLauncher,
+  ChatSettingsProvider,
   cn,
   createLocalWebGpuEngine,
   createPelenChat,
@@ -620,7 +621,9 @@ function AppContent(): JSX.Element {
 export function App(): JSX.Element {
   return (
     <PelenApiProvider apiBase="/api">
-      <AppContent />
+      <ChatSettingsProvider storageKey="voka-chat-settings">
+        <AppContent />
+      </ChatSettingsProvider>
     </PelenApiProvider>
   );
 }
