@@ -397,6 +397,14 @@ export function createRouter(
       providers: liveProviders,
       fallback: fallbackOrder,
       cooldowns,
+      ...(lmstudioProvider
+        ? {
+            transcription: {
+              routes: ["openai", "lmstudio"],
+              models: [{ provider: "lmstudio", id: lmstudioModel, label: lmstudioModel }],
+            },
+          }
+        : {}),
     }),
     mode: "live",
     providers: providersSummary,
