@@ -29,6 +29,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  ChatSettingsPanel,
   cn,
   createAiSettings,
   IconAlert,
@@ -164,29 +165,12 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
     }
   };
 
-  // Workaround for @pelen/kit@0.8.0 FallbackLadderEditor drag-to-reorder:
-  // Kobalte Select renders [role="listbox"] inside a Solid <Portal>, so delegated
-  // pointerdown events bubble via _$host into the step <li>. Marking the listbox
-  // with data-no-drag during capture prevents handleRowPointerDown from calling
-  // setPointerCapture and stealing pointerup/click from [role="option"].
-  const handlePortalListboxPointerDown = (event: PointerEvent) => {
-    if (!(event.target instanceof Element)) return;
-    const listbox = event.target.closest('[role="listbox"]');
-    if (listbox && !listbox.hasAttribute("data-no-drag")) {
-      listbox.setAttribute("data-no-drag", "");
-    }
-  };
-
   onMount(() => {
-    window.addEventListener("pointerdown", handlePortalListboxPointerDown, true);
     void loadRuntime();
     void aiSettings.refresh();
   });
 
   onCleanup(() => {
-    if (typeof window !== "undefined") {
-      window.removeEventListener("pointerdown", handlePortalListboxPointerDown, true);
-    }
     runtimeAbort?.abort();
   });
 
@@ -320,7 +304,6 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
                 fallbackLadder: false,
                 modelManager: false,
                 providers: false,
-                voice: false,
               }}
               class="min-w-0 gap-5 [&>*]:min-w-0"
             />
@@ -493,32 +476,39 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         </CardContent>
       </Card>
 
-      {/* Model override, Fallback ladder, Models (lower controlled panel; Providers card hidden) */}
+      {/* Model override, Fallback ladder, Models, and Chat/Voice settings */}
       <Switch>
         <Match when={aiSettings.snapshot()}>
           {(snap) => (
-            <AiSettingsPanel
-              snapshot={snap()}
-              ladderClient={aiSettings.ladder}
-              modelsClient={modelsClient()}
-              voiceClient={aiSettings.voice}
-              voiceController={props.voiceController}
-              onSaveOverride={handleSaveOverride}
-              onResetOverride={handleResetOverride}
-              onLadderSaved={(next) => aiSettings.applySnapshot(next)}
-              onModelsSaved={(next) => aiSettings.applySnapshot(next)}
-              onVoiceSettingsSaved={handleVoiceSettingsSaved}
-              onRefresh={handlePanelRefresh}
-              sections={{
-                activeModel: false,
-                modelOverride: true,
-                fallbackLadder: true,
-                modelManager: true,
-                providers: false,
-                voice: true,
-              }}
-              class="min-w-0 gap-5 [&>*]:min-w-0"
-            />
+            <>
+              <AiSettingsPanel
+                snapshot={snap()}
+                ladderClient={aiSettings.ladder}
+                modelsClient={modelsClient()}
+                onSaveOverride={handleSaveOverride}
+                onResetOverride={handleResetOverride}
+                onLadderSaved={(next) => aiSettings.applySnapshot(next)}
+                onModelsSaved={(next) => aiSettings.applySnapshot(next)}
+                onRefresh={handlePanelRefresh}
+                sections={{
+                  activeModel: false,
+                  modelOverride: true,
+                  fallbackLadder: true,
+                  modelManager: true,
+                  providers: false,
+                }}
+                class="min-w-0 gap-5 [&>*]:min-w-0"
+              />
+              <ChatSettingsPanel
+                voiceController={props.voiceController}
+                voiceSettings={snap().voiceSettings}
+                allProviders={snap().providers}
+                voiceClient={aiSettings.voice}
+                onVoiceSettingsSaved={handleVoiceSettingsSaved}
+                sections={{ attachments: false }}
+                class="min-w-0 gap-5 [&>*]:min-w-0"
+              />
+            </>
           )}
         </Match>
         <Match when={aiSettings.loading()}>
