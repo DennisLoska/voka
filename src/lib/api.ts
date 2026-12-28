@@ -417,7 +417,7 @@ export async function fetchStats(
 export type ProviderConfigSource = "env" | "auth_file" | "saved" | "none";
 
 export interface AiProviderRuntimeSummary {
-  id: "anthropic" | "opencode-go" | "openai" | "lmstudio";
+  id: "anthropic" | "opencode-go" | "openai" | "gemini" | "lmstudio";
   label: string;
   configured: boolean;
   source: ProviderConfigSource;

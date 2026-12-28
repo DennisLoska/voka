@@ -126,7 +126,7 @@ const saveLadder = await app.fetch(
 );
 assert.equal(saveLadder.status, 200);
 
-// AI runtime metadata exposes all 4 providers with zero secrets
+// AI runtime metadata exposes all 5 providers with zero secrets
 const runtimeRes = await app.fetch(new Request(`${base}/api/ai/runtime`));
 assert.equal(runtimeRes.status, 200);
 const runtime = (await runtimeRes.json()) as {
@@ -136,7 +136,7 @@ const runtime = (await runtimeRes.json()) as {
 assert.equal(runtime.mode, "offline");
 assert.deepEqual(
   runtime.providers.map((p) => p.id),
-  ["anthropic", "opencode-go", "openai", "lmstudio"],
+  ["anthropic", "opencode-go", "openai", "gemini", "lmstudio"],
 );
 
 // Card-aware tutor chat in Offline Mode

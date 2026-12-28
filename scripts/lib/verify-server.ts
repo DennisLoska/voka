@@ -147,6 +147,8 @@ export function buildOfflineServerEnv(tempDbPath: string, seedPath: string): App
     ANTHROPIC_API_KEY: "",
     OPENAI_API_KEY: "",
     OPENCODE_API_KEY: "",
+    GEMINI_API_KEY: "",
+    GOOGLE_API_KEY: "",
     LMSTUDIO_BASE_URL: "",
     LMSTUDIO_MODEL: "",
     VOKA_LMSTUDIO_ALLOW_REMOTE: "0",
