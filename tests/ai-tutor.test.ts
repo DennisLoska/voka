@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHAT_PROTOCOL_HEADER, CHAT_PROTOCOL_VERSION } from "@pelen/kit/chat";
+import { CHAT_PROTOCOL_HEADER, CHAT_PROTOCOL_VERSION, type AiSettingsSnapshot } from "@pelen/kit/chat";
 import {
   createTestRouter,
   expectRoutes,
@@ -82,9 +82,11 @@ describe("Multi-provider router creation and Offline Mode", () => {
       "anthropic",
       "opencode-go",
       "openai",
+      "gemini",
       "lmstudio",
     ]);
     expect(result.providers.every((p) => p.configured === false)).toBe(true);
+    expect(result.providers.find((p) => p.id === "gemini")?.defaultModel).toBe("gemini-3.8-flash");
 
     const status = await result.router.status();
     expect(status.ladder?.[0]).toBe("offline");
@@ -92,17 +94,20 @@ describe("Multi-provider router creation and Offline Mode", () => {
     expect(status.providers.find((p) => p.provider === "anthropic")?.configured).toBe(false);
     expect(status.providers.find((p) => p.provider === "opencode-go")?.configured).toBe(false);
     expect(status.providers.find((p) => p.provider === "openai")?.configured).toBe(false);
+    expect(status.providers.find((p) => p.provider === "gemini")?.configured).toBe(false);
   });
 
-  test("registers all 4 live providers (Anthropic, OpenCode Go, OpenAI, LM Studio) with zero secret leaks", async () => {
+  test("registers all 5 live providers (Anthropic, OpenCode Go, OpenAI, Google Gemini, LM Studio) with zero secret leaks", async () => {
     const fakeAnthropic = `test-ant-${"a".repeat(24)}`;
     const fakeOpenAi = `test-oai-${"b".repeat(24)}`;
     const fakeOpenCode = `test-ocg-${"c".repeat(24)}`;
+    const fakeGemini = `test-gem-${"g".repeat(24)}`;
 
     const result = createRouter({
       ANTHROPIC_API_KEY: fakeAnthropic,
       OPENCODE_API_KEY: fakeOpenCode,
       OPENAI_API_KEY: fakeOpenAi,
+      GEMINI_API_KEY: fakeGemini,
       LMSTUDIO_BASE_URL: "http://127.0.0.1:1234/v1",
       LMSTUDIO_MODEL: "qwen-local",
     });
@@ -112,12 +117,13 @@ describe("Multi-provider router creation and Offline Mode", () => {
       { id: "anthropic", configured: true, source: "env" },
       { id: "opencode-go", configured: true, source: "env" },
       { id: "openai", configured: true, source: "env" },
+      { id: "gemini", configured: true, source: "env" },
       { id: "lmstudio", configured: true, source: "env" },
     ]);
 
     const status = await result.router.status();
-    expect(status.ladder).toEqual(["anthropic", "opencode-go", "openai", "lmstudio"]);
-    for (const id of ["anthropic", "opencode-go", "openai", "lmstudio"]) {
+    expect(status.ladder).toEqual(["anthropic", "opencode-go", "openai", "gemini", "lmstudio"]);
+    for (const id of ["anthropic", "opencode-go", "openai", "gemini", "lmstudio"]) {
       expect(status.providers.find((p) => p.provider === id)?.configured).toBe(true);
     }
 
@@ -128,6 +134,7 @@ describe("Multi-provider router creation and Offline Mode", () => {
         ANTHROPIC_API_KEY: fakeAnthropic,
         OPENCODE_API_KEY: fakeOpenCode,
         OPENAI_API_KEY: fakeOpenAi,
+        GEMINI_API_KEY: fakeGemini,
         LMSTUDIO_BASE_URL: "http://127.0.0.1:1234/v1",
         LMSTUDIO_MODEL: "qwen-local",
       },
@@ -137,10 +144,99 @@ describe("Multi-provider router creation and Offline Mode", () => {
     const settingsText = await (await app.fetch(new Request("http://127.0.0.1:3010/api/ai/settings"))).text();
     const runtimeText = await (await app.fetch(new Request("http://127.0.0.1:3010/api/ai/runtime"))).text();
 
-    for (const secret of [fakeAnthropic, fakeOpenAi, fakeOpenCode]) {
+    for (const secret of [fakeAnthropic, fakeOpenAi, fakeOpenCode, fakeGemini]) {
       expect(settingsText).not.toContain(secret);
       expect(runtimeText).not.toContain(secret);
     }
+  });
+
+  test("configures Google Gemini via GEMINI_API_KEY with gemini-3.8-flash default and selectable Gemini models", async () => {
+    const fakeGemini = `test-gem-${"d".repeat(24)}`;
+    const result = createRouter({ GEMINI_API_KEY: fakeGemini });
+
+    expect(result.mode).toBe("live");
+    const geminiSummary = result.providers.find((p) => p.id === "gemini");
+    expect(geminiSummary).toEqual({
+      id: "gemini",
+      label: "Google Gemini",
+      configured: true,
+      source: "env",
+      defaultModel: "gemini-3.8-flash",
+      envVar: "GEMINI_API_KEY",
+    });
+
+    const status = await result.router.status();
+    expect(status.ladder?.[0]).toBe("gemini");
+    expect(status.routes?.[0]).toEqual({ provider: "gemini", model: "gemini-3.8-flash" });
+    expect(status.providers.find((p) => p.provider === "gemini")?.configured).toBe(true);
+
+    // Other Gemini models remain selectable via catalog / model settings
+    const catalog = await result.router.listModels({ provider: "gemini" });
+    const modelIds = catalog.models.map((m) => m.id);
+    expect(modelIds).toContain("gemini-3.8-flash");
+    expect(modelIds).toContain("gemini-4-hydrogen");
+    expect(modelIds).toContain("gemini-4-carbon");
+    expect(result.router.modelSettings?.allows({ provider: "gemini", model: "gemini-3.8-flash" })).toBe(true);
+    expect(result.router.modelSettings?.allows({ provider: "gemini", model: "gemini-4-hydrogen" })).toBe(true);
+
+    // Appears in /api/ai/settings and can be pinned as model override
+    const app = createApp(
+      { VOKA_DB_PATH: ":memory:", GEMINI_API_KEY: fakeGemini },
+      { autoSeed: false },
+    );
+    const snapRes = await app.fetch(new Request("http://127.0.0.1:3010/api/ai/settings"));
+    expect(snapRes.status).toBe(200);
+    const snap = (await snapRes.json()) as AiSettingsSnapshot;
+    expect(snap.effective).toEqual({ provider: "gemini", model: "gemini-3.8-flash" });
+    const geminiSnap = snap.providers.find((p) => p.id === "gemini");
+    expect(geminiSnap?.state).toBe("ready");
+    expect(snap.catalog.some((m) => m.provider === "gemini" && m.model === "gemini-3.8-flash")).toBe(true);
+    expect(snap.catalog.some((m) => m.provider === "gemini" && m.model === "gemini-4-hydrogen")).toBe(true);
+
+    const overrideRes = await app.fetch(
+      new Request("http://127.0.0.1:3010/api/ai/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ provider: "gemini", model: "gemini-4-hydrogen" }),
+      }),
+    );
+    expect(overrideRes.status).toBe(200);
+    const overridden = (await overrideRes.json()) as {
+      override: { provider: string; model: string } | null;
+      effective: { provider: string; model: string } | null;
+    };
+    expect(overridden.override).toEqual({ provider: "gemini", model: "gemini-4-hydrogen" });
+    expect(overridden.effective).toEqual({ provider: "gemini", model: "gemini-4-hydrogen" });
+  });
+
+  test("supports GOOGLE_API_KEY fallback and GEMINI_MODEL override without leaking secrets", async () => {
+    const fakeGoogle = `test-goog-${"e".repeat(24)}`;
+    const result = createRouter({
+      GOOGLE_API_KEY: fakeGoogle,
+      GEMINI_MODEL: "gemini-4-carbon",
+    });
+
+    expect(result.mode).toBe("live");
+    const geminiSummary = result.providers.find((p) => p.id === "gemini");
+    expect(geminiSummary).toEqual({
+      id: "gemini",
+      label: "Google Gemini",
+      configured: true,
+      source: "env",
+      defaultModel: "gemini-4-carbon",
+      envVar: "GOOGLE_API_KEY",
+    });
+
+    const status = await result.router.status();
+    expect(status.ladder?.[0]).toBe("gemini");
+    expect(status.routes?.[0]).toEqual({ provider: "gemini", model: "gemini-4-carbon" });
+    expect(status.providers.find((p) => p.provider === "gemini")?.configured).toBe(true);
+
+    const catalog = await result.router.listModels({ provider: "gemini" });
+    const modelIds = catalog.models.map((m) => m.id);
+    expect(modelIds).toContain("gemini-3.8-flash");
+    expect(modelIds).toContain("gemini-4-carbon");
+    expect(JSON.stringify(result.providers)).not.toContain(fakeGoogle);
   });
 
   test("supports OpenCode Go via openCodeAuthFile() when OPENCODE_AUTH_FILE is provided", async () => {

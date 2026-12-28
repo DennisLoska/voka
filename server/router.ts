@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   anthropic,
   custom,
+  gemini,
   lmstudio,
   memoryCooldownStore,
   openai,
@@ -42,7 +43,7 @@ export type AppEnv = Record<string, string | undefined>;
 export type ProviderConfigSource = "env" | "auth_file" | "saved" | "none";
 
 export interface ProviderSummary {
-  id: "anthropic" | "opencode-go" | "openai" | "lmstudio";
+  id: "anthropic" | "opencode-go" | "openai" | "gemini" | "lmstudio";
   label: string;
   configured: boolean;
   source: ProviderConfigSource;
@@ -239,7 +240,7 @@ function resolveEnvLmStudioFallback(env: AppEnv): EffectiveLmStudioConfig {
 
 /**
  * Builds the multi-provider Router from server `env` and persisted LM Studio settings.
- * Supports Anthropic, OpenCode Go (env or auth.json), OpenAI, and LM Studio, with clean Offline Mode fallback.
+ * Supports Anthropic, OpenCode Go (env or auth.json), OpenAI, Google Gemini, and LM Studio, with clean Offline Mode fallback.
  * Keys are read strictly on the server and never serialized to clients.
  */
 export function createRouter(
@@ -249,6 +250,9 @@ export function createRouter(
   const anthropicKey = env.ANTHROPIC_API_KEY?.trim();
   const openaiKey = env.OPENAI_API_KEY?.trim();
   const opencodeKey = env.OPENCODE_API_KEY?.trim();
+  const geminiApiKey = env.GEMINI_API_KEY?.trim();
+  const googleApiKey = env.GOOGLE_API_KEY?.trim();
+  const geminiKey = geminiApiKey || googleApiKey;
 
   const explicitAuthPath = env.OPENCODE_AUTH_FILE?.trim();
   const resolvedAuthPath = resolveOpenCodeAuthFilePath(env, options.allowOpenCodeAuthFile);
@@ -261,6 +265,7 @@ export function createRouter(
   const anthropicModel = env.ANTHROPIC_MODEL?.trim() || "claude-sonnet-5-5";
   const opencodeModel = env.OPENCODE_MODEL?.trim() || "glm-5.4";
   const openaiModel = env.OPENAI_MODEL?.trim() || "gpt-6.2-sol";
+  const geminiModel = env.GEMINI_MODEL?.trim() || "gemini-3.8-flash";
   const lmstudioModel = lmstudioConfig.defaultModel || DEFAULT_LMSTUDIO_MODEL;
 
   const anthropicProvider = anthropic({
@@ -303,6 +308,20 @@ export function createRouter(
     ].filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i),
   });
 
+  const defaultGeminiModels = [
+    { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash" },
+    { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+    { id: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+    { id: "gemini-3.5-flash", name: "Gemini 3.5 Flash" },
+  ];
+  const geminiProvider = gemini({
+    ...(geminiKey ? { apiKey: geminiKey } : {}),
+    defaultModel: geminiModel,
+    models: defaultGeminiModels.some((m) => m.id === geminiModel)
+      ? defaultGeminiModels
+      : [{ id: geminiModel, name: geminiModel }, ...defaultGeminiModels],
+  });
+
   const lmstudioConfigured = Boolean(lmstudioConfig.enabled && lmstudioConfig.baseUrl);
   const lmstudioProvider = lmstudioConfigured
     ? lmstudio({
@@ -339,6 +358,14 @@ export function createRouter(
       envVar: "OPENAI_API_KEY",
     },
     {
+      id: "gemini",
+      label: "Google Gemini",
+      configured: Boolean(geminiKey),
+      source: geminiKey ? "env" : "none",
+      defaultModel: geminiModel,
+      envVar: geminiApiKey ? "GEMINI_API_KEY" : googleApiKey ? "GOOGLE_API_KEY" : "GEMINI_API_KEY",
+    },
+    {
       id: "lmstudio",
       label: "LM Studio",
       configured: lmstudioConfigured,
@@ -363,18 +390,19 @@ export function createRouter(
       anthropicProvider,
       opencodeProvider,
       openaiProvider,
+      geminiProvider,
     ];
     return {
       router: pelen({
         env,
         providers: offlineProviders,
-        fallback: ["offline", "anthropic", "opencode-go", "openai"],
+        fallback: ["offline", "anthropic", "opencode-go", "openai", "gemini"],
         cooldowns,
       }),
       mode: "offline",
       providers: providersSummary,
       lmstudio: lmstudioConfig,
-      registeredProviderIds: ["offline", "anthropic", "opencode-go", "openai"],
+      registeredProviderIds: ["offline", "anthropic", "opencode-go", "openai", "gemini"],
       openCodeAuthConfigured: openCodeAuthHasKey,
     };
   }
@@ -383,6 +411,7 @@ export function createRouter(
     anthropicProvider,
     opencodeProvider,
     openaiProvider,
+    geminiProvider,
     ...(lmstudioProvider ? [lmstudioProvider] : []),
   ];
   const registeredIds = liveProviders.map((p) => p.id ?? p.kind);
@@ -400,7 +429,7 @@ export function createRouter(
       ...(lmstudioProvider
         ? {
             transcription: {
-              routes: ["openai", "lmstudio"],
+              routes: ["openai", "gemini", "lmstudio"],
               models: [{ provider: "lmstudio", id: lmstudioModel, label: lmstudioModel }],
             },
           }

@@ -70,6 +70,8 @@ describe("verify-server helpers", () => {
     expect(env.ANTHROPIC_API_KEY).toBe("");
     expect(env.OPENAI_API_KEY).toBe("");
     expect(env.OPENCODE_API_KEY).toBe("");
+    expect(env.GEMINI_API_KEY).toBe("");
+    expect(env.GOOGLE_API_KEY).toBe("");
     expect(env.LMSTUDIO_BASE_URL).toBe("");
     expect(env.LMSTUDIO_MODEL).toBe("");
     expect(env.VOKA_LMSTUDIO_ALLOW_REMOTE).toBe("0");

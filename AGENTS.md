@@ -25,7 +25,7 @@ Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabul
 | `server/app.ts` | Hono app mounting Voka REST routes (`server/routes/voka.ts`), `/api/review/grade`, `/api/tutor/chat`, `/api/ai/runtime`, and Pelen chat/settings routes under `/api` |
 | `server/db.ts` | Bun SQLite schema (`domains`, `cards`, `review_logs`, `curation_runs`, `ai_settings`, `ai_ladder`, `ai_disabled_models`, `card_embeddings`, `recall_attempts`), `openDb`, `upsertDeck`, `resolveSeedPath`, `seedFromFileIfEmpty` |
 | `server/fsrs.ts` | Pure FSRS-5 spaced-repetition scheduler (`scheduleCard`, `previewIntervals`, mastery threshold) |
-| `server/router.ts` | Multi-provider `@pelen/kit/ai` router (Anthropic, OpenCode Go, OpenAI, LM Studio) with deterministic Offline Mode fallback |
+| `server/router.ts` | Multi-provider `@pelen/kit/ai` router (Anthropic, OpenCode Go, OpenAI, Google Gemini, LM Studio) with deterministic Offline Mode fallback |
 | `server/ai-store.ts` | SQLite-backed AI fallback ladder, disabled models, model override, and validated LM Studio runtime config stores |
 | `server/tutor.ts` | Server-side card-anchored tutor system prompt builder and deterministic Offline Mode tutor reply formatter |
 | `server/grader.ts` | Structured Active Recall grading prompt builder, schema, and deterministic Offline Mode grader for `POST /api/review/grade` |

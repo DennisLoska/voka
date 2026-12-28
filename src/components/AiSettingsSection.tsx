@@ -352,7 +352,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         </Match>
       </Switch>
 
-      {/* All 4 Supported Providers + Local LM Studio Endpoint Config */}
+      {/* All 5 Supported Providers + Local LM Studio Endpoint Config */}
       <Card class="min-w-0">
         <CardHeader>
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -366,8 +366,8 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
             </Show>
           </div>
           <CardDescription>
-            Anthropic, OpenCode Go, OpenAI, and LM Studio routing. API keys are read strictly on
-            the server from environment variables or auth files.
+            Anthropic, OpenCode Go, OpenAI, Google Gemini, and LM Studio routing. API keys are read
+            strictly on the server from environment variables or auth files.
           </CardDescription>
         </CardHeader>
         <CardContent class="flex flex-col gap-5">

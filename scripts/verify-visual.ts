@@ -5941,11 +5941,7 @@ export async function runVisualVerification(
         const recordingLayout = await measureLayoutMetrics(page);
         const stopBtnBox = await getBoundingBoxSummary(
           page,
-          '[data-voice-recording-card] button[aria-label="Stop recording"]',
-        );
-        const cancelBtnBox = await getBoundingBoxSummary(
-          page,
-          '[data-voice-recording-card] button[aria-label="Cancel recording"]',
+          '.voka-chat-composer button[aria-label="Stop recording"]',
         );
         const recordingShotPath = join(outDir, `chat-voice-recording-${viewport.name}-dark.png`);
         await page.screenshot({ path: recordingShotPath });
@@ -5964,7 +5960,7 @@ export async function runVisualVerification(
             { isFinal: true, 0: { transcript: "keys in APIs" } },
           ]);
         });
-        await page.locator('[data-voice-recording-card] button[aria-label="Stop recording"]').click();
+        await page.locator('.voka-chat-composer button[aria-label="Stop recording"]').click();
         await recordingCard.waitFor({ state: "hidden" });
         await waitForStableFrame(page);
 
@@ -5980,12 +5976,7 @@ export async function runVisualVerification(
         if (viewport.isMobile) {
           if (!stopBtnBox || stopBtnBox.height < 44 || stopBtnBox.width < 44) {
             voiceFailures.push(
-              `Mobile recording card Stop button < 44px: ${JSON.stringify(stopBtnBox)}`,
-            );
-          }
-          if (!cancelBtnBox || cancelBtnBox.height < 44 || cancelBtnBox.width < 44) {
-            voiceFailures.push(
-              `Mobile recording card Cancel button < 44px: ${JSON.stringify(cancelBtnBox)}`,
+              `Mobile composer Stop recording button < 44px: ${JSON.stringify(stopBtnBox)}`,
             );
           }
         }
@@ -6001,7 +5992,6 @@ export async function runVisualVerification(
           assertions: {
             recordingCardVisible: true,
             stopButtonHeight: stopBtnBox?.height ?? 0,
-            cancelButtonHeight: cancelBtnBox?.height ?? 0,
             deduplicatedDraft: finalDraft,
           },
           failures: voiceFailures,
