@@ -8,7 +8,7 @@ import {
   Switch,
   type JSX,
 } from "solid-js";
-import type { AiSettingsSnapshot } from "@pelen/kit/chat";
+import { capabilityState, type AiSettingsSnapshot } from "@pelen/kit/chat";
 import {
   AiCapabilityCard,
   Alert,
@@ -75,6 +75,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const [lmModel, setLmModel] = createSignal("local-model");
   const [savingLm, setSavingLm] = createSignal(false);
   const [lmError, setLmError] = createSignal<string | null>(null);
+  const [endpointVersion, setEndpointVersion] = createSignal(1);
 
   let runtimeAbort: AbortController | null = null;
 
@@ -179,8 +180,9 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         return;
       }
 
+      // The endpoint may have changed, so drop the models discovered on the previous one.
+      setEndpointVersion((version) => version + 1);
       if (updated.lmstudio.enabled) {
-        // The endpoint may have changed, so replace the models discovered on the previous one.
         void aiSettings.models?.refresh("lmstudio");
       }
       toast({
@@ -355,18 +357,22 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
                 controller={aiSettings}
                 onSaved={handleChatSaved}
               />
-              <AiCapabilityCard
-                capability="embedding"
-                controller={aiSettings}
-                description="Finds related cards and builds the Concept Graph."
-                notice={
-                  <p class="text-xs text-muted-foreground">
-                    Changing the model re-indexes every card. When no embedding model is ready, Voka
-                    uses its built-in local index.
-                  </p>
-                }
-                onSaved={handleEmbeddingSaved}
-              />
+              {/* Keyed: the card caches its own model discovery, which belongs to one endpoint */}
+              <Show when={endpointVersion()} keyed>
+                <AiCapabilityCard
+                  capability="embedding"
+                  controller={aiSettings}
+                  description="Finds related cards and builds the Concept Graph."
+                  notice={
+                    <p class="text-xs text-muted-foreground">
+                      {capabilityState(snap(), "embedding")?.ladder?.invalid
+                        ? "The provider of your saved ladder is not available. Voka uses its built-in local index until you enable the provider, pick another model, or reset the ladder."
+                        : "Changing the model re-indexes every card. When no embedding model is ready, Voka uses its built-in local index."}
+                    </p>
+                  }
+                  onSaved={handleEmbeddingSaved}
+                />
+              </Show>
               <Show when={snap().modelSettings}>
                 {(modelSettings) => (
                   <Show when={aiSettings.models}>

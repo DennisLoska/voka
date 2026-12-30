@@ -42,7 +42,7 @@ import {
   seedFromFileIfEmpty,
   type CardWithDomainRow,
 } from "./db.ts";
-import { reindexCardEmbeddings, type CardEmbedder } from "./embeddings.ts";
+import { scheduleCardReindex, type CardEmbedder, type EmbeddingServiceOptions } from "./embeddings.ts";
 import {
   ACTIVE_RECALL_GRADE_SCHEMA,
   MAX_EXPLANATION_CHARS,
@@ -80,6 +80,8 @@ export interface CreateAppOptions {
   mode?: AppMode;
   /** Optional fetch override for every LM Studio request (primarily for tests). */
   lmstudioFetch?: typeof fetch;
+  /** Delay before a failed background reindex runs again (primarily for tests). */
+  reindexRetryMs?: number;
 }
 
 interface TutorContext {
@@ -323,7 +325,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       const summary = createRouter(env, { lmstudio, cooldowns });
       return {
         router: options.router,
-        embeddingRoutes: [],
+        embeddingRoutes: summary.embeddingRoutes,
         mode: options.mode ?? "live",
         providers: summary.providers,
         lmstudio,
@@ -416,13 +418,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
     read: (ctx) => savedEmbeddingLadder.read(ctx),
     async compareAndSet(ctx, input) {
       const result = await savedEmbeddingLadder.compareAndSet(ctx, input);
-      if (result.ok) {
-        // Runs in the background: a local model may need minutes for a large deck, and later graph
-        // reads wait in the same queue. `force: false` keeps vectors that are still comparable.
-        void reindexCardEmbeddings(db, { embedder: cardEmbedder, now: getNow, force: false }).catch(
-          (err) => console.error("[voka:reindex]", err instanceof Error ? err.name : "unknown"),
-        );
-      }
+      if (result.ok) scheduleCardReindex(db, embeddingOptions);
       return result;
     },
   };
@@ -486,15 +482,28 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
 
   const cardEmbedder: CardEmbedder = {
     async resolveRoutes() {
+      refreshIfOpenCodeAuthChanged();
       const saved = await routingService.capabilities?.resolveRoutes(undefined, "embedding");
-      const ladder = saved ?? active.embeddingRoutes;
-      // An injected Router owns its provider IDs, so only voka's own providers can be checked.
-      if (options.router) return ladder;
+      // A saved ladder whose provider is gone must not send card text to another provider: the user
+      // may have picked a local model on purpose. Voka then uses local semantic vectors.
+      const hasSavedLadder = (await savedEmbeddingLadder.read(undefined)).routes !== null;
+      // An injected Router owns its default ladder and provider IDs.
+      if (options.router) {
+        if (saved || hasSavedLadder) return saved ?? [];
+        return (await options.router.capabilitySettings?.embedding.status())?.routes ?? [];
+      }
+      const ladder = saved ?? (hasSavedLadder ? [] : active.embeddingRoutes);
       return ladder.filter((route) =>
         active.providers.some((provider) => provider.id === route.provider && provider.configured),
       );
     },
     embed: (request) => delegatingRouter.embed(request),
+  };
+
+  const embeddingOptions: EmbeddingServiceOptions = {
+    embedder: cardEmbedder,
+    now: getNow,
+    ...(options.reindexRetryMs !== undefined ? { retryDelayMs: options.reindexRetryMs } : {}),
   };
 
   const tutorEngine = createChatEngine<TutorContext>({
@@ -575,6 +584,9 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       ) {
         overrideStore.setOverride(null);
       }
+
+      // The endpoint may now serve the embedding model that an earlier index had to do without.
+      if (validated.enabled) scheduleCardReindex(db, embeddingOptions);
 
       const currentVoiceOverride = voiceOverrideStore.getOverride();
       if (
@@ -814,7 +826,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
     "/api",
     createVocaRoutes(db, {
       now: getNow,
-      embedder: cardEmbedder,
+      embedding: embeddingOptions,
     }),
   );
   app.all("/api/*", (c) => pelen(c.req.raw));

@@ -4719,6 +4719,9 @@ export async function runVisualVerification(
           try {
             const lmToggle = page.getByRole("switch", { name: "Enable LM Studio endpoint" });
             const saveLmBtn = page.getByRole("button", { name: "Save LM Studio Settings" });
+            // Enabling the endpoint starts a background reindex, so point it at a closed port:
+            // verification must never load a model on a real LM Studio server.
+            await page.locator("#lmstudio-base-url").fill("http://127.0.0.1:9/v1");
             await lmToggle.scrollIntoViewIfNeeded();
             await lmToggle.click();
             await saveLmBtn.click();

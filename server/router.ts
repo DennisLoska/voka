@@ -41,7 +41,7 @@ import {
 } from "./tutor.ts";
 
 export const DEFAULT_LMSTUDIO_EMBEDDING_MODEL = "text-embedding-qwen3-embedding-8b";
-/** Per-batch Deadline: long enough for a local model, short enough for the 30 s server idle timeout. */
+/** Default Deadline of one embedding call made while a graph request waits (30 s server idle timeout). */
 const EMBEDDING_TIMEOUT_MS = 20_000;
 
 /** `"live"` when at least one provider is configured, else `"offline"` (Offline Mode). */
@@ -369,6 +369,8 @@ export function createRouter(
         baseURL: lmstudioUrl,
         defaultModel: lmstudioModel,
         models: [{ id: lmstudioModel, name: lmstudioModel }],
+        // One failing local model must not block another one, nor a corrected endpoint URL.
+        quotaScope: (route) => `lmstudio:${lmstudioUrl}:${route.model}`,
         ...(options.lmstudioFetch ? { fetch: options.lmstudioFetch } : {}),
       })
     : null;

@@ -480,6 +480,8 @@ export interface EmbeddingStatusDTO {
   indexedCards: number;
   totalCards: number;
   embeddingConfigured: boolean;
+  /** A reindex is running, so the graph still shows the previous index. */
+  reindexing: boolean;
   fallbackReason: string | null;
   updatedAt: string | null;
 }

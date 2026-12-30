@@ -5,10 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PelenError } from "@pelen/kit/ai";
 import { capabilityState, type AiSettingsSnapshot } from "@pelen/kit/chat";
-import { writeSavedLmStudioConfig } from "../server/ai-store.ts";
+import { createTestRouter, reply, scriptedProvider } from "@pelen/kit/testing";
 import { createApp } from "../server/app.ts";
-import { openDb, upsertDeck } from "../server/db.ts";
-import { LOCAL_EMBEDDING_MODEL, type ReindexResultDTO } from "../server/embeddings.ts";
+import { openDb, upsertDeck, type CardWithDomainRow } from "../server/db.ts";
+import {
+  LOCAL_EMBEDDING_MODEL,
+  computeCardContentHash,
+  type GraphResponseDTO,
+  type ReindexResultDTO,
+} from "../server/embeddings.ts";
 import { createRouter } from "../server/router.ts";
 
 const BASE = "http://127.0.0.1:3010";
@@ -21,7 +26,13 @@ const LM_ENV = { LMSTUDIO_BASE_URL: LM_URL, LMSTUDIO_MODEL: CHAT_MODEL, OPENCODE
 /** Minimal LM Studio server: one chat model, two embedding models with different vector lengths. */
 function fakeLmStudio() {
   const embedCalls: Array<{ url: string; model: string; size: number }> = [];
-  const state = { chatStatus: 200, embedStatus: 200, chatCalls: 0 };
+  const state = {
+    chatStatus: 200,
+    embedStatus: 200,
+    chatCalls: 0,
+    /** Resolves before each embedding reply; replace it to hold a request open. */
+    embedGate: Promise.resolve(),
+  };
   const lmstudioFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     if (url.endsWith("/api/v1/models")) {
@@ -39,6 +50,7 @@ function fakeLmStudio() {
     const body = JSON.parse(String(init?.body ?? "{}")) as { model: string; input: string[] };
     if (url.endsWith("/embeddings")) {
       embedCalls.push({ url, model: body.model, size: body.input.length });
+      await state.embedGate;
       if (state.embedStatus !== 200) return new Response("down", { status: state.embedStatus });
       const length = body.model === QWEN ? 4 : 3;
       return Response.json({
@@ -112,6 +124,23 @@ async function settleIndex(app: App) {
   const res = await sendJson(app, "POST", "/api/graph/reindex", { force: false });
   expect(res.status).toBe(200);
   return (await res.json()) as ReindexResultDTO;
+}
+
+async function readGraph(app: App) {
+  const res = await app.fetch(new Request(`${BASE}/api/graph`));
+  expect(res.status).toBe(200);
+  return (await res.json()) as GraphResponseDTO;
+}
+
+function saveEndpoint(app: App, baseUrl: string, enabled = true) {
+  return sendJson(app, "PUT", "/api/ai/runtime", { enabled, baseUrl, defaultModel: CHAT_MODEL });
+}
+
+async function waitFor(condition: () => boolean) {
+  for (let i = 0; i < 200 && !condition(); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(condition()).toBe(true);
 }
 
 function storedSpaces(db: Database) {
@@ -332,12 +361,158 @@ describe("embedding capability settings", () => {
         { backend: "local-semantic", model: LOCAL_EMBEDDING_MODEL, dimensions: 384, count: 3 },
       ]);
       expect((await reindex()).fallbackReason).toContain("cooling down");
+
+      // The cooldown belongs to one model on one endpoint: another model is tried right away.
+      lm.state.embedStatus = 200;
+      expect((await saveEmbeddingLadder(app, [{ provider: "lmstudio", model: NOMIC }])).status).toBe(200);
+      await waitFor(() => storedSpaces(db)[0]?.model === NOMIC);
     } finally {
       db.close();
     }
   });
 
-  test("migrates a card_embeddings table that only allowed LM Studio, keeping its vectors", async () => {
+  test("a corrected LM Studio endpoint is used at once and replaces the local index", async () => {
+    const lm = fakeLmStudio();
+    const db = seededDb();
+    try {
+      const app = createApp(
+        { OPENCODE_AUTH_FILE: "none" },
+        {
+          db,
+          autoSeed: false,
+          lmstudioFetch: ((input: RequestInfo | URL, init?: RequestInit) =>
+            String(input).includes(":9999")
+              ? Promise.reject(new TypeError("fetch failed"))
+              : lm.lmstudioFetch(input, init)) as typeof fetch,
+        },
+      );
+      expect((await readGraph(app)).status.backend).toBe("local-semantic");
+
+      expect((await saveEndpoint(app, "http://127.0.0.1:9999/v1")).status).toBe(200);
+      expect((await settleIndex(app)).backend).toBe("local-semantic");
+      expect((await saveEndpoint(app, LM_URL)).status).toBe(200);
+      await waitFor(() => storedSpaces(db)[0]?.model === QWEN);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a failed background re-index runs again", async () => {
+    const lm = fakeLmStudio();
+    const db = seededDb();
+    try {
+      let malformed = 1;
+      const app = createApp(LM_ENV, {
+        db,
+        autoSeed: false,
+        reindexRetryMs: 20,
+        lmstudioFetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const reply = await lm.lmstudioFetch(input, init);
+          if (!String(input).endsWith("/embeddings") || malformed === 0) return reply;
+          malformed -= 1;
+          return Response.json({ data: [] });
+        }) as typeof fetch,
+      });
+      expect((await saveEmbeddingLadder(app, [{ provider: "lmstudio", model: NOMIC }])).status).toBe(200);
+      await waitFor(() => storedSpaces(db)[0]?.backend === "local-semantic");
+      await waitFor(() => storedSpaces(db)[0]?.model === NOMIC);
+      expect(lm.embedCalls).toHaveLength(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("graph reads show the previous index while a re-index runs", async () => {
+    const lm = fakeLmStudio();
+    const db = seededDb();
+    try {
+      const app = createApp(LM_ENV, { db, autoSeed: false, lmstudioFetch: lm.lmstudioFetch });
+      await sendJson(app, "POST", "/api/graph/reindex", { force: true });
+
+      let open = () => {};
+      lm.state.embedGate = new Promise((resolve) => {
+        open = resolve;
+      });
+      expect((await saveEmbeddingLadder(app, [{ provider: "lmstudio", model: NOMIC }])).status).toBe(200);
+      const during = (await readGraph(app)).status;
+      expect([during.model, during.reindexing, during.indexedCards]).toEqual([QWEN, true, 3]);
+
+      open();
+      await settleIndex(app);
+      const after = (await readGraph(app)).status;
+      expect([after.model, after.reindexing, after.indexedCards]).toEqual([NOMIC, false, 3]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a graph read never replaces model vectors when the model fails, and leaves large jobs to the background", async () => {
+    const lm = fakeLmStudio();
+    const db = seededDb();
+    try {
+      const app = createApp(LM_ENV, { db, autoSeed: false, lmstudioFetch: lm.lmstudioFetch });
+      await sendJson(app, "POST", "/api/graph/reindex", { force: true });
+
+      let open = () => {};
+      const gate = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      upsertDeck(db, {
+        domains: [{ slug: "systems", name: "Systems" }],
+        cards: Array.from({ length: 40 }, (_v, i) => ({
+          domain_slug: "systems",
+          term: `Extra ${i}`,
+          short_definition: `Extra definition ${i}`,
+        })),
+      });
+      lm.state.embedGate = gate;
+      const large = (await readGraph(app)).status;
+      expect([large.model, large.reindexing, large.indexedCards, large.totalCards]).toEqual([QWEN, true, 3, 43]);
+      open();
+      expect((await settleIndex(app)).reusedCards).toBe(43);
+
+      db.prepare("UPDATE cards SET short_definition = 'edited' WHERE term = 'Quorum'").run();
+      lm.state.embedStatus = 400;
+      const failed = (await readGraph(app)).status;
+      expect([failed.model, failed.reindexing, failed.indexedCards]).toEqual([QWEN, true, 42]);
+      await settleIndex(app);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a saved local ladder never falls through to a cloud provider", async () => {
+    const lm = fakeLmStudio();
+    const db = seededDb();
+    const cloudUrls: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      cloudUrls.push(input instanceof Request ? input.url : String(input));
+      return new Response("blocked", { status: 503 });
+    }) as typeof fetch;
+    try {
+      const app = createApp(
+        { ...LM_ENV, OPENAI_API_KEY: "test-oai-key" },
+        { db, autoSeed: false, lmstudioFetch: lm.lmstudioFetch },
+      );
+      expect((await saveEmbeddingLadder(app, [{ provider: "lmstudio", model: QWEN }])).status).toBe(200);
+      await settleIndex(app);
+      expect((await saveEndpoint(app, LM_URL, false)).status).toBe(200);
+      db.prepare("UPDATE cards SET short_definition = 'edited'").run();
+      const status = (await readGraph(app)).status;
+      expect([status.backend, status.embeddingConfigured]).toEqual(["local-semantic", false]);
+      expect(cloudUrls.filter((url) => url.includes("embeddings"))).toEqual([]);
+
+      // Without a saved ladder the configured cloud provider is the documented default.
+      expect((await saveEmbeddingLadder(app, null)).status).toBe(200);
+      await waitFor(() => cloudUrls.some((url) => url === "https://api.openai.com/v1/embeddings"));
+    } finally {
+      globalThis.fetch = realFetch;
+      db.close();
+    }
+  });
+
+  test("migrates a card_embeddings table that only allowed LM Studio, keeping every vector that still has a card", async () => {
     const path = tempDbPath();
     const db1 = seededDb(path);
     db1.exec(`
@@ -353,6 +528,8 @@ describe("embedding capability settings", () => {
       );
       CREATE INDEX idx_card_embeddings_backend ON card_embeddings(backend);
       INSERT INTO card_embeddings SELECT id, 'lmstudio', '${QWEN}', 2, '[1,0]', 'hash', 'now' FROM cards;
+      PRAGMA foreign_keys = OFF;
+      INSERT INTO card_embeddings VALUES (999999, 'lmstudio', '${QWEN}', 2, '[1,0]', 'hash', 'now');
     `);
     db1.close();
 
@@ -378,28 +555,91 @@ describe("embedding capability settings", () => {
     }
   });
 
-  test("keeps vectors from the previous LM Studio client when they came from the same model", async () => {
+  test("upgrades an index built by the old LM Studio client", async () => {
     const lm = fakeLmStudio();
     const db = seededDb();
     try {
-      writeSavedLmStudioConfig(db, { enabled: true, baseUrl: LM_URL, defaultModel: CHAT_MODEL });
-      const app = createApp(
-        { OPENCODE_AUTH_FILE: "none" },
-        { db, autoSeed: false, lmstudioFetch: lm.lmstudioFetch },
-      );
-      await sendJson(app, "POST", "/api/graph/reindex", { force: true });
-      const setRequestedModel = (model: string) =>
-        db
-          .prepare(
-            "UPDATE ai_settings SET value_json = json_set(value_json, '$.requestedModel', ?) WHERE key = 'embeddings_meta'",
-          )
-          .run(model);
+      const app = createApp(LM_ENV, { db, autoSeed: false, lmstudioFetch: lm.lmstudioFetch });
+      const cards = db
+        .query<CardWithDomainRow, []>("SELECT * FROM cards ORDER BY id")
+        .all();
+      /** Rows as the old client stored them: `model` is the ID that LM Studio reported. */
+      const seedLegacyIndex = (requestedModel: string, resolvedModel: string) => {
+        db.run("DELETE FROM card_embeddings");
+        for (const card of cards) {
+          db.prepare(
+            "INSERT INTO card_embeddings VALUES (?, 'lmstudio', ?, 4, '[1,0,0,0]', ?, 'old')",
+          ).run(card.id, resolvedModel, computeCardContentHash(card));
+        }
+        db.prepare(
+          "INSERT OR REPLACE INTO ai_settings (key, value_json, updated_at) VALUES ('embeddings_meta', ?, 'old')",
+        ).run(
+          JSON.stringify({
+            backend: "lmstudio",
+            requestedModel,
+            resolvedModel,
+            dimensions: 4,
+            corpusHash: null,
+          }),
+        );
+      };
 
-      setRequestedModel(QWEN);
+      // Vectors of the same embedding model stay.
+      seedLegacyIndex(QWEN, QWEN);
       expect((await settleIndex(app)).reusedCards).toBe(3);
-      // The old bug asked LM Studio to embed with its chat model; those vectors must be replaced.
-      setRequestedModel(CHAT_MODEL);
-      expect((await settleIndex(app)).indexedCards).toBe(3);
+      expect(lm.embedCalls).toHaveLength(0);
+
+      // The old bug embedded with the chat model; those vectors are replaced in the background.
+      seedLegacyIndex(CHAT_MODEL, CHAT_MODEL);
+      const status = (await readGraph(app)).status;
+      expect([status.model, status.reindexing]).toEqual([CHAT_MODEL, true]);
+      await waitFor(() => storedSpaces(db)[0]?.model === QWEN);
+      expect(storedSpaces(db)).toHaveLength(1);
+      expect(lm.embedCalls.map((call) => [call.model, call.size])).toEqual([[QWEN, 3]]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a read that starts after a save does not join an older read", async () => {
+    const lm = fakeLmStudio();
+    const db = seededDb();
+    try {
+      const app = createApp(LM_ENV, { db, autoSeed: false, lmstudioFetch: lm.lmstudioFetch });
+      let open = () => {};
+      lm.state.embedGate = new Promise((resolve) => {
+        open = resolve;
+      });
+      const older = readGraph(app);
+      await waitFor(() => lm.embedCalls.length === 1);
+      expect((await saveEmbeddingLadder(app, [{ provider: "lmstudio", model: NOMIC }])).status).toBe(200);
+      expect((await readGraph(app)).status.reindexing).toBe(true);
+      open();
+      expect((await older).status.model).toBe(QWEN);
+      await settleIndex(app);
+      expect((await readGraph(app)).status.model).toBe(NOMIC);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("uses the default embedding ladder of an injected Router", async () => {
+    const rig = createTestRouter({
+      providers: [
+        scriptedProvider("my-embedder", [], {
+          embedding: [reply.embedding([1, 0, 0]), reply.embedding([1, 0, 0])],
+          whenExhausted: "repeat-last",
+        }),
+      ],
+      embedding: { routes: [{ provider: "my-embedder", model: "embed-v1" }] },
+    });
+    const db = seededDb();
+    try {
+      const app = createApp({}, { db, autoSeed: false, router: rig.router, mode: "live" });
+      await sendJson(app, "POST", "/api/graph/reindex", { force: true });
+      expect(storedSpaces(db)).toEqual([
+        { backend: "my-embedder", model: "embed-v1", dimensions: 3, count: 3 },
+      ]);
     } finally {
       db.close();
     }

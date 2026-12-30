@@ -2412,6 +2412,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
                   data-testid="embedding-backend-badge"
                 >
                   {backendLabel()}
+                  {g().status.reindexing ? " (reindexing)" : ""}
                 </Badge>
               )}
             </Show>

@@ -167,7 +167,7 @@ Keep personal decks and live databases inside the gitignored `data/` directory s
 | `VOKA_HOST` / `HOST` | `0.0.0.0` | HTTP bind address (`127.0.0.1` for local-only, `0.0.0.0` for LAN/Tailscale) |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENCODE_API_KEY` / `GEMINI_API_KEY` (`GOOGLE_API_KEY`) | *(unset)* | Optional server-side AI provider keys (app runs in Offline Mode when none are set) |
 | `LMSTUDIO_BASE_URL` / `LMSTUDIO_MODEL` | `http://127.0.0.1:1234/v1` / `local-model` | Optional local LM Studio endpoint and model (also configurable in Settings) |
-| `LMSTUDIO_EMBEDDING_MODEL` | `text-embedding-qwen3-embedding-8b` | Default LM Studio embedding model. Without LM Studio, a configured OpenAI or Gemini key provides the default embedding model |
+| `LMSTUDIO_EMBEDDING_MODEL` | `text-embedding-qwen3-embedding-8b` | Default LM Studio embedding model. Without LM Studio, a configured OpenAI or Gemini key provides the default embedding model, unless you saved an embedding ladder |
 | `VOKA_LMSTUDIO_ALLOW_REMOTE` | `0` | Set to `1` to allow non-loopback LM Studio hosts (loopback-only by default) |
 
 To bring your own deck or upsert a freshly curated batch without losing any FSRS review history:
