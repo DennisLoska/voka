@@ -11,6 +11,8 @@ import { openDb, upsertDeck, type CardWithDomainRow } from "../server/db.ts";
 import {
   LOCAL_EMBEDDING_MODEL,
   computeCardContentHash,
+  ensureCardEmbeddings,
+  reindexCardEmbeddings,
   type GraphResponseDTO,
   type ReindexResultDTO,
 } from "../server/embeddings.ts";
@@ -476,6 +478,144 @@ describe("embedding capability settings", () => {
       const failed = (await readGraph(app)).status;
       expect([failed.model, failed.reindexing, failed.indexedCards]).toEqual([QWEN, true, 42]);
       await settleIndex(app);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("turning LM Studio off moves the index to the next default provider at once", async () => {
+    const lm = fakeLmStudio();
+    const db = seededDb();
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] };
+      return Response.json({ data: input.map((_text, index) => ({ index, embedding: [1, 0.5] })) });
+    }) as typeof fetch;
+    try {
+      const app = createApp(
+        { ...LM_ENV, OPENAI_API_KEY: "test-oai-key" },
+        { db, autoSeed: false, lmstudioFetch: lm.lmstudioFetch },
+      );
+      let open = () => {};
+      lm.state.embedGate = new Promise((resolve) => {
+        open = resolve;
+      });
+      const older = readGraph(app);
+      await waitFor(() => lm.embedCalls.length === 1);
+      expect((await saveEndpoint(app, LM_URL, false)).status).toBe(200);
+      // Answers while the read on the old endpoint is still open, so it did not join that read.
+      expect((await readGraph(app)).status.reindexing).toBe(true);
+      open();
+      await older;
+      await waitFor(() => storedSpaces(db)[0]?.backend === "openai");
+      expect(storedSpaces(db)).toHaveLength(1);
+
+      // A local index left by a broken endpoint is replaced as well.
+      lm.state.embedGate = Promise.resolve();
+      lm.state.embedStatus = 503;
+      expect((await saveEndpoint(app, LM_URL)).status).toBe(200);
+      await sendJson(app, "POST", "/api/graph/reindex", { force: true });
+      expect(storedSpaces(db)[0]?.backend).toBe("local-semantic");
+      expect((await saveEndpoint(app, LM_URL, false)).status).toBe(200);
+      await waitFor(() => storedSpaces(db)[0]?.backend === "openai");
+    } finally {
+      globalThis.fetch = realFetch;
+      db.close();
+    }
+  });
+
+  test("a short outage keeps the model index, and only the last failed attempt falls back", async () => {
+    const lm = fakeLmStudio();
+    const db = seededDb();
+    let attempts = 0;
+    let clock = 0;
+    const embed = async (request: { input: readonly string[] }) => {
+      attempts += 1;
+      if (lm.state.embedStatus !== 200) throw new Error("down");
+      return {
+        route: { provider: "lmstudio", model: QWEN },
+        space: QWEN,
+        dimensions: 2,
+        embeddings: request.input.map(() => [1, clock]),
+      };
+    };
+    const options = {
+      embedder: {
+        resolveRoutes: async () => [{ provider: "lmstudio", model: QWEN }],
+        embed: embed as never,
+      },
+      retryDelayMs: 40,
+    };
+    const read = () => ensureCardEmbeddings(db, { ...options, preferCachedOnRead: true });
+    const edit = () => {
+      clock += 1;
+      db.prepare("UPDATE cards SET short_definition = ? WHERE term = 'Quorum'").run(`edit ${clock}`);
+    };
+    try {
+      await reindexCardEmbeddings(db, options);
+      lm.state.embedStatus = 503;
+      edit();
+      attempts = 0;
+      expect((await read()).status.reindexing).toBe(true);
+      await waitFor(() => attempts === 2);
+      // Reads while the run waits for its next attempt neither call the model nor restart the run.
+      for (let i = 0; i < 20; i += 1) {
+        const { status } = await read();
+        expect([status.model, status.reindexing]).toEqual([QWEN, true]);
+      }
+      expect(attempts).toBe(2);
+      expect(storedSpaces(db)).toEqual([{ backend: "lmstudio", model: QWEN, dimensions: 2, count: 3 }]);
+
+      // The model is back before the last attempt: only the edited card is embedded again.
+      lm.state.embedStatus = 200;
+      await waitFor(() => attempts === 3);
+      const recovered = await read();
+      expect([recovered.status.model, recovered.status.reindexing, recovered.reusedCards]).toEqual([
+        QWEN,
+        false,
+        3,
+      ]);
+
+      // The model stays down: one inline try, then three background attempts, then the local index.
+      lm.state.embedStatus = 503;
+      edit();
+      attempts = 0;
+      await read();
+      await waitFor(() => storedSpaces(db)[0]?.backend === "local-semantic");
+      expect(attempts).toBe(4);
+      const local = (await read()).status;
+      expect([local.backend, local.reindexing, local.indexedCards]).toEqual(["local-semantic", false, 3]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a read calls the model once, even when a card changes meanwhile", async () => {
+    const lm = fakeLmStudio();
+    const db = seededDb();
+    try {
+      const app = createApp(LM_ENV, {
+        db,
+        autoSeed: false,
+        reindexRetryMs: 20,
+        lmstudioFetch: lm.lmstudioFetch,
+      });
+      await sendJson(app, "POST", "/api/graph/reindex", { force: true });
+      let open = () => {};
+      lm.state.embedGate = new Promise((resolve) => {
+        open = resolve;
+      });
+      db.prepare("UPDATE cards SET short_definition = 'edited' WHERE term = 'Quorum'").run();
+      const pending = readGraph(app);
+      await waitFor(() => lm.embedCalls.length === 2);
+      db.prepare("UPDATE cards SET short_definition = 'edited' WHERE term = 'Backpressure'").run();
+      open();
+      const { status } = await pending;
+      expect([status.model, status.reindexing, status.indexedCards]).toEqual([QWEN, true, 2]);
+      await waitFor(() => lm.embedCalls.length === 3);
+      expect((await settleIndex(app)).reusedCards).toBe(3);
+      expect(lm.embedCalls.map((call) => call.size)).toEqual([3, 1, 1]);
+      expect((await readGraph(app)).status.reindexing).toBe(false);
     } finally {
       db.close();
     }

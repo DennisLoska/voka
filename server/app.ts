@@ -585,8 +585,9 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
         overrideStore.setOverride(null);
       }
 
-      // The endpoint may now serve the embedding model that an earlier index had to do without.
-      if (validated.enabled) scheduleCardReindex(db, embeddingOptions);
+      // Another endpoint or, once LM Studio is off, another provider may now be the default embedder.
+      // This keeps an index that is still valid, and stops new reads from joining one on the old endpoint.
+      scheduleCardReindex(db, embeddingOptions);
 
       const currentVoiceOverride = voiceOverrideStore.getOverride();
       if (

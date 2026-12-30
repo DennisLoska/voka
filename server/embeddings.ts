@@ -779,6 +779,7 @@ async function runEnsureCardEmbeddings(
   options: EmbeddingServiceOptions & {
     forceReindex?: boolean;
     preferCachedOnRead?: boolean;
+    keepModelIndexOnFailure?: boolean;
     convergenceDepth?: number;
     accumulatedIndexedIds?: Set<number>;
   } = {},
@@ -959,13 +960,16 @@ async function runEnsureCardEmbeddings(
     // A graph read embeds at most one batch itself. Larger jobs, such as a new Embedding Space, would
     // outlast the request, so they run in the background while reads keep using the current index.
     const isRead = options.preferCachedOnRead === true;
+    const continueInBackground = (): EnsureEmbeddingsOutcome => {
+      scheduleCardReindex(db, options);
+      return readCurrentIndex(db, true);
+    };
     if (
       isRead &&
       (cardsToEmbed.length > EMBEDDING_BATCH_SIZE ||
         (stored.size > 0 && reusableVectors.size === 0))
     ) {
-      scheduleCardReindex(db, options);
-      return readCurrentIndex(db, true);
+      return continueInBackground();
     }
     const timeoutMs = isRead ? undefined : REINDEX_TIMEOUT_MS;
 
@@ -1001,6 +1005,7 @@ async function runEnsureCardEmbeddings(
         const dimsChanged = cachedDims > 0 && fetched.dimensions !== cachedDims;
 
         if (modelChanged || dimsChanged) {
+          if (isRead) return continueInBackground();
           reusableVectors.clear();
           fullRebuild = true;
           const freshCards = loadAllCardsForEmbedding(db);
@@ -1041,8 +1046,12 @@ async function runEnsureCardEmbeddings(
       if (isRead) {
         // The model may only need longer to load than a request can wait. Keep the current index and
         // let a background reindex, which waits longer, decide whether to fall back.
-        scheduleCardReindex(db, options);
-        return readCurrentIndex(db, true);
+        return continueInBackground();
+      }
+      if (options.keepModelIndexOnFailure) {
+        // Another attempt follows, so one short outage does not discard every model vector.
+        const current = readCurrentIndex(db, true);
+        if (current.status.backend !== LOCAL_BACKEND) return current;
       }
       // TF-IDF vectors live in their own space: never a ladder step, always a full local rebuild.
       fallbackReason = describeEmbeddingFailure(err);
@@ -1112,11 +1121,11 @@ async function runEnsureCardEmbeddings(
       }
 
       const depth = options.convergenceDepth ?? 0;
+      if (needsConvergence && isRead) return continueInBackground();
       if (needsConvergence && depth < 2) {
         return runEnsureCardEmbeddings(db, {
           ...options,
           forceReindex: false,
-          preferCachedOnRead: false,
           convergenceDepth: depth + 1,
           accumulatedIndexedIds: indexedIds,
         });
@@ -1233,14 +1242,25 @@ async function runEnsureCardEmbeddings(
  */
 export async function ensureCardEmbeddings(
   db: Database,
-  options: EmbeddingServiceOptions & { forceReindex?: boolean; preferCachedOnRead?: boolean } = {},
+  options: EmbeddingServiceOptions & {
+    forceReindex?: boolean;
+    preferCachedOnRead?: boolean;
+    /** Set by background attempts that will run again: a failure then keeps usable model vectors. */
+    keepModelIndexOnFailure?: boolean;
+  } = {},
 ): Promise<EnsureEmbeddingsOutcome> {
   // A reindex must not join a read that started earlier, because that read may use an older ladder.
   const isRead = !options.forceReindex && options.preferCachedOnRead === true;
   if (isRead) {
-    if ((reindexCountByDb.get(db) ?? 0) > 0) {
+    const isRunning = () => (reindexCountByDb.get(db) ?? 0) > 0;
+    // A run that waits for its next attempt also covers this read. Starting another one here would
+    // reset its attempts and call a failing model on every read.
+    if (isRunning() || backgroundRunByDb.has(db)) {
       const routes = options.embedder ? await options.embedder.resolveRoutes() : [];
-      return readCurrentIndex(db, routes.length > 0);
+      // Checked again because the reindex may have finished in the meantime.
+      if (isRunning() || (backgroundRunByDb.has(db) && routes.length > 0)) {
+        return readCurrentIndex(db, routes.length > 0);
+      }
     }
     const activeRead = activeReadByDb.get(db);
     if (activeRead) {
@@ -1261,8 +1281,15 @@ export async function ensureCardEmbeddings(
   let runPromise!: Promise<EnsureEmbeddingsOutcome>;
   runPromise = (async (): Promise<EnsureEmbeddingsOutcome> => {
     await prevTail.catch(() => undefined);
+    // Read before the routes are resolved: a run scheduled later may be for a newer ladder.
+    const waitingRun = backgroundRunByDb.get(db);
     try {
-      return await runEnsureCardEmbeddings(db, options);
+      const outcome = await runEnsureCardEmbeddings(db, options);
+      const upToDate = !outcome.status.reindexing && outcome.status.backend !== LOCAL_BACKEND;
+      if (!isRead && upToDate && backgroundRunByDb.get(db) === waitingRun) {
+        backgroundRunByDb.delete(db);
+      }
+      return outcome;
     } finally {
       if (!isRead) {
         reindexCountByDb.set(db, (reindexCountByDb.get(db) ?? 1) - 1);
@@ -1313,23 +1340,39 @@ export async function reindexCardEmbeddings(
 
 /**
  * Starts a background reindex that only does work when the index is stale or belongs to another
- * Embedding Space. When the embedding model fails, it runs again a few times after its cooldown.
+ * Embedding Space. When the embedding model fails, it runs again a few times after its cooldown and
+ * keeps usable model vectors until the last attempt, which falls back to a full local index.
  */
 export function scheduleCardReindex(db: Database, options: EmbeddingServiceOptions): void {
   const run = Symbol("background reindex");
   backgroundRunByDb.set(db, run);
+  const finish = () => {
+    if (backgroundRunByDb.get(db) === run) backgroundRunByDb.delete(db);
+  };
 
   const attempt = async (count: number): Promise<void> => {
+    const isLast = count >= MAX_BACKGROUND_ATTEMPTS;
     try {
-      const result = await reindexCardEmbeddings(db, { ...options, force: false });
+      const { status } = await ensureCardEmbeddings(db, {
+        embedder: options.embedder,
+        now: options.now,
+        keepModelIndexOnFailure: !isLast,
+      });
       const failed =
-        result.embeddingConfigured && result.backend === LOCAL_BACKEND && result.totalCards > 0;
-      if (!failed || count >= MAX_BACKGROUND_ATTEMPTS) return;
+        status.embeddingConfigured &&
+        status.totalCards > 0 &&
+        (status.reindexing || status.backend === LOCAL_BACKEND);
+      if (!failed || isLast) {
+        finish();
+        return;
+      }
+      if (backgroundRunByDb.get(db) !== run) return;
       const timer = setTimeout(() => {
         if (backgroundRunByDb.get(db) === run) void attempt(count + 1);
       }, options.retryDelayMs ?? REINDEX_RETRY_MS);
       (timer as { unref?: () => void }).unref?.();
     } catch (err) {
+      finish();
       console.error("[voka:reindex]", err instanceof Error ? err.name : "unknown");
     }
   };
