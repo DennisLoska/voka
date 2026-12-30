@@ -17,6 +17,7 @@ import {
 import {
   getConceptGraph,
   getRelatedCards,
+  isReindexPending,
   reindexCardEmbeddings,
   type EmbeddingServiceOptions,
 } from "../embeddings.ts";
@@ -1392,6 +1393,14 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
     );
     c.header("cache-control", "no-store");
     return c.json(graph);
+  });
+
+  // GET /api/graph/status: lets an open graph wait for a re-index without rebuilding the graph.
+  app.get("/graph/status", (c) => {
+    const originErr = checkSameOriginRead(c);
+    if (originErr) return originErr;
+    c.header("cache-control", "no-store");
+    return c.json({ reindexing: isReindexPending(db) });
   });
 
   // POST /api/graph/reindex

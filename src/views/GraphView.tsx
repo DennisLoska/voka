@@ -57,6 +57,7 @@ import { RelatedCardsSection } from "../components/RelatedCardsSection.tsx";
 import {
   fetchCardById,
   fetchConceptGraph,
+  fetchGraphStatus,
   embeddingBackendLabel,
   reindexEmbeddings,
   type CardWithPreviewsDTO,
@@ -641,6 +642,11 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     setGraph(data);
     cancelZoomAnimation();
     cancelPendingFocusTap();
+    // A poll can swap the graph during a drag or pinch, which would then restore the old camera.
+    activePointers.clear();
+    dragGesture = null;
+    pinchGesture = null;
+    setDragging(false);
     setManualCamera(null);
 
     if (syncThreshold || !initializedThreshold) {
@@ -696,12 +702,17 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const check = async () => {
-      const data = await fetchGraph(controller.signal).catch(() => null);
-      if (controller.signal.aborted) return;
-      if (data && !data.status.reindexing) {
-        applyGraph(data, true);
-        return;
+      const status = await fetchGraphStatus(controller.signal).catch(() => null);
+      if (status && !status.reindexing) {
+        const data = await fetchGraph(controller.signal).catch(() => null);
+        if (controller.signal.aborted) return;
+        if (data && !data.status.reindexing) {
+          // Similarity scales differ per model; for the same model, keep the chosen threshold.
+          applyGraph(data, data.status.model !== graph()?.status.model);
+          return;
+        }
       }
+      if (controller.signal.aborted) return;
       timer = setTimeout(() => void check(), REINDEX_POLL_MS);
     };
     timer = setTimeout(() => void check(), REINDEX_POLL_MS);

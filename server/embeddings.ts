@@ -767,7 +767,7 @@ function readCurrentIndex(db: Database, embeddingConfigured: boolean): EnsureEmb
       indexedCards: vectors.size,
       totalCards: cards.length,
       embeddingConfigured,
-      reindexing: true,
+      reindexing: cards.length > 0,
       fallbackReason: "Cards are being re-indexed; showing the previous index",
       updatedAt,
     },
@@ -786,6 +786,7 @@ async function runEnsureCardEmbeddings(
 ): Promise<EnsureEmbeddingsOutcome> {
   const getNow = options.now ?? (() => new Date());
   const nowIso = getNow().toISOString();
+  const runAtStart = backgroundRunByDb.get(db);
   const { embedder } = options;
   const routes = embedder ? await embedder.resolveRoutes() : [];
   const targetModel = routes[0]?.model ?? null;
@@ -1048,8 +1049,10 @@ async function runEnsureCardEmbeddings(
         // let a background reindex, which waits longer, decide whether to fall back.
         return continueInBackground();
       }
-      if (options.keepModelIndexOnFailure) {
-        // Another attempt follows, so one short outage does not discard every model vector.
+      const currentRun = backgroundRunByDb.get(db);
+      const replaced = currentRun !== undefined && currentRun !== runAtStart;
+      if (options.keepModelIndexOnFailure || replaced) {
+        // Another attempt or a newer run follows, so one outage does not discard every model vector.
         const current = readCurrentIndex(db, true);
         if (current.status.backend !== LOCAL_BACKEND) return current;
       }
@@ -1255,7 +1258,7 @@ export async function ensureCardEmbeddings(
     const isRunning = () => (reindexCountByDb.get(db) ?? 0) > 0;
     // A run that waits for its next attempt also covers this read. Starting another one here would
     // reset its attempts and call a failing model on every read.
-    if (isRunning() || backgroundRunByDb.has(db)) {
+    if (isReindexPending(db)) {
       const routes = options.embedder ? await options.embedder.resolveRoutes() : [];
       // Checked again because the reindex may have finished in the meantime.
       if (isRunning() || (backgroundRunByDb.has(db) && routes.length > 0)) {
@@ -1336,6 +1339,11 @@ export async function reindexCardEmbeddings(
     fallbackReason: outcome.status.fallbackReason,
     updatedAt: outcome.status.updatedAt ?? (options.now ?? (() => new Date()))().toISOString(),
   };
+}
+
+/** Whether a reindex is queued, running or waiting for its next attempt. Cheap enough to poll. */
+export function isReindexPending(db: Database): boolean {
+  return (reindexCountByDb.get(db) ?? 0) > 0 || backgroundRunByDb.has(db);
 }
 
 /**

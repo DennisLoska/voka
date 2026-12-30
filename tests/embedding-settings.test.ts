@@ -12,7 +12,9 @@ import {
   LOCAL_EMBEDDING_MODEL,
   computeCardContentHash,
   ensureCardEmbeddings,
+  isReindexPending,
   reindexCardEmbeddings,
+  scheduleCardReindex,
   type GraphResponseDTO,
   type ReindexResultDTO,
 } from "../server/embeddings.ts";
@@ -436,11 +438,15 @@ describe("embedding capability settings", () => {
         open = resolve;
       });
       expect((await saveEmbeddingLadder(app, [{ provider: "lmstudio", model: NOMIC }])).status).toBe(200);
+      const pollStatus = async () =>
+        (await app.fetch(new Request(`${BASE}/api/graph/status`))).json() as Promise<unknown>;
+      expect(await pollStatus()).toEqual({ reindexing: true });
       const during = (await readGraph(app)).status;
       expect([during.model, during.reindexing, during.indexedCards]).toEqual([QWEN, true, 3]);
 
       open();
       await settleIndex(app);
+      expect(await pollStatus()).toEqual({ reindexing: false });
       const after = (await readGraph(app)).status;
       expect([after.model, after.reindexing, after.indexedCards]).toEqual([NOMIC, false, 3]);
     } finally {
@@ -585,6 +591,73 @@ describe("embedding capability settings", () => {
       expect(attempts).toBe(4);
       const local = (await read()).status;
       expect([local.backend, local.reindexing, local.indexedCards]).toEqual(["local-semantic", false, 3]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a replaced run that fails on its last attempt keeps the model index for the newer run", async () => {
+    const db = seededDb();
+    let down = false;
+    let attempts = 0;
+    let fail = () => {};
+    const sizes: number[] = [];
+    const resolveRoutes = async () => [{ provider: "lmstudio", model: QWEN }];
+    const embed = (async ({ input }: { input: readonly string[] }) => {
+      if (down) {
+        attempts += 1;
+        // The third attempt hangs until the newer run is queued.
+        if (attempts === 3) {
+          await new Promise<void>((resolve) => {
+            fail = resolve;
+          });
+        }
+        throw new Error("down");
+      }
+      sizes.push(input.length);
+      return {
+        route: { provider: "lmstudio", model: QWEN },
+        space: QWEN,
+        dimensions: 2,
+        embeddings: input.map(() => [1, 1]),
+      };
+    }) as never;
+    const options = { embedder: { resolveRoutes, embed }, retryDelayMs: 5 };
+    try {
+      await reindexCardEmbeddings(db, options);
+      db.prepare("UPDATE cards SET short_definition = 'edited' WHERE term = 'Quorum'").run();
+      down = true;
+      scheduleCardReindex(db, options);
+      await waitFor(() => attempts === 3);
+      expect(isReindexPending(db)).toBe(true);
+      scheduleCardReindex(db, options);
+      down = false;
+      fail();
+      await waitFor(() => !isReindexPending(db));
+      expect(sizes).toEqual([3, 1]);
+      expect(storedSpaces(db)).toEqual([{ backend: "lmstudio", model: QWEN, dimensions: 2, count: 3 }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an empty deck never reports a re-index while a failed run waits to retry", async () => {
+    const db = seededDb();
+    try {
+      const options = {
+        embedder: {
+          resolveRoutes: async () => [{ provider: "lmstudio", model: QWEN }],
+          embed: (async () => {
+            throw new Error("down");
+          }) as never,
+        },
+        retryDelayMs: 60_000,
+      };
+      scheduleCardReindex(db, options);
+      await waitFor(() => storedSpaces(db)[0]?.backend === "local-semantic");
+      db.run("DELETE FROM cards");
+      const { status } = await ensureCardEmbeddings(db, { ...options, preferCachedOnRead: true });
+      expect([status.totalCards, status.reindexing]).toEqual([0, false]);
     } finally {
       db.close();
     }

@@ -31,7 +31,7 @@ Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabul
 | `server/grader.ts` | Structured Active Recall grading prompt builder, schema, and deterministic Offline Mode grader for `POST /api/review/grade` |
 | `server/recall-history.ts` | SQLite persistence, accuracy and recurring-gap summaries, and `get_card_recall_history` AI tool for per-card active recall attempts |
 | `server/embeddings.ts` | Card index built with `router.embed()` (one Embedding Space at a time, local semantic TF-IDF as full re-index fallback only), SQLite vector cache, related-card lookup, and concept graph builder |
-| `server/routes/voka.ts` | REST endpoints: `/api/domains`, `/api/cards`, `/api/cards/:id/related`, `/api/cards/:id/recall-history`, `/api/review/due`, `/api/review/answer`, `/api/stats`, `/api/graph`, `/api/graph/reindex`, `/api/curate/upsert` |
+| `server/routes/voka.ts` | REST endpoints: `/api/domains`, `/api/cards`, `/api/cards/:id/related`, `/api/cards/:id/recall-history`, `/api/review/due`, `/api/review/answer`, `/api/stats`, `/api/graph`, `/api/graph/status`, `/api/graph/reindex`, `/api/curate/upsert` |
 | `seed/initial-deck.json` | Clean generic 15-card public sample deck across 3 domains (`distributed-systems`, `web-engineering`, `mental-models`) |
 | `scripts/upsert-cards.ts` | Idempotent CLI batch upserter that preserves FSRS progress and logs `curation_runs` |
 | `scripts/lib/verify-server.ts` | Shared isolated loopback verification server (temp SQLite DB seeded from `seed/initial-deck.json`, Offline Mode, guaranteed teardown) and Chromium resolver |

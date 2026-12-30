@@ -592,6 +592,10 @@ export async function fetchConceptGraph(
   return requestJson<GraphResponseDTO>(`/api/graph${suffix}`, { signal });
 }
 
+export async function fetchGraphStatus(signal?: AbortSignal): Promise<{ reindexing: boolean }> {
+  return requestJson<{ reindexing: boolean }>("/api/graph/status", { signal });
+}
+
 export async function fetchRelatedCards(
   cardId: number,
   params?: { limit?: number; minSimilarity?: number },

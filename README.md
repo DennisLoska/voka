@@ -214,6 +214,7 @@ flowchart LR
 | `POST /api/review/answer` | Submit FSRS rating (`1` Again, `2` Hard, `3` Good, `4` Easy) |
 | `GET /api/stats` | Due counts, reviewed today, daily streak, custom-range activity, domain mastery, paginated curation runs |
 | `GET /api/graph` | Fetch semantic concept graph nodes, similarity edges, and domain clusters |
+| `GET /api/graph/status` | Report whether a card re-index is queued, running, or waiting to retry |
 | `POST /api/graph/reindex` | Recompute cached card embeddings via the embedding ladder or local semantic TF-IDF fallback |
 | `POST /api/curate/upsert` | Idempotent batch upsert of domains and cards (preserves FSRS state) |
 | `POST /api/chat` / `GET /api/chat/sessions` | Stream general AI Chat SSE replies with session management and `get_card_recall_history` tool support |
