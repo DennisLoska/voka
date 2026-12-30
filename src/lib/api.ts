@@ -459,7 +459,19 @@ export async function updateLmStudioRuntime(
   });
 }
 
-export type EmbeddingBackend = "lmstudio" | "local-semantic";
+/** Provider ID that produced the vectors, or `"local-semantic"` for the built-in fallback. */
+export type EmbeddingBackend = string;
+
+const EMBEDDING_BACKEND_LABELS: Record<string, string> = {
+  "local-semantic": "Local Semantic",
+  lmstudio: "LM Studio",
+  openai: "OpenAI",
+  gemini: "Google Gemini",
+};
+
+export function embeddingBackendLabel(backend: EmbeddingBackend): string {
+  return EMBEDDING_BACKEND_LABELS[backend] ?? backend;
+}
 
 export interface EmbeddingStatusDTO {
   backend: EmbeddingBackend;
@@ -467,7 +479,7 @@ export interface EmbeddingStatusDTO {
   dimensions: number;
   indexedCards: number;
   totalCards: number;
-  lmstudioConfigured: boolean;
+  embeddingConfigured: boolean;
   fallbackReason: string | null;
   updatedAt: string | null;
 }
@@ -561,7 +573,7 @@ export interface ReindexResultDTO {
   backend: EmbeddingBackend;
   model: string;
   dimensions: number;
-  lmstudioConfigured: boolean;
+  embeddingConfigured: boolean;
   fallbackReason: string | null;
   updatedAt: string;
 }

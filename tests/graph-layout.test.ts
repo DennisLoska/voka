@@ -889,7 +889,7 @@ describe("graph-lod Obsidian zoom LOD and screen-space label collision culling",
         cards,
       });
 
-      const graph = await getConceptGraph(db, { minSimilarity: 0.05, limit: 300 }, { env: {} });
+      const graph = await getConceptGraph(db, { minSimilarity: 0.05, limit: 300 });
       expect(graph.nodes.length).toBe(45);
       for (const node of graph.nodes) {
         expect(node.x).toBeGreaterThanOrEqual(0);

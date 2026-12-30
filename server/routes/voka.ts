@@ -18,6 +18,7 @@ import {
   getConceptGraph,
   getRelatedCards,
   reindexCardEmbeddings,
+  type CardEmbedder,
 } from "../embeddings.ts";
 import {
   MASTERED_STABILITY_DAYS,
@@ -131,9 +132,8 @@ const MS_PER_UTC_DAY = 86_400_000;
 
 export interface VokaRoutesOptions {
   now?: () => Date;
-  env?: Record<string, string | undefined>;
-  embeddingFetch?: typeof fetch;
-  lmstudioTimeoutMs?: number;
+  /** Embedding access for the concept graph; omit to use only local semantic vectors. */
+  embedder?: CardEmbedder;
 }
 
 const CARD_WITH_DOMAIN_SELECT = `
@@ -561,10 +561,8 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
   const app = new Hono();
   const getNow = options.now ?? (() => new Date());
   const embeddingOptions = {
-    env: options.env ?? process.env,
     now: getNow,
-    ...(options.embeddingFetch ? { fetchFn: options.embeddingFetch } : {}),
-    ...(options.lmstudioTimeoutMs !== undefined ? { lmstudioTimeoutMs: options.lmstudioTimeoutMs } : {}),
+    ...(options.embedder ? { embedder: options.embedder } : {}),
   };
 
   const checkSameOriginRead = (c: Context): Response | null => {

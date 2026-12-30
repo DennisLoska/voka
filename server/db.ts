@@ -82,7 +82,8 @@ export interface CurationRunRow {
   ran_at: string;
 }
 
-export type EmbeddingBackend = "lmstudio" | "local-semantic";
+/** Provider ID that produced the vectors, or `"local-semantic"` for the built-in TF-IDF fallback. */
+export type EmbeddingBackend = string;
 
 export interface CardEmbeddingRow {
   card_id: number;
@@ -227,6 +228,17 @@ export function normalizeTags(tags: unknown, tagsJson?: unknown): string[] {
   return [];
 }
 
+const CARD_EMBEDDINGS_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS card_embeddings (
+  card_id INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+  backend TEXT NOT NULL,
+  model TEXT NOT NULL,
+  dimensions INTEGER NOT NULL CHECK (dimensions > 0),
+  vector_json TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);`;
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS domains (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -307,15 +319,7 @@ CREATE TABLE IF NOT EXISTS ai_disabled_models (
   PRIMARY KEY (provider, model)
 );
 
-CREATE TABLE IF NOT EXISTS card_embeddings (
-  card_id INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
-  backend TEXT NOT NULL CHECK (backend IN ('lmstudio', 'local-semantic')),
-  model TEXT NOT NULL,
-  dimensions INTEGER NOT NULL CHECK (dimensions > 0),
-  vector_json TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
+${CARD_EMBEDDINGS_TABLE_SQL}
 
 CREATE TABLE IF NOT EXISTS recall_attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -343,6 +347,41 @@ CREATE INDEX IF NOT EXISTS idx_recall_attempts_card_created ON recall_attempts(c
 `;
 
 /**
+ * Rebuilds a `card_embeddings` table created before Voka supported embedding providers other than
+ * LM Studio. SQLite cannot drop its old `CHECK (backend IN (...))` in place, so rows are copied over.
+ */
+function migrateEmbeddingBackendCheck(db: Database): void {
+  const isLegacy = () =>
+    db
+      .query<{ sql: string }, []>(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'card_embeddings'",
+      )
+      .get()
+      ?.sql.includes("backend IN (") ?? false;
+  if (!isLegacy()) return;
+
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    // Another process may have migrated while this one waited for the write lock.
+    if (isLegacy()) {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_card_embeddings_backend;
+        ALTER TABLE card_embeddings RENAME TO card_embeddings_legacy;
+        ${CARD_EMBEDDINGS_TABLE_SQL}
+        INSERT INTO card_embeddings (card_id, backend, model, dimensions, vector_json, content_hash, updated_at)
+          SELECT card_id, backend, model, dimensions, vector_json, content_hash, updated_at
+          FROM card_embeddings_legacy;
+        DROP TABLE card_embeddings_legacy;
+      `);
+    }
+    db.exec("COMMIT;");
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
+  }
+}
+
+/**
  * Opens a Voka SQLite database, enables WAL mode and foreign keys,
  * and initializes all tables and indexes idempotently.
  */
@@ -357,6 +396,7 @@ export function openDb(path?: string): Database {
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec("PRAGMA busy_timeout = 5000;");
+  migrateEmbeddingBackendCheck(db);
   db.exec(SCHEMA_SQL);
   return db;
 }

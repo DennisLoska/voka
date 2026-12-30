@@ -1,5 +1,4 @@
 import {
-  createMemo,
   createSignal,
   For,
   Match,
@@ -9,16 +8,9 @@ import {
   Switch,
   type JSX,
 } from "solid-js";
+import type { AiSettingsSnapshot } from "@pelen/kit/chat";
 import {
-  aiSettingsModelsEndpoint,
-  chatEndpoints,
-  type AiModelOverride,
-  type AiModelsClient,
-  type AiProviderModels,
-  type AiSettingsSnapshot,
-} from "@pelen/kit/chat";
-import {
-  AiSettingsPanel,
+  AiCapabilityCard,
   Alert,
   AlertDescription,
   AlertTitle,
@@ -35,6 +27,7 @@ import {
   IconAlert,
   Input,
   Label,
+  ModelManager,
   Skeleton,
   Switch as ToggleSwitch,
   toast,
@@ -60,59 +53,6 @@ function sourceLabel(provider: AiProviderRuntimeSummary): string {
   }
 }
 
-function createHttpModelsClient(apiBase: string): AiModelsClient {
-  const endpoint = aiSettingsModelsEndpoint(chatEndpoints(apiBase).aiSettings);
-  const readJson = async <T,>(
-    url: string,
-    method: "GET" | "POST" | "PUT",
-    errorMessage: string,
-    signal?: AbortSignal,
-    body?: unknown,
-  ): Promise<T> => {
-    const response = await fetch(url, {
-      method,
-      signal,
-      headers:
-        body === undefined
-          ? { accept: "application/json" }
-          : { accept: "application/json", "content-type": "application/json" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    if (!response.ok) {
-      throw Object.assign(new Error(errorMessage), { status: response.status });
-    }
-    return (await response.json().catch(() => {
-      throw new Error(errorMessage);
-    })) as T;
-  };
-
-  return {
-    list: (provider, signal) =>
-      readJson<AiProviderModels>(
-        `${endpoint}?provider=${encodeURIComponent(provider)}`,
-        "GET",
-        "Could not load provider models.",
-        signal,
-      ),
-    refresh: (provider, signal) =>
-      readJson<AiProviderModels>(
-        endpoint,
-        "POST",
-        "Could not refresh provider models.",
-        signal,
-        { provider },
-      ),
-    setEnabled: (input, signal) =>
-      readJson<AiSettingsSnapshot>(
-        endpoint,
-        "PUT",
-        "Could not update the model.",
-        signal,
-        input,
-      ),
-  };
-}
-
 export interface AiSettingsSectionProps {
   apiBase?: string;
   voiceController?: VoiceController;
@@ -135,12 +75,6 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const [lmModel, setLmModel] = createSignal("local-model");
   const [savingLm, setSavingLm] = createSignal(false);
   const [lmError, setLmError] = createSignal<string | null>(null);
-  const [modelsGeneration, setModelsGeneration] = createSignal(0);
-
-  const modelsClient = createMemo<AiModelsClient>(() => {
-    modelsGeneration();
-    return createHttpModelsClient(apiBase());
-  });
 
   let runtimeAbort: AbortController | null = null;
 
@@ -179,46 +113,22 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
     await props.onRefresh?.();
   };
 
-  const handlePanelRefresh = async (): Promise<void> => {
-    await handleRefreshAll();
-    if (aiSettings.error()) {
-      throw new Error("Could not load AI settings.");
-    }
+  const handleChatSaved = (next: AiSettingsSnapshot): void => {
+    toast({
+      title: "Chat model settings saved",
+      ...(next.effective
+        ? { description: `${next.effective.provider} / ${next.effective.model}` }
+        : {}),
+      variant: "success",
+    });
   };
 
-  const handleSaveOverride = async (override: AiModelOverride): Promise<void> => {
-    await aiSettings.save(override);
-    if (aiSettings.error()) {
-      // Controlled AiSettingsPanel renders its inline destructive Alert on throw.
-      throw new Error("Could not save model override.");
-    }
-    const committed = aiSettings.snapshot();
-    if (
-      committed?.source === "override" &&
-      committed.override?.provider === override.provider &&
-      committed.override?.model === override.model
-    ) {
-      toast({
-        title: "Model override saved",
-        description: `${override.provider} / ${override.model}`,
-        variant: "success",
-      });
-    }
-  };
-
-  const handleResetOverride = async (): Promise<void> => {
-    await aiSettings.reset();
-    if (aiSettings.error()) {
-      // Controlled AiSettingsPanel renders its inline destructive Alert on throw.
-      throw new Error("Could not reset model override.");
-    }
-    const committed = aiSettings.snapshot();
-    if (committed?.source === "defaults" && committed.override === null) {
-      toast({
-        title: "Model override reset to defaults",
-        variant: "success",
-      });
-    }
+  const handleEmbeddingSaved = (): void => {
+    toast({
+      title: "Embedding model settings saved",
+      description: "Cards are re-indexed in the background when the model changes.",
+      variant: "success",
+    });
   };
 
   const handleVoiceSettingsSaved = (next: AiSettingsSnapshot): void => {
@@ -256,8 +166,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
       setLmBaseUrl(updated.lmstudio.baseUrl);
       setLmModel(updated.lmstudio.defaultModel);
 
-      // Refresh the shared AI settings snapshot before resetting model discovery so
-      // controlledModels never queries a stale pre-save provider (e.g. offline -> HTTP 400).
+      // Every capability card reads this one controller, so a single refresh updates them all.
       await aiSettings.refresh();
       if (aiSettings.error()) {
         const message =
@@ -270,7 +179,10 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         return;
       }
 
-      setModelsGeneration((generation) => generation + 1);
+      if (updated.lmstudio.enabled) {
+        // The endpoint may have changed, so replace the models discovered on the previous one.
+        void aiSettings.models?.refresh("lmstudio");
+      }
       toast({
         title: updated.lmstudio.enabled
           ? "LM Studio provider saved"
@@ -292,49 +204,6 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
 
   return (
     <div class={cn("grid min-w-0 gap-5", props.class)}>
-      {/* Active AI Model (upper controlled panel sharing one createAiSettings controller) */}
-      <Switch>
-        <Match when={aiSettings.snapshot()}>
-          {(snap) => (
-            <AiSettingsPanel
-              snapshot={snap()}
-              sections={{
-                activeModel: true,
-                modelOverride: false,
-                fallbackLadder: false,
-                modelManager: false,
-                providers: false,
-              }}
-              class="min-w-0 gap-5 [&>*]:min-w-0"
-            />
-          )}
-        </Match>
-        <Match when={aiSettings.loading()}>
-          <Card class="min-w-0">
-            <CardHeader>
-              <Skeleton class="h-5 w-40" />
-              <Skeleton class="h-4 w-64 max-w-full" />
-            </CardHeader>
-            <CardContent class="flex flex-col gap-3">
-              <Skeleton class="h-5 w-48 max-w-full" />
-              <Skeleton class="h-4 w-72 max-w-full" />
-            </CardContent>
-          </Card>
-        </Match>
-        <Match when={aiSettings.error()}>
-          <Alert variant="destructive">
-            <IconAlert size={16} />
-            <AlertTitle>Could not load AI settings.</AlertTitle>
-            <AlertDescription class="flex flex-wrap items-center justify-between gap-3">
-              <span>Check your connection and try again.</span>
-              <Button variant="outline" size="sm" onClick={() => void handleRefreshAll()}>
-                Try again
-              </Button>
-            </AlertDescription>
-          </Alert>
-        </Match>
-      </Switch>
-
       {/* All 5 Supported Providers + Local LM Studio Endpoint Config */}
       <Card class="min-w-0">
         <CardHeader>
@@ -476,29 +345,44 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         </CardContent>
       </Card>
 
-      {/* Model override, Fallback ladder, Models, and Chat/Voice settings */}
+      {/* One card per AI capability; all of them share the aiSettings controller */}
       <Switch>
         <Match when={aiSettings.snapshot()}>
           {(snap) => (
             <>
-              <AiSettingsPanel
-                snapshot={snap()}
-                ladderClient={aiSettings.ladder}
-                modelsClient={modelsClient()}
-                onSaveOverride={handleSaveOverride}
-                onResetOverride={handleResetOverride}
-                onLadderSaved={(next) => aiSettings.applySnapshot(next)}
-                onModelsSaved={(next) => aiSettings.applySnapshot(next)}
-                onRefresh={handlePanelRefresh}
-                sections={{
-                  activeModel: false,
-                  modelOverride: true,
-                  fallbackLadder: true,
-                  modelManager: true,
-                  providers: false,
-                }}
-                class="min-w-0 gap-5 [&>*]:min-w-0"
+              <AiCapabilityCard
+                capability="chat"
+                controller={aiSettings}
+                onSaved={handleChatSaved}
               />
+              <AiCapabilityCard
+                capability="embedding"
+                controller={aiSettings}
+                description="Finds related cards and builds the Concept Graph."
+                notice={
+                  <p class="text-xs text-muted-foreground">
+                    Changing the model re-indexes every card. When no embedding model is ready, Voka
+                    uses its built-in local index.
+                  </p>
+                }
+                onSaved={handleEmbeddingSaved}
+              />
+              <Show when={snap().modelSettings}>
+                {(modelSettings) => (
+                  <Show when={aiSettings.models}>
+                    {(models) => (
+                      <ModelManager
+                        providers={snap().providers}
+                        catalog={snap().catalog}
+                        modelSettings={modelSettings()}
+                        models={models()}
+                        class="min-w-0"
+                      />
+                    )}
+                  </Show>
+                )}
+              </Show>
+              {/* Chat preferences plus the VoiceSettingsCard, the only speech-to-text card */}
               <ChatSettingsPanel
                 voiceController={props.voiceController}
                 voiceSettings={snap().voiceSettings}
@@ -522,6 +406,18 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
               <Skeleton class="h-10 w-full" />
             </CardContent>
           </Card>
+        </Match>
+        <Match when={aiSettings.error()}>
+          <Alert variant="destructive">
+            <IconAlert size={16} />
+            <AlertTitle>Could not load AI settings.</AlertTitle>
+            <AlertDescription class="flex flex-wrap items-center justify-between gap-3">
+              <span>Check your connection and try again.</span>
+              <Button variant="outline" size="sm" onClick={() => void handleRefreshAll()}>
+                Try again
+              </Button>
+            </AlertDescription>
+          </Alert>
         </Match>
       </Switch>
     </div>

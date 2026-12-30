@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  KNOWN_EMBEDDING_MODELS,
   anthropic,
   custom,
   gemini,
@@ -11,9 +12,12 @@ import {
   opencodeGo,
   pelen,
   type CooldownStore,
+  type EmbeddingConfig,
   type ProviderConfig,
+  type Route,
   type Router,
   type StreamEvent,
+  type TextEmbedder,
   type Transport,
   type TransportRequest,
 } from "@pelen/kit/ai";
@@ -21,6 +25,7 @@ import { openCodeAuthFile } from "@pelen/kit/ai/fs";
 import {
   DEFAULT_LMSTUDIO_BASE_URL,
   DEFAULT_LMSTUDIO_MODEL,
+  isRemoteLmStudioAllowed,
   validateLmStudioBaseUrl,
   validateLmStudioModel,
   type EffectiveLmStudioConfig,
@@ -34,6 +39,10 @@ import {
   buildOfflineCardTutorReply,
   extractCardContextFromSystemPrompt,
 } from "./tutor.ts";
+
+export const DEFAULT_LMSTUDIO_EMBEDDING_MODEL = "text-embedding-qwen3-embedding-8b";
+/** Per-batch Deadline: long enough for a local model, short enough for the 30 s server idle timeout. */
+const EMBEDDING_TIMEOUT_MS = 20_000;
 
 /** `"live"` when at least one provider is configured, else `"offline"` (Offline Mode). */
 export type AppMode = "live" | "offline";
@@ -61,10 +70,14 @@ export interface CreateRouterOptions {
    * Defaults to `true` when `OPENCODE_AUTH_FILE` is set or `env === process.env`.
    */
   allowOpenCodeAuthFile?: boolean;
+  /** Fetch override for every LM Studio request (primarily for tests). */
+  lmstudioFetch?: typeof fetch;
 }
 
 export interface CreateRouterResult {
-  router: Router;
+  router: Router & TextEmbedder;
+  /** Default embedding ladder; empty when no configured provider can embed text. */
+  embeddingRoutes: readonly Route[];
   mode: AppMode;
   providers: ProviderSummary[];
   lmstudio: EffectiveLmStudioConfig;
@@ -239,6 +252,32 @@ function resolveEnvLmStudioFallback(env: AppEnv): EffectiveLmStudioConfig {
 }
 
 /**
+ * Re-validates the LM Studio URL right before the server connects to it, so a tampered or stale
+ * config can never reach a blocked host. Returns `null` when the provider must not be registered.
+ */
+function resolveLmStudioProviderUrl(config: EffectiveLmStudioConfig, env: AppEnv): string | null {
+  if (!config.enabled || !config.baseUrl) return null;
+  try {
+    const baseUrl = validateLmStudioBaseUrl(config.baseUrl, {
+      allowRemote: config.source === "env" || isRemoteLmStudioAllowed(env),
+    });
+    // LM Studio serves its OpenAI-compatible API under /v1; accept a bare origin too.
+    return new URL(baseUrl).pathname === "/" ? `${baseUrl}/v1` : baseUrl;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolves the LM Studio embedding model. It never falls back to the chat `defaultModel`. */
+export function resolveLmStudioEmbeddingModel(env: AppEnv): string {
+  try {
+    return validateLmStudioModel(env.LMSTUDIO_EMBEDDING_MODEL);
+  } catch {
+    return DEFAULT_LMSTUDIO_EMBEDDING_MODEL;
+  }
+}
+
+/**
  * Builds the multi-provider Router from server `env` and persisted LM Studio settings.
  * Supports Anthropic, OpenCode Go (env or auth.json), OpenAI, Google Gemini, and LM Studio, with clean Offline Mode fallback.
  * Keys are read strictly on the server and never serialized to clients.
@@ -322,13 +361,15 @@ export function createRouter(
       : [{ id: geminiModel, name: geminiModel }, ...defaultGeminiModels],
   });
 
-  const lmstudioConfigured = Boolean(lmstudioConfig.enabled && lmstudioConfig.baseUrl);
-  const lmstudioProvider = lmstudioConfigured
+  const lmstudioUrl = resolveLmStudioProviderUrl(lmstudioConfig, env);
+  const lmstudioConfigured = lmstudioUrl !== null;
+  const lmstudioProvider = lmstudioUrl
     ? lmstudio({
         id: "lmstudio",
-        baseURL: lmstudioConfig.baseUrl,
+        baseURL: lmstudioUrl,
         defaultModel: lmstudioModel,
         models: [{ id: lmstudioModel, name: lmstudioModel }],
+        ...(options.lmstudioFetch ? { fetch: options.lmstudioFetch } : {}),
       })
     : null;
 
@@ -376,6 +417,37 @@ export function createRouter(
     },
   ];
 
+  // Every step of an embedding ladder must share one Embedding Space, so the default is a single step:
+  // the local model when LM Studio is configured, else the first configured cloud provider.
+  // OpenAI and Gemini models come from the kit's KNOWN_EMBEDDING_MODELS catalog.
+  const lmstudioEmbeddingModel = resolveLmStudioEmbeddingModel(env);
+  const embeddingRoutes: Route[] = lmstudioConfigured
+    ? [{ provider: "lmstudio", model: lmstudioEmbeddingModel }]
+    : ([openaiKey ? "openai" : null, geminiKey ? "gemini" : null] as const)
+        .flatMap((id) => {
+          const model = id && KNOWN_EMBEDDING_MODELS[id].find((entry) => entry.default)?.id;
+          return id && model ? [{ provider: id, model }] : [];
+        })
+        .slice(0, 1);
+  const embedding: EmbeddingConfig = {
+    timeoutMs: EMBEDDING_TIMEOUT_MS,
+    ...(embeddingRoutes.length > 0 ? { routes: embeddingRoutes } : {}),
+    ...(lmstudioConfigured
+      ? {
+          models: [
+            {
+              provider: "lmstudio",
+              id: lmstudioEmbeddingModel,
+              ...(lmstudioEmbeddingModel === DEFAULT_LMSTUDIO_EMBEDDING_MODEL
+                ? { label: "Qwen3 Embedding 8B", dimensions: 4096 }
+                : { label: lmstudioEmbeddingModel }),
+              default: true,
+            },
+          ],
+        }
+      : {}),
+  };
+
   const configuredIds = providersSummary.filter((p) => p.configured).map((p) => p.id);
 
   if (configuredIds.length === 0) {
@@ -398,7 +470,9 @@ export function createRouter(
         providers: offlineProviders,
         fallback: ["offline", "anthropic", "opencode-go", "openai", "gemini"],
         cooldowns,
+        embedding,
       }),
+      embeddingRoutes,
       mode: "offline",
       providers: providersSummary,
       lmstudio: lmstudioConfig,
@@ -426,6 +500,7 @@ export function createRouter(
       providers: liveProviders,
       fallback: fallbackOrder,
       cooldowns,
+      embedding,
       ...(lmstudioProvider
         ? {
             transcription: {
@@ -435,6 +510,7 @@ export function createRouter(
           }
         : {}),
     }),
+    embeddingRoutes,
     mode: "live",
     providers: providersSummary,
     lmstudio: lmstudioConfig,

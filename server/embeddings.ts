@@ -1,12 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import {
-  isRemoteLmStudioAllowed,
-  resolveEffectiveLmStudioConfig,
-  validateLmStudioBaseUrl,
-  validateLmStudioModel,
-  type EffectiveLmStudioConfig,
-} from "./ai-store.ts";
+import { RoutesExhaustedError, type Route, type TextEmbedder } from "@pelen/kit/ai";
 import {
   parseTagsJson,
   slugify,
@@ -19,18 +13,24 @@ import { MASTERED_STABILITY_DAYS, type CardState } from "./fsrs.ts";
 export const LOCAL_EMBEDDING_MODEL = "local-semantic-tfidf-v1";
 export const LOCAL_EMBEDDING_DIMENSIONS = 384;
 export const DEFAULT_LOCAL_MIN_SIMILARITY = 0.12;
-export const DEFAULT_LMSTUDIO_MIN_SIMILARITY = 0.35;
-const DEFAULT_LMSTUDIO_TIMEOUT_MS = 8_000;
-const LMSTUDIO_BATCH_SIZE = 32;
+export const DEFAULT_MODEL_MIN_SIMILARITY = 0.35;
+const LOCAL_BACKEND = "local-semantic";
+/** Texts per `router.embed()` call, so each batch gets its own Deadline. */
+const EMBEDDING_BATCH_SIZE = 32;
 const EMBEDDING_CONTENT_VERSION = "v2";
 const KEY_EMBEDDINGS_META = "embeddings_meta";
 const MAX_NEIGHBORS_PER_NODE = 10;
 
+/** Embedding access for the card index: the Router plus the ladder that is in use right now. */
+export interface CardEmbedder extends TextEmbedder {
+  /** Resolves the ladder steps that can run; empty when no configured provider can embed text. */
+  resolveRoutes(): Promise<readonly Route[]>;
+}
+
 export interface EmbeddingServiceOptions {
-  env?: Record<string, string | undefined>;
+  /** Omit to use only the local semantic index. */
+  embedder?: CardEmbedder;
   now?: () => Date;
-  fetchFn?: typeof fetch;
-  lmstudioTimeoutMs?: number;
 }
 
 export interface EmbeddingStatusDTO {
@@ -39,7 +39,7 @@ export interface EmbeddingStatusDTO {
   dimensions: number;
   indexedCards: number;
   totalCards: number;
-  lmstudioConfigured: boolean;
+  embeddingConfigured: boolean;
   fallbackReason: string | null;
   updatedAt: string | null;
 }
@@ -133,7 +133,7 @@ export interface ReindexResultDTO {
   backend: EmbeddingBackend;
   model: string;
   dimensions: number;
-  lmstudioConfigured: boolean;
+  embeddingConfigured: boolean;
   fallbackReason: string | null;
   updatedAt: string;
 }
@@ -179,7 +179,9 @@ interface IndexedCardVector {
 
 interface EmbeddingsMeta {
   backend: EmbeddingBackend;
+  /** Model of the first ladder step when the index was built. */
   requestedModel: string;
+  /** Embedding Space of the stored vectors; also written to `card_embeddings.model`. */
   resolvedModel: string;
   dimensions: number;
   corpusHash: string | null;
@@ -242,7 +244,7 @@ function roundNum(value: number, decimals = 6): number {
   return Math.round(value * factor) / factor;
 }
 
-/** Builds canonical semantic text for a card used by both LM Studio and content hashing. */
+/** Builds canonical semantic text for a card used by both embedding models and content hashing. */
 export function buildCardEmbeddingText(
   card: Pick<
     CardWithDomainRow,
@@ -514,151 +516,63 @@ export function computeLocalSemanticVectors(
   return result;
 }
 
-function buildLmStudioEmbeddingsUrl(baseUrl: string): string {
-  const cleaned = baseUrl.replace(/\/+$/, "");
-  const parsed = new URL(cleaned);
-  if (parsed.pathname === "" || parsed.pathname === "/") {
-    return `${cleaned}/v1/embeddings`;
-  }
-  return `${cleaned}/embeddings`;
-}
-
-export function resolveLmStudioEmbeddingModel(
-  lmstudio: EffectiveLmStudioConfig,
-  env: Record<string, string | undefined>,
-): string {
-  const envModel = env.LMSTUDIO_EMBEDDING_MODEL?.trim();
-  if (envModel) {
-    try {
-      return validateLmStudioModel(envModel);
-    } catch {
-      // Fall back to LM Studio defaultModel when override is malformed.
-    }
-  }
-  return lmstudio.defaultModel;
-}
-
-export interface LmStudioEmbeddingResult {
+interface EmbeddedTexts {
   vectors: number[][];
-  model: string;
+  provider: string;
+  space: string;
   dimensions: number;
 }
 
 /**
- * Fetches OpenAI-compatible embeddings from local LM Studio `/v1/embeddings`.
- * Re-validates baseUrl against SSRF/local-only policy, disables redirects, and bounds timeouts.
+ * Embeds card texts through the Router's embedding ladder in batches and unit-normalizes the vectors.
+ * Throws when batches come back from different Embedding Spaces, because one index cannot mix them.
  */
-export async function fetchLmStudioEmbeddings(
+async function embedCardTexts(
+  embedder: CardEmbedder,
+  routes: readonly Route[],
   texts: readonly string[],
-  lmstudio: EffectiveLmStudioConfig,
-  options: {
-    env?: Record<string, string | undefined>;
-    fetchFn?: typeof fetch;
-    timeoutMs?: number;
-  } = {},
-): Promise<LmStudioEmbeddingResult> {
-  if (!lmstudio.enabled) {
-    throw new Error("LM Studio is disabled");
-  }
-  if (texts.length === 0) {
-    throw new Error("No texts provided for embedding");
-  }
+): Promise<EmbeddedTexts> {
+  const vectors: number[][] = [];
+  let source: Omit<EmbeddedTexts, "vectors"> | null = null;
 
-  const env = options.env ?? process.env;
-  const allowRemote = lmstudio.source === "env" ? true : isRemoteLmStudioAllowed(env);
-  const validatedBaseUrl = validateLmStudioBaseUrl(lmstudio.baseUrl, { allowRemote });
-  const endpoint = buildLmStudioEmbeddingsUrl(validatedBaseUrl);
-  const model = resolveLmStudioEmbeddingModel(lmstudio, env);
-  const fetchFn = options.fetchFn ?? fetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_LMSTUDIO_TIMEOUT_MS;
-
-  const allVectors: number[][] = [];
-  let expectedDims = 0;
-  let reportedModel: string | null = null;
-
-  for (let start = 0; start < texts.length; start += LMSTUDIO_BATCH_SIZE) {
-    const batch = texts.slice(start, start + LMSTUDIO_BATCH_SIZE);
-    const response = await fetchFn(endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model, input: batch }),
-      redirect: "error",
-      signal: AbortSignal.timeout(timeoutMs),
+  for (let start = 0; start < texts.length; start += EMBEDDING_BATCH_SIZE) {
+    const result = await embedder.embed({
+      input: texts.slice(start, start + EMBEDDING_BATCH_SIZE),
+      routes,
     });
-
-    if (!response.ok) {
-      throw new Error(`LM Studio embeddings HTTP ${response.status}`);
+    source ??= {
+      provider: result.route.provider,
+      space: result.space,
+      dimensions: result.dimensions,
+    };
+    if (result.space !== source.space || result.dimensions !== source.dimensions) {
+      throw new Error("Inconsistent Embedding Space across batches");
     }
-
-    const payload: unknown = await response.json();
-    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-      throw new Error("LM Studio embeddings response is not a JSON object");
-    }
-
-    const obj = payload as Record<string, unknown>;
-    const batchModel =
-      typeof obj.model === "string" && obj.model.trim().length > 0 ? obj.model.trim() : model;
-    if (reportedModel === null) {
-      reportedModel = batchModel;
-    } else if (batchModel !== reportedModel) {
-      throw new Error("Inconsistent embedding model across batches");
-    }
-
-    if (!Array.isArray(obj.data) || obj.data.length !== batch.length) {
-      throw new Error("LM Studio embeddings response count mismatch");
-    }
-
-    const ordered: Array<number[] | undefined> = new Array(batch.length);
-    for (let i = 0; i < obj.data.length; i += 1) {
-      const entry = obj.data[i];
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-        throw new Error("Invalid embedding entry");
-      }
-      const record = entry as Record<string, unknown>;
-      const index = typeof record.index === "number" ? record.index : i;
-      if (!Number.isInteger(index) || index < 0 || index >= batch.length) {
-        throw new Error("Invalid embedding index");
-      }
-      if (ordered[index] !== undefined) {
-        throw new Error("Duplicate embedding index");
-      }
-      const rawVec = record.embedding;
-      if (!Array.isArray(rawVec) || rawVec.length === 0) {
-        throw new Error("Empty embedding vector");
-      }
-      const nums: number[] = [];
-      let normSq = 0;
-      for (const value of rawVec) {
-        if (typeof value !== "number" || !Number.isFinite(value)) {
-          throw new Error("Non-finite embedding value");
-        }
-        nums.push(value);
-        normSq += value * value;
-      }
-      if (normSq <= 0) {
+    for (const raw of result.embeddings) {
+      const vector = normalizeVector(raw);
+      if (vector.every((value) => value === 0)) {
         throw new Error("Zero-norm embedding vector");
       }
-      if (expectedDims === 0) {
-        expectedDims = nums.length;
-      } else if (nums.length !== expectedDims) {
-        throw new Error("Inconsistent embedding dimensions");
-      }
-      ordered[index] = normalizeVector(nums);
-    }
-
-    for (const vec of ordered) {
-      if (!vec) {
-        throw new Error("Missing embedding vector in batch");
-      }
-      allVectors.push(vec);
+      vectors.push(vector);
     }
   }
 
-  return {
-    vectors: allVectors,
-    model: reportedModel ?? model,
-    dimensions: expectedDims,
-  };
+  if (!source) {
+    throw new Error("No texts provided for embedding");
+  }
+  return { vectors, ...source };
+}
+
+/** Explains a fallback without ever leaking upstream URLs or response bodies. */
+function describeEmbeddingFailure(err: unknown): string {
+  if (
+    err instanceof RoutesExhaustedError &&
+    err.attempts.length > 0 &&
+    err.attempts.every((attempt) => attempt.outcome === "skipped")
+  ) {
+    return "Embedding provider is cooling down after a recent failure; using local semantic fallback, reindex again in a minute";
+  }
+  return "Embedding model unavailable; using local semantic fallback";
 }
 
 function parseVectorJson(raw: string, expectedDims: number): number[] | null {
@@ -689,7 +603,7 @@ function readEmbeddingsMeta(db: Database): EmbeddingsMeta | null {
     const parsed: unknown = JSON.parse(row.value_json);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const obj = parsed as Record<string, unknown>;
-    if (obj.backend !== "lmstudio" && obj.backend !== "local-semantic") return null;
+    if (typeof obj.backend !== "string" || obj.backend.length === 0) return null;
     if (typeof obj.requestedModel !== "string" || typeof obj.resolvedModel !== "string") return null;
     if (typeof obj.dimensions !== "number" || !Number.isInteger(obj.dimensions) || obj.dimensions <= 0) {
       return null;
@@ -801,12 +715,12 @@ async function runEnsureCardEmbeddings(
     accumulatedIndexedIds?: Set<number>;
   } = {},
 ): Promise<EnsureEmbeddingsOutcome> {
-  const env = options.env ?? process.env;
   const getNow = options.now ?? (() => new Date());
   const nowIso = getNow().toISOString();
-  const lmstudio = resolveEffectiveLmStudioConfig(db, env);
-  const lmstudioConfigured = Boolean(lmstudio.enabled && lmstudio.baseUrl);
-  const targetLmModel = resolveLmStudioEmbeddingModel(lmstudio, env);
+  const { embedder } = options;
+  const routes = embedder ? await embedder.resolveRoutes() : [];
+  const targetModel = routes[0]?.model ?? null;
+  const embeddingConfigured = targetModel !== null;
   const cards = loadAllCardsForEmbedding(db);
 
   if (cards.length === 0) {
@@ -822,13 +736,15 @@ async function runEnsureCardEmbeddings(
       indexedCards: 0,
       reusedCards: 0,
       status: {
-        backend: "local-semantic",
+        backend: LOCAL_BACKEND,
         model: LOCAL_EMBEDDING_MODEL,
         dimensions: LOCAL_EMBEDDING_DIMENSIONS,
         indexedCards: 0,
         totalCards: 0,
-        lmstudioConfigured,
-        fallbackReason: lmstudioConfigured ? null : "LM Studio not enabled; using local semantic vectors",
+        embeddingConfigured,
+        fallbackReason: embeddingConfigured
+          ? null
+          : "No embedding model configured; using local semantic vectors",
         updatedAt: null,
       },
     };
@@ -843,7 +759,7 @@ async function runEnsureCardEmbeddings(
   const meta = readEmbeddingsMeta(db);
 
   // Fast path: reuse uniform cache when every card matches its content hash AND
-  // (for local-semantic) corpusHash matches, OR (for lmstudio) model matches configured targetModel.
+  // (for local-semantic) corpusHash matches, OR (for an embedding model) the configured model matches.
   if (!options.forceReindex) {
     let uniformBackend: EmbeddingBackend | null = null;
     let uniformModel: string | null = null;
@@ -863,7 +779,7 @@ async function runEnsureCardEmbeddings(
         uniformModel = row.model;
         uniformDims = row.dimensions;
       } else if (
-        row.backend !== uniformBackend ||
+        (row.backend === LOCAL_BACKEND) !== (uniformBackend === LOCAL_BACKEND) ||
         row.model !== uniformModel ||
         row.dimensions !== uniformDims
       ) {
@@ -882,26 +798,26 @@ async function runEnsureCardEmbeddings(
     }
 
     const localCorpusValid =
-      uniformBackend !== "local-semantic" || (meta !== null && meta.corpusHash === corpusHash);
+      uniformBackend !== LOCAL_BACKEND || (meta !== null && meta.corpusHash === corpusHash);
 
-    const lmModelValid =
-      uniformBackend !== "lmstudio" ||
-      !lmstudioConfigured ||
+    const modelValid =
+      uniformBackend === LOCAL_BACKEND ||
+      !embeddingConfigured ||
       (meta !== null &&
-        meta.backend === "lmstudio" &&
-        meta.requestedModel === targetLmModel &&
+        meta.backend !== LOCAL_BACKEND &&
+        meta.requestedModel === targetModel &&
         meta.resolvedModel === uniformModel &&
         meta.dimensions === uniformDims);
 
     const backendMatchesPolicy =
-      uniformBackend === "lmstudio" || !lmstudioConfigured || options.preferCachedOnRead === true;
+      uniformBackend !== LOCAL_BACKEND || !embeddingConfigured || options.preferCachedOnRead === true;
 
     if (
       allFresh &&
       uniformBackend !== null &&
       uniformModel !== null &&
       localCorpusValid &&
-      lmModelValid &&
+      modelValid &&
       backendMatchesPolicy
     ) {
       return {
@@ -915,11 +831,11 @@ async function runEnsureCardEmbeddings(
           dimensions: uniformDims,
           indexedCards: cards.length,
           totalCards: cards.length,
-          lmstudioConfigured,
+          embeddingConfigured,
           fallbackReason:
-            uniformBackend === "local-semantic"
-              ? lmstudioConfigured
-                ? "Using cached local semantic vectors; reindex to query LM Studio"
+            uniformBackend === LOCAL_BACKEND
+              ? embeddingConfigured
+                ? "Using cached local semantic vectors; reindex to use the embedding model"
                 : "Offline / local semantic mode"
               : null,
           updatedAt: latestUpdatedAt,
@@ -928,36 +844,36 @@ async function runEnsureCardEmbeddings(
     }
   }
 
-  // Try LM Studio when configured. Keep DB writes OUTSIDE the LM Studio try/catch so
-  // SQLite errors are never misattributed to LM Studio unavailability.
-  let fallbackReason: string | null = lmstudioConfigured ? null : "Offline / local semantic mode";
+  // Try the embedding ladder when configured. Keep DB writes OUTSIDE the try/catch so
+  // SQLite errors are never misattributed to an unavailable embedding model.
+  let fallbackReason: string | null = embeddingConfigured ? null : "Offline / local semantic mode";
 
-  if (lmstudioConfigured) {
+  if (embedder && targetModel !== null) {
     const canReusePartial =
       !options.forceReindex &&
       meta !== null &&
-      meta.backend === "lmstudio" &&
-      meta.requestedModel === targetLmModel;
+      meta.backend !== LOCAL_BACKEND &&
+      meta.requestedModel === targetModel;
 
-    const reusableLmVectors = new Map<number, IndexedCardVector>();
-    let cachedLmDims = 0;
-    let cachedLmResolvedModel: string | null = null;
+    const reusableVectors = new Map<number, IndexedCardVector>();
+    let cachedDims = 0;
+    let cachedSpace: string | null = null;
 
     if (canReusePartial) {
       for (const card of cards) {
         const row = stored.get(card.id);
         if (
           row &&
-          row.backend === "lmstudio" &&
+          row.backend !== LOCAL_BACKEND &&
           row.model === meta.resolvedModel &&
           row.dimensions === meta.dimensions &&
           row.content_hash === hashesByCardId.get(card.id)
         ) {
           const parsed = parseVectorJson(row.vector_json, row.dimensions);
           if (parsed) {
-            cachedLmDims = row.dimensions;
-            cachedLmResolvedModel = row.model;
-            reusableLmVectors.set(card.id, {
+            cachedDims = row.dimensions;
+            cachedSpace = row.model;
+            reusableVectors.set(card.id, {
               cardId: card.id,
               vector: parsed,
               contentHash: row.content_hash,
@@ -968,10 +884,11 @@ async function runEnsureCardEmbeddings(
       }
     }
 
-    const cardsToEmbed = cards.filter((card) => !reusableLmVectors.has(card.id));
+    const cardsToEmbed = cards.filter((card) => !reusableVectors.has(card.id));
 
-    let lmOutcome:
+    let remoteOutcome:
       | {
+          backend: EmbeddingBackend;
           dims: number;
           resolvedModel: string;
           newEntries: IndexedCardVector[];
@@ -981,40 +898,35 @@ async function runEnsureCardEmbeddings(
       | null = null;
 
     try {
-      let dims = cachedLmDims;
-      let resolvedModel = cachedLmResolvedModel ?? targetLmModel;
+      let backend = canReusePartial ? meta.backend : routes[0]!.provider;
+      let dims = cachedDims;
+      let resolvedModel = cachedSpace ?? targetModel;
       let newEntries: IndexedCardVector[] = [];
       let fullRebuild = false;
 
       if (cardsToEmbed.length > 0) {
         const texts = cardsToEmbed.map((c) => buildCardEmbeddingText(c));
-        const fetched = await fetchLmStudioEmbeddings(texts, lmstudio, {
-          env,
-          fetchFn: options.fetchFn,
-          timeoutMs: options.lmstudioTimeoutMs,
-        });
+        const fetched = await embedCardTexts(embedder, routes, texts);
+        backend = fetched.provider;
 
-        // If LM Studio returned a different model identity OR dimension count than cached entries,
+        // If the ladder returned a different Embedding Space OR dimension count than cached entries,
         // rebuild ALL cards uniformly so incompatible vector spaces are never mixed.
         const modelChanged =
-          reusableLmVectors.size > 0 &&
-          cachedLmResolvedModel !== null &&
-          fetched.model !== cachedLmResolvedModel;
-        const dimsChanged = cachedLmDims > 0 && fetched.dimensions !== cachedLmDims;
+          reusableVectors.size > 0 &&
+          cachedSpace !== null &&
+          fetched.space !== cachedSpace;
+        const dimsChanged = cachedDims > 0 && fetched.dimensions !== cachedDims;
 
         if (modelChanged || dimsChanged) {
-          reusableLmVectors.clear();
+          reusableVectors.clear();
           fullRebuild = true;
           const freshCards = loadAllCardsForEmbedding(db);
           if (freshCards.length > 0) {
             const allTexts = freshCards.map((c) => buildCardEmbeddingText(c));
-            const allFetched = await fetchLmStudioEmbeddings(allTexts, lmstudio, {
-              env,
-              fetchFn: options.fetchFn,
-              timeoutMs: options.lmstudioTimeoutMs,
-            });
+            const allFetched = await embedCardTexts(embedder, routes, allTexts);
+            backend = allFetched.provider;
             dims = allFetched.dimensions;
-            resolvedModel = allFetched.model;
+            resolvedModel = allFetched.space;
             newEntries = freshCards.map((card, idx) => ({
               cardId: card.id,
               vector: allFetched.vectors[idx]!,
@@ -1024,7 +936,7 @@ async function runEnsureCardEmbeddings(
           }
         } else {
           dims = fetched.dimensions;
-          resolvedModel = fetched.model;
+          resolvedModel = fetched.space;
           newEntries = cardsToEmbed.map((card, idx) => ({
             cardId: card.id,
             vector: fetched.vectors[idx]!,
@@ -1034,51 +946,52 @@ async function runEnsureCardEmbeddings(
         }
       }
 
-      lmOutcome = {
+      remoteOutcome = {
+        backend,
         dims,
         resolvedModel,
         newEntries,
-        reused: reusableLmVectors,
+        reused: reusableVectors,
         fullRebuild,
       };
-    } catch {
-      // Never leak upstream URLs or response bodies; cleanly fall back to deterministic local vectors.
-      fallbackReason = "LM Studio embeddings unavailable; using local semantic fallback";
+    } catch (err) {
+      // TF-IDF vectors live in their own space: never a ladder step, always a full local rebuild.
+      fallbackReason = describeEmbeddingFailure(err);
     }
 
-    if (lmOutcome && lmOutcome.dims > 0) {
+    if (remoteOutcome && remoteOutcome.dims > 0) {
       const combinedEntries: IndexedCardVector[] = [
-        ...lmOutcome.reused.values(),
-        ...lmOutcome.newEntries,
+        ...remoteOutcome.reused.values(),
+        ...remoteOutcome.newEntries,
       ];
 
       const needsReplaceAll =
         options.forceReindex === true ||
-        lmOutcome.fullRebuild ||
-        lmOutcome.reused.size === 0 ||
+        remoteOutcome.fullRebuild ||
+        remoteOutcome.reused.size === 0 ||
         [...stored.values()].some(
           (row) =>
-            row.backend !== "lmstudio" ||
-            row.model !== lmOutcome.resolvedModel ||
-            row.dimensions !== lmOutcome.dims,
+            row.backend === LOCAL_BACKEND ||
+            row.model !== remoteOutcome.resolvedModel ||
+            row.dimensions !== remoteOutcome.dims,
         );
 
       const { persistedIds } = persistEmbeddings(
         db,
         {
-          backend: "lmstudio",
-          requestedModel: targetLmModel,
-          resolvedModel: lmOutcome.resolvedModel,
-          dimensions: lmOutcome.dims,
+          backend: remoteOutcome.backend,
+          requestedModel: targetModel,
+          resolvedModel: remoteOutcome.resolvedModel,
+          dimensions: remoteOutcome.dims,
           corpusHash: null,
         },
-        needsReplaceAll ? combinedEntries : lmOutcome.newEntries,
+        needsReplaceAll ? combinedEntries : remoteOutcome.newEntries,
         needsReplaceAll,
         nowIso,
       );
 
       // Reload current live cards and validate hashes so concurrent edits/additions
-      // during the async LM Studio fetch are immediately indexed rather than returning stale results.
+      // during the async embedding call are immediately indexed rather than returning stale results.
       const liveCards = loadAllCardsForEmbedding(db);
       const vectorsByCardId = new Map<number, number[]>();
       let latestUpdatedAt: string | null = null;
@@ -1091,7 +1004,7 @@ async function runEnsureCardEmbeddings(
         if (
           entry &&
           entry.contentHash === liveHash &&
-          (persistedIds.has(card.id) || lmOutcome.reused.has(card.id))
+          (persistedIds.has(card.id) || remoteOutcome.reused.has(card.id))
         ) {
           vectorsByCardId.set(card.id, entry.vector);
           if (!latestUpdatedAt || entry.updatedAt > latestUpdatedAt) {
@@ -1103,7 +1016,7 @@ async function runEnsureCardEmbeddings(
       }
 
       const indexedIds = new Set<number>(options.accumulatedIndexedIds);
-      for (const entry of lmOutcome.newEntries) {
+      for (const entry of remoteOutcome.newEntries) {
         if (persistedIds.has(entry.cardId)) {
           indexedIds.add(entry.cardId);
         }
@@ -1121,7 +1034,7 @@ async function runEnsureCardEmbeddings(
       }
 
       const liveIndexedCount = liveCards.filter((c) => indexedIds.has(c.id)).length;
-      const liveReusedCount = [...lmOutcome.reused.keys()].filter(
+      const liveReusedCount = [...remoteOutcome.reused.keys()].filter(
         (id) => vectorsByCardId.has(id) && !indexedIds.has(id),
       ).length;
 
@@ -1131,12 +1044,12 @@ async function runEnsureCardEmbeddings(
         indexedCards: liveIndexedCount,
         reusedCards: liveReusedCount,
         status: {
-          backend: "lmstudio",
-          model: lmOutcome.resolvedModel,
-          dimensions: lmOutcome.dims,
+          backend: remoteOutcome.backend,
+          model: remoteOutcome.resolvedModel,
+          dimensions: remoteOutcome.dims,
           indexedCards: vectorsByCardId.size,
           totalCards: liveCards.length,
-          lmstudioConfigured: true,
+          embeddingConfigured: true,
           fallbackReason: null,
           updatedAt: latestUpdatedAt ?? nowIso,
         },
@@ -1145,7 +1058,7 @@ async function runEnsureCardEmbeddings(
   }
 
   // Deterministic local TF-IDF + n-gram fallback.
-  // Re-snapshot live cards so any concurrent deletion/addition during LM Studio timeout is reflected accurately.
+  // Re-snapshot live cards so any concurrent deletion/addition during a slow embedding call is reflected accurately.
   const liveCards = loadAllCardsForEmbedding(db);
   if (liveCards.length === 0) {
     db.transaction(() => {
@@ -1158,12 +1071,12 @@ async function runEnsureCardEmbeddings(
       indexedCards: 0,
       reusedCards: 0,
       status: {
-        backend: "local-semantic",
+        backend: LOCAL_BACKEND,
         model: LOCAL_EMBEDDING_MODEL,
         dimensions: LOCAL_EMBEDDING_DIMENSIONS,
         indexedCards: 0,
         totalCards: 0,
-        lmstudioConfigured,
+        embeddingConfigured,
         fallbackReason,
         updatedAt: nowIso,
       },
@@ -1186,7 +1099,7 @@ async function runEnsureCardEmbeddings(
   const { persistedIds } = persistEmbeddings(
     db,
     {
-      backend: "local-semantic",
+      backend: LOCAL_BACKEND,
       requestedModel: LOCAL_EMBEDDING_MODEL,
       resolvedModel: LOCAL_EMBEDDING_MODEL,
       dimensions: LOCAL_EMBEDDING_DIMENSIONS,
@@ -1208,12 +1121,12 @@ async function runEnsureCardEmbeddings(
     indexedCards: persistedIds.size,
     reusedCards: 0,
     status: {
-      backend: "local-semantic",
+      backend: LOCAL_BACKEND,
       model: LOCAL_EMBEDDING_MODEL,
       dimensions: LOCAL_EMBEDDING_DIMENSIONS,
       indexedCards: persistedIds.size,
       totalCards: finalCards.length,
-      lmstudioConfigured,
+      embeddingConfigured,
       fallbackReason,
       updatedAt: nowIso,
     },
@@ -1222,14 +1135,16 @@ async function runEnsureCardEmbeddings(
 
 /**
  * Ensures every card in SQLite has an up-to-date embedding in a uniform vector space.
- * Coalesces concurrent non-forced reads per Database and strictly serializes forced
- * reindexes through a per-Database queue so an older request can never overwrite a newer one.
+ * Coalesces concurrent cached reads per Database and strictly serializes reindexes
+ * through a per-Database queue so an older request can never overwrite a newer one.
  */
 export async function ensureCardEmbeddings(
   db: Database,
   options: EmbeddingServiceOptions & { forceReindex?: boolean; preferCachedOnRead?: boolean } = {},
 ): Promise<EnsureEmbeddingsOutcome> {
-  if (!options.forceReindex) {
+  // A reindex must not join a read that started earlier, because that read may use an older ladder.
+  const isRead = !options.forceReindex && options.preferCachedOnRead === true;
+  if (isRead) {
     const activeRead = activeReadByDb.get(db);
     if (activeRead) {
       return activeRead;
@@ -1253,20 +1168,23 @@ export async function ensureCardEmbeddings(
       if (forceQueueTailByDb.get(db) === nextTail) {
         forceQueueTailByDb.delete(db);
       }
-      if (!options.forceReindex && activeReadByDb.get(db) === runPromise) {
+      if (isRead && activeReadByDb.get(db) === runPromise) {
         activeReadByDb.delete(db);
       }
     }
   })();
 
-  if (!options.forceReindex) {
+  if (isRead) {
     activeReadByDb.set(db, runPromise);
   }
 
   return runPromise;
 }
 
-/** Triggers explicit embedding reindexing via LM Studio (if reachable) or local semantic fallback. */
+/**
+ * Reindexes cards with the embedding ladder in use, or with local semantic vectors when it fails.
+ * With `force: false` it only does work when the index is stale or belongs to another Embedding Space.
+ */
 export async function reindexCardEmbeddings(
   db: Database,
   options: EmbeddingServiceOptions & { force?: boolean } = {},
@@ -1284,7 +1202,7 @@ export async function reindexCardEmbeddings(
     backend: outcome.status.backend,
     model: outcome.status.model,
     dimensions: outcome.status.dimensions,
-    lmstudioConfigured: outcome.status.lmstudioConfigured,
+    embeddingConfigured: outcome.status.embeddingConfigured,
     fallbackReason: outcome.status.fallbackReason,
     updatedAt: outcome.status.updatedAt ?? (options.now ?? (() => new Date()))().toISOString(),
   };
@@ -1705,9 +1623,9 @@ export async function getConceptGraph(
   });
 
   const defaultMinSim =
-    outcome.status.backend === "lmstudio"
-      ? DEFAULT_LMSTUDIO_MIN_SIMILARITY
-      : DEFAULT_LOCAL_MIN_SIMILARITY;
+    outcome.status.backend === LOCAL_BACKEND
+      ? DEFAULT_LOCAL_MIN_SIMILARITY
+      : DEFAULT_MODEL_MIN_SIMILARITY;
   const minSimilarity = query.minSimilarity ?? defaultMinSim;
   const edgeLimit = query.limit ?? 80;
 

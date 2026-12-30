@@ -57,6 +57,7 @@ import { RelatedCardsSection } from "../components/RelatedCardsSection.tsx";
 import {
   fetchCardById,
   fetchConceptGraph,
+  embeddingBackendLabel,
   reindexEmbeddings,
   type CardWithPreviewsDTO,
   type GraphEdgeDTO,
@@ -777,9 +778,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     try {
       const res = await reindexEmbeddings(true);
       if (disposed) return;
-      const backendLabel = res.backend === "lmstudio" ? "LM Studio" : "Local Semantic";
       toast({
-        title: `Embeddings reindexed (${backendLabel})`,
+        title: `Embeddings reindexed (${embeddingBackendLabel(res.backend)})`,
         description: res.fallbackReason
           ? `${res.totalCards} cards indexed. ${res.fallbackReason}.`
           : `${res.indexedCards} of ${res.totalCards} cards indexed (${res.dimensions}d).`,
@@ -1809,7 +1809,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   };
 
   const backendLabel = createMemo(() =>
-    graph()?.status.backend === "lmstudio" ? "LM Studio" : "Local Semantic",
+    embeddingBackendLabel(graph()?.status.backend ?? "local-semantic"),
   );
 
   // Subtle edge density scaling so dense graphs stay crisp and never turn into cobwebs.
@@ -2407,7 +2407,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
             <Show when={graph()}>
               {(g) => (
                 <Badge
-                  variant={g().status.backend === "lmstudio" ? "success" : "secondary"}
+                  variant={g().status.backend === "local-semantic" ? "secondary" : "success"}
                   class="min-w-0 truncate text-[11px]"
                   data-testid="embedding-backend-badge"
                 >
