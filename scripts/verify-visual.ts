@@ -998,6 +998,42 @@ async function fetchCardDefinitionByTerm(baseUrl: string, term: string): Promise
   return `${match.shortDefinition} ${match.paraphraseTrigger}`.trim();
 }
 
+/**
+ * Loopback stand-in for LM Studio. It lists one embedding model and answers embedding requests with
+ * HTTP 400: unlike a refused connection, that never starts a cooldown, so the route stays "ready" on
+ * every Bun version, and the graph keeps its local index.
+ */
+function startFakeLmStudio(): { baseUrl: string; stop: () => Promise<void> } {
+  const model = "text-embedding-qwen3-embedding-8b";
+  const { Bun: bun } = globalThis as unknown as {
+    Bun: {
+      serve(options: {
+        hostname: string;
+        port: number;
+        fetch: (req: Request) => Response;
+      }): { port: number; stop(closeActiveConnections?: boolean): void | Promise<void> };
+    };
+  };
+  const instance = bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) => {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/api/v1/models") {
+        return Response.json({ models: [{ key: model, type: "embedding", loaded_instances: [] }] });
+      }
+      if (pathname === "/v1/models") return Response.json({ data: [{ id: model }] });
+      return Response.json({ error: { message: "not available" } }, { status: 400 });
+    },
+  });
+  return {
+    baseUrl: `http://127.0.0.1:${instance.port}/v1`,
+    stop: async () => {
+      await instance.stop(true);
+    },
+  };
+}
+
 export async function runVisualVerification(
   options: {
     repoRoot?: string;
@@ -1015,6 +1051,7 @@ export async function runVisualVerification(
     forceBuild: options.forceBuild,
   });
 
+  const fakeLmStudio = startFakeLmStudio();
   let denseServer: Awaited<ReturnType<typeof startVerifyServer>> | null = null;
   let browser: Browser | null = null;
   const checks: VisualCheckRecord[] = [];
@@ -1026,6 +1063,7 @@ export async function runVisualVerification(
       try {
         await denseServer?.stop();
       } finally {
+        await fakeLmStudio.stop();
         await server.stop();
       }
     }
@@ -4719,9 +4757,8 @@ export async function runVisualVerification(
           try {
             const lmToggle = page.getByRole("switch", { name: "Enable LM Studio endpoint" });
             const saveLmBtn = page.getByRole("button", { name: "Save LM Studio Settings" });
-            // Enabling the endpoint starts a background reindex, so point it at a closed port:
-            // verification must never load a model on a real LM Studio server.
-            await page.locator("#lmstudio-base-url").fill("http://127.0.0.1:9/v1");
+            // Enabling the endpoint starts a background reindex, so never use a real LM Studio server.
+            await page.locator("#lmstudio-base-url").fill(fakeLmStudio.baseUrl);
             await lmToggle.scrollIntoViewIfNeeded();
             await lmToggle.click();
             await saveLmBtn.click();
