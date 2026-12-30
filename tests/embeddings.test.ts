@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { writeSavedLmStudioConfig } from "../server/ai-store.ts";
+import { resolveEffectiveLmStudioConfig, writeSavedLmStudioConfig } from "../server/ai-store.ts";
 import { createApp } from "../server/app.ts";
 import { openDb, seedFromFileIfEmpty, upsertDeck } from "../server/db.ts";
 import {
@@ -11,7 +11,9 @@ import {
   getConceptGraph,
   getRelatedCards,
   reindexCardEmbeddings,
+  type CardEmbedder,
 } from "../server/embeddings.ts";
+import { createRouter } from "../server/router.ts";
 
 const BASE_URL = "http://127.0.0.1:3010";
 
@@ -19,6 +21,25 @@ function createSeededMemoryDb() {
   const db = openDb(":memory:");
   seedFromFileIfEmpty(db, "seed/initial-deck.json");
   return db;
+}
+
+const QWEN_EMBEDDING = "text-embedding-qwen3-embedding-8b";
+
+/** Real voka Router over the saved LM Studio config, with a mocked LM Studio server. */
+function lmStudioEmbedder(
+  db: ReturnType<typeof openDb>,
+  lmstudioFetch: typeof fetch,
+  model = "",
+): CardEmbedder {
+  const env = { LMSTUDIO_EMBEDDING_MODEL: model };
+  const { router, embeddingRoutes } = createRouter(env, {
+    lmstudio: resolveEffectiveLmStudioConfig(db, env),
+    lmstudioFetch,
+  });
+  return {
+    resolveRoutes: async () => embeddingRoutes,
+    embed: (request) => router.embed(request),
+  };
 }
 
 describe("embedding math & local semantic fallback", () => {
@@ -91,7 +112,7 @@ describe("SQLite card_embeddings persistence, invalidation, and LM Studio integr
   test("persists local semantic embeddings, reuses cache on subsequent reads, and invalidates on edit/upsert/delete", async () => {
     const db = createSeededMemoryDb();
     try {
-      const graph1 = await getConceptGraph(db, {}, { env: {} });
+      const graph1 = await getConceptGraph(db, {});
       expect(graph1.nodes.length).toBe(15);
       expect(graph1.edges.length).toBeGreaterThan(10);
       expect(graph1.stats.crossDomainEdges).toBeGreaterThan(0);
@@ -135,7 +156,7 @@ describe("SQLite card_embeddings persistence, invalidation, and LM Studio integr
       expect(afterUpsertRow).toBeNull();
 
       // Next graph read automatically recomputes and persists the updated content hash.
-      const graph2 = await getConceptGraph(db, {}, { env: {} });
+      const graph2 = await getConceptGraph(db, {});
       expect(graph2.status.indexedCards).toBe(15);
       const refreshedRow = db
         .query<{ content_hash: string }, [number]>(
@@ -188,7 +209,7 @@ describe("SQLite card_embeddings persistence, invalidation, and LM Studio integr
       writeSavedLmStudioConfig(db, {
         enabled: true,
         baseUrl: "http://127.0.0.1:1234/v1",
-        defaultModel: "text-embedding-test",
+        defaultModel: "qwen-chat-model",
       });
 
       let requestedUrl = "";
@@ -225,15 +246,15 @@ describe("SQLite card_embeddings persistence, invalidation, and LM Studio integr
       }) as typeof fetch;
 
       const reindexRes = await reindexCardEmbeddings(db, {
-        env: {},
-        fetchFn: mockSuccessFetch,
+        embedder: lmStudioEmbedder(db, mockSuccessFetch),
       });
 
       expect(fetchCalls).toBe(1);
       expect(requestedUrl).toBe("http://127.0.0.1:1234/v1/embeddings");
-      expect(requestedModel).toBe("text-embedding-test");
+      // The chat defaultModel must never be used for embeddings.
+      expect(requestedModel).toBe(QWEN_EMBEDDING);
       expect(reindexRes.backend).toBe("lmstudio");
-      expect(reindexRes.model).toBe("text-embedding-test-resolved");
+      expect(reindexRes.model).toBe(QWEN_EMBEDDING);
       expect(reindexRes.dimensions).toBe(3);
       expect(reindexRes.indexedCards).toBe(3);
       expect(reindexRes.fallbackReason).toBeNull();
@@ -242,7 +263,7 @@ describe("SQLite card_embeddings persistence, invalidation, and LM Studio integr
       const graph = await getConceptGraph(
         db,
         { minSimilarity: 0.5 },
-        { env: {}, fetchFn: mockSuccessFetch },
+        { embedder: lmStudioEmbedder(db, mockSuccessFetch) },
       );
       expect(fetchCalls).toBe(1);
       expect(graph.status.backend).toBe("lmstudio");
@@ -256,7 +277,7 @@ describe("SQLite card_embeddings persistence, invalidation, and LM Studio integr
         db,
         backpressure.id,
         { limit: 5, minSimilarity: 0.5 },
-        { env: {}, fetchFn: mockSuccessFetch },
+        { embedder: lmStudioEmbedder(db, mockSuccessFetch) },
       );
       expect(related?.related.length).toBe(1);
       expect(related?.related[0]?.term).toBe("Rate Limiting");
@@ -268,16 +289,15 @@ describe("SQLite card_embeddings persistence, invalidation, and LM Studio integr
       }) as typeof fetch;
 
       const fallbackRes = await reindexCardEmbeddings(db, {
-        env: {},
-        fetchFn: mockFailureFetch,
+        embedder: lmStudioEmbedder(db, mockFailureFetch),
         force: true,
       });
       expect(fallbackRes.backend).toBe("local-semantic");
       expect(fallbackRes.model).toBe(LOCAL_EMBEDDING_MODEL);
       expect(fallbackRes.dimensions).toBe(LOCAL_EMBEDDING_DIMENSIONS);
-      expect(fallbackRes.lmstudioConfigured).toBe(true);
+      expect(fallbackRes.embeddingConfigured).toBe(true);
       expect(fallbackRes.fallbackReason).toBe(
-        "LM Studio embeddings unavailable; using local semantic fallback",
+        "Embedding model unavailable; using local semantic fallback",
       );
       // Must never leak raw upstream error text.
       expect(fallbackRes.fallbackReason).not.toContain("secret-token-xyz");
@@ -483,15 +503,15 @@ describe("Graph & Related REST endpoints", () => {
   test("local-semantic corpus fingerprint refreshes TF-IDF vectors immediately after card deletion", async () => {
     const db = createSeededMemoryDb();
     try {
-      const initial = await getConceptGraph(db, {}, { env: {} });
+      const initial = await getConceptGraph(db, {});
       const deletedId = initial.nodes[0]!.id;
 
       db.prepare("DELETE FROM cards WHERE id = ?").run(deletedId);
 
       // Next read must detect corpus change and match a forced reindex identically.
-      const afterDelete = await getConceptGraph(db, {}, { env: {} });
-      await reindexCardEmbeddings(db, { env: {}, force: true });
-      const afterForced = await getConceptGraph(db, {}, { env: {} });
+      const afterDelete = await getConceptGraph(db, {});
+      await reindexCardEmbeddings(db, { force: true });
+      const afterForced = await getConceptGraph(db, {});
 
       expect(afterDelete.nodes.length).toBe(14);
       expect(afterDelete.edges).toEqual(afterForced.edges);
@@ -538,7 +558,7 @@ describe("Graph & Related REST endpoints", () => {
         );
       }) as typeof fetch;
 
-      const result = await reindexCardEmbeddings(db, { env: {}, fetchFn: deletingFetch });
+      const result = await reindexCardEmbeddings(db, { embedder: lmStudioEmbedder(db, deletingFetch) });
       expect(result.backend).toBe("lmstudio");
       expect(result.totalCards).toBe(2);
       expect(result.indexedCards).toBe(2);
@@ -553,7 +573,7 @@ describe("Graph & Related REST endpoints", () => {
     }
   });
 
-  test("LM Studio same-dimension model swap rebuilds uniformly, and resolved model preserves partial reuse", async () => {
+  test("rebuilds uniformly when the vector length or embedding model changes, and otherwise reuses vectors", async () => {
     const db = openDb(":memory:");
     try {
       upsertDeck(db, {
@@ -564,78 +584,59 @@ describe("Graph & Related REST endpoints", () => {
           { domain_slug: "systems", term: "Card Three", short_definition: "Storage logs" },
         ],
       });
-
       writeSavedLmStudioConfig(db, {
         enabled: true,
         baseUrl: "http://127.0.0.1:1234/v1",
-        defaultModel: "alias-embed",
+        defaultModel: "qwen-chat-model",
       });
 
-      let currentBackendModel = "resolved-model-A";
-      const batchSizes: number[] = [];
-
-      const dynamicFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      let vector = [1, 0, 0];
+      const requests: Array<{ model: string; size: number }> = [];
+      const fetchFn = (async (_input: RequestInfo | URL, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body ?? "{}")) as { model: string; input: string[] };
-        batchSizes.push(body.input.length);
-        const vec =
-          currentBackendModel === "resolved-model-A" ? [1, 0, 0] : [0, 1, 0];
-        return new Response(
-          JSON.stringify({
-            model: currentBackendModel,
-            data: body.input.map((_t, idx) => ({ index: idx, embedding: vec })),
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
+        requests.push({ model: body.model, size: body.input.length });
+        return Response.json({
+          data: body.input.map((_t, index) => ({ index, embedding: vector })),
+        });
       }) as typeof fetch;
+      const editFirstCard = (definition: string) =>
+        db
+          .prepare("UPDATE cards SET short_definition = ? WHERE term = 'Card One'")
+          .run(definition);
 
-      // 1. Initial index with resolved-model-A (3 cards).
-      const r1 = await reindexCardEmbeddings(db, { env: {}, fetchFn: dynamicFetch, force: true });
-      expect(r1.model).toBe("resolved-model-A");
-      expect(batchSizes).toEqual([3]);
+      const embedder = lmStudioEmbedder(db, fetchFn);
+      await reindexCardEmbeddings(db, { embedder, force: true });
 
-      // 2. Edit 1 card under the SAME model -> partial reuse embeds ONLY 1 card!
-      const c1 = db.query<{ id: number }, []>("SELECT id FROM cards ORDER BY id ASC LIMIT 1").get()!;
-      db.prepare("UPDATE cards SET short_definition = ? WHERE id = ?").run(
-        "Updated distributed queues",
-        c1.id,
-      );
-      const r2 = await reindexCardEmbeddings(db, { env: {}, fetchFn: dynamicFetch, force: false });
-      expect(r2.indexedCards).toBe(1);
-      expect(r2.reusedCards).toBe(2);
-      expect(batchSizes).toEqual([3, 1]);
+      // Same Embedding Space: only the edited card is embedded again.
+      editFirstCard("Updated distributed queues");
+      const partial = await reindexCardEmbeddings(db, { embedder, force: false });
+      expect([partial.indexedCards, partial.reusedCards]).toEqual([1, 2]);
 
-      // 3. Backend silently swaps alias-embed from resolved-model-A -> resolved-model-B (same 3D!)
-      //    Edit 1 card -> must detect model mismatch and rebuild ALL 3 cards cleanly (never mixing vectors!).
-      currentBackendModel = "resolved-model-B";
-      db.prepare("UPDATE cards SET short_definition = ? WHERE id = ?").run(
-        "Second update triggering model swap detection",
-        c1.id,
-      );
-      const r3 = await reindexCardEmbeddings(db, { env: {}, fetchFn: dynamicFetch, force: false });
-      expect(r3.model).toBe("resolved-model-B");
-      expect(r3.indexedCards).toBe(3);
-      expect(r3.reusedCards).toBe(0);
-      expect(batchSizes).toEqual([3, 1, 1, 3]);
+      // The server returns another vector length: rebuild all 3 cards instead of mixing.
+      vector = [0, 1, 0, 0];
+      editFirstCard("Second update");
+      const resized = await reindexCardEmbeddings(db, { embedder, force: false });
+      expect([resized.indexedCards, resized.reusedCards, resized.dimensions]).toEqual([3, 0, 4]);
 
-      const storedRows = db
-        .query<{ model: string; vector_json: string }, []>(
-          "SELECT model, vector_json FROM card_embeddings",
+      // Another embedding model of the same length invalidates the index even with force: false.
+      const other = lmStudioEmbedder(db, fetchFn, "other-embedding");
+      const swapped = await reindexCardEmbeddings(db, { embedder: other, force: false });
+      expect(swapped.model).toBe("other-embedding");
+      expect([swapped.indexedCards, swapped.reusedCards]).toEqual([3, 0]);
+
+      expect(requests).toEqual([
+        { model: QWEN_EMBEDDING, size: 3 },
+        { model: QWEN_EMBEDDING, size: 1 },
+        { model: QWEN_EMBEDDING, size: 1 },
+        { model: QWEN_EMBEDDING, size: 3 },
+        { model: "other-embedding", size: 3 },
+      ]);
+      const spaces = db
+        .query<{ model: string; dimensions: number }, []>(
+          "SELECT DISTINCT model, dimensions FROM card_embeddings",
         )
         .all();
-      expect(storedRows.every((r) => r.model === "resolved-model-B")).toBe(true);
-      expect(storedRows.every((r) => r.vector_json === "[0,1,0]")).toBe(true);
-
-      // 4. Changing configured defaultModel in settings invalidates cache even with force: false.
-      writeSavedLmStudioConfig(db, {
-        enabled: true,
-        baseUrl: "http://127.0.0.1:1234/v1",
-        defaultModel: "explicit-model-C",
-      });
-      currentBackendModel = "explicit-model-C";
-      const r4 = await reindexCardEmbeddings(db, { env: {}, fetchFn: dynamicFetch, force: false });
-      expect(r4.model).toBe("explicit-model-C");
-      expect(r4.indexedCards).toBe(3);
-      expect(r4.reusedCards).toBe(0);
+      expect(spaces).toEqual([{ model: "other-embedding", dimensions: 4 }]);
     } finally {
       db.close();
     }
@@ -657,7 +658,7 @@ describe("Graph & Related REST endpoints", () => {
 
     const app = createApp(
       { VOKA_DB_PATH: ":memory:", LMSTUDIO_EMBEDDING_MODEL: "override-embed" },
-      { db, autoSeed: false, embeddingFetch: countingFetch },
+      { db, autoSeed: false, lmstudioFetch: countingFetch },
     );
 
     try {
@@ -711,7 +712,7 @@ describe("Graph & Related REST endpoints", () => {
         ],
       });
 
-      const isolatedGraph = await getConceptGraph(db, { minSimilarity: 0.01 }, { env: {} });
+      const isolatedGraph = await getConceptGraph(db, { minSimilarity: 0.01 });
       expect(isolatedGraph.nodes.length).toBe(2);
       // Zero shared features must yield 0 edges (no false hash collisions).
       expect(isolatedGraph.edges.length).toBe(0);
@@ -743,7 +744,6 @@ describe("Graph & Related REST endpoints", () => {
       const boundedGraph = await getConceptGraph(
         db,
         { minSimilarity: 0.05, limit: 20 },
-        { env: {} },
       );
       expect(boundedGraph.edges.length).toBe(20);
       // Both alpha and beta clusters must retain connected nodes (neither cluster starved).
@@ -810,7 +810,7 @@ describe("Graph & Related REST endpoints", () => {
         );
       }) as typeof fetch;
 
-      const res = await reindexCardEmbeddings(db, { env: {}, fetchFn: mutatingFetch, force: true });
+      const res = await reindexCardEmbeddings(db, { embedder: lmStudioEmbedder(db, mutatingFetch), force: true });
       expect(callNum).toBe(2);
       expect(res.totalCards).toBe(3);
       expect(res.indexedCards).toBe(3);
@@ -863,18 +863,15 @@ describe("Graph & Related REST endpoints", () => {
         }) as typeof fetch;
 
       const p1 = reindexCardEmbeddings(db, {
-        env: {},
-        fetchFn: delayedFetch("model-1", 40, [1, 0, 0]),
+        embedder: lmStudioEmbedder(db, delayedFetch("model-1", 40, [1, 0, 0]), "model-1"),
         force: true,
       });
       const p2 = reindexCardEmbeddings(db, {
-        env: {},
-        fetchFn: delayedFetch("model-2", 25, [0, 1, 0]),
+        embedder: lmStudioEmbedder(db, delayedFetch("model-2", 25, [0, 1, 0]), "model-2"),
         force: true,
       });
       const p3 = reindexCardEmbeddings(db, {
-        env: {},
-        fetchFn: delayedFetch("model-3", 5, [0, 0, 1]),
+        embedder: lmStudioEmbedder(db, delayedFetch("model-3", 5, [0, 0, 1]), "model-3"),
         force: true,
       });
 
@@ -914,7 +911,7 @@ describe("Graph & Related REST endpoints", () => {
     try {
       let threw = false;
       try {
-        await getConceptGraph(db, {}, { env: {} });
+        await getConceptGraph(db, {});
       } catch {
         threw = true;
       }

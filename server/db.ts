@@ -82,7 +82,8 @@ export interface CurationRunRow {
   ran_at: string;
 }
 
-export type EmbeddingBackend = "lmstudio" | "local-semantic";
+/** Provider ID that produced the vectors, or `"local-semantic"` for the built-in TF-IDF fallback. */
+export type EmbeddingBackend = string;
 
 export interface CardEmbeddingRow {
   card_id: number;
@@ -227,6 +228,19 @@ export function normalizeTags(tags: unknown, tagsJson?: unknown): string[] {
   return [];
 }
 
+const CARD_EMBEDDINGS_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS card_embeddings (
+  card_id INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+  backend TEXT NOT NULL,
+  model TEXT NOT NULL,
+  dimensions INTEGER NOT NULL CHECK (dimensions > 0),
+  vector_json TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);`;
+const CARD_EMBEDDINGS_INDEX_SQL =
+  "CREATE INDEX IF NOT EXISTS idx_card_embeddings_backend ON card_embeddings(backend);";
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS domains (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -307,15 +321,7 @@ CREATE TABLE IF NOT EXISTS ai_disabled_models (
   PRIMARY KEY (provider, model)
 );
 
-CREATE TABLE IF NOT EXISTS card_embeddings (
-  card_id INTEGER PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
-  backend TEXT NOT NULL CHECK (backend IN ('lmstudio', 'local-semantic')),
-  model TEXT NOT NULL,
-  dimensions INTEGER NOT NULL CHECK (dimensions > 0),
-  vector_json TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
+${CARD_EMBEDDINGS_TABLE_SQL}
 
 CREATE TABLE IF NOT EXISTS recall_attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -338,9 +344,55 @@ CREATE INDEX IF NOT EXISTS idx_cards_state_due ON cards(state, due_at);
 CREATE INDEX IF NOT EXISTS idx_review_logs_card_id ON review_logs(card_id);
 CREATE INDEX IF NOT EXISTS idx_review_logs_reviewed_at ON review_logs(reviewed_at);
 CREATE INDEX IF NOT EXISTS idx_curation_runs_ran_at ON curation_runs(ran_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_card_embeddings_backend ON card_embeddings(backend);
+${CARD_EMBEDDINGS_INDEX_SQL}
 CREATE INDEX IF NOT EXISTS idx_recall_attempts_card_created ON recall_attempts(card_id, created_at DESC, id DESC);
 `;
+
+/**
+ * Rebuilds a `card_embeddings` table created before Voka supported embedding providers other than
+ * LM Studio. SQLite cannot drop its old `CHECK (backend IN (...))` in place, so rows are copied over.
+ */
+function migrateEmbeddingBackendCheck(db: Database): void {
+  const isLegacy = () =>
+    db
+      .query<{ sql: string }, []>(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'card_embeddings'",
+      )
+      .get()
+      ?.sql.includes("backend IN (") ?? false;
+  if (!isLegacy()) return;
+
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    // Another process may have migrated while this one waited for the write lock.
+    if (isLegacy()) {
+      // One statement per call: Bun does not throw when an earlier statement of a batch fails,
+      // which would drop the old table after a failed copy.
+      for (const sql of [
+        "DROP INDEX IF EXISTS idx_card_embeddings_backend",
+        "ALTER TABLE card_embeddings RENAME TO card_embeddings_legacy",
+        CARD_EMBEDDINGS_TABLE_SQL,
+        // Skip vectors of deleted cards, which would violate the foreign key.
+        `INSERT INTO card_embeddings (card_id, backend, model, dimensions, vector_json, content_hash, updated_at)
+          SELECT card_id, backend, model, dimensions, vector_json, content_hash, updated_at
+          FROM card_embeddings_legacy
+          WHERE card_id IN (SELECT id FROM cards)`,
+        "DROP TABLE card_embeddings_legacy",
+        CARD_EMBEDDINGS_INDEX_SQL,
+      ]) {
+        db.run(sql);
+      }
+    }
+    db.exec("COMMIT;");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK;");
+    } catch {
+      // SQLite may have rolled back already; report the original error.
+    }
+    throw err;
+  }
+}
 
 /**
  * Opens a Voka SQLite database, enables WAL mode and foreign keys,
@@ -354,11 +406,17 @@ export function openDb(path?: string): Database {
   }
 
   const db = new Database(dbPath, { create: true });
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec("PRAGMA busy_timeout = 5000;");
-  db.exec(SCHEMA_SQL);
-  return db;
+  try {
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec("PRAGMA foreign_keys = ON;");
+    db.exec("PRAGMA busy_timeout = 5000;");
+    migrateEmbeddingBackendCheck(db);
+    db.exec(SCHEMA_SQL);
+    return db;
+  } catch (err) {
+    db.close();
+    throw err;
+  }
 }
 
 /** Removes any cached embedding vector for a card so it is recomputed on next read or reindex. */

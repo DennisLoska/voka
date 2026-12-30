@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Hono-4.x-E36002?style=flat-square&logo=hono&logoColor=white" alt="Hono 4.x" />
   <img src="https://img.shields.io/badge/SQLite-bun%3Asqlite-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite (bun:sqlite)" />
   <img src="https://img.shields.io/badge/FSRS--5-Spaced%20Repetition-6366F1?style=flat-square" alt="FSRS-5 Spaced Repetition" />
-  <a href="https://pelen.dev"><img src="https://img.shields.io/badge/%40pelen%2Fkit-0.11.2-0EA5E9?style=flat-square" alt="@pelen/kit 0.11.2" /></a>
+  <a href="https://pelen.dev"><img src="https://img.shields.io/badge/%40pelen%2Fkit-0.12.0-0EA5E9?style=flat-square" alt="@pelen/kit 0.12.0" /></a>
   <img src="https://img.shields.io/badge/Biome-lint-60A5FA?style=flat-square&logo=biome&logoColor=white" alt="Biome lint" />
 </p>
 
@@ -95,7 +95,7 @@ Every graded recall attempt is persisted in SQLite and surfaced in the slide-ove
 
 ### Semantic Concept Graph & Cross-Domain Bridges
 
-Explore how your concepts cluster and connect across domains using LM Studio `/v1/embeddings` with an automatic local semantic TF-IDF fallback. Inspect similarity edges, highlight cross-domain bridges, jump directly from related cards into the graph, or reindex embeddings on demand.
+Explore how your concepts cluster and connect across domains using an LM Studio, OpenAI, or Google Gemini embedding model, with an automatic local semantic TF-IDF fallback. Inspect similarity edges, highlight cross-domain bridges, jump directly from related cards into the graph, or reindex embeddings on demand.
 
 ![Voka desktop semantic concept graph in dark mode](docs/assets/concept-graph-desktop-dark.png)
 
@@ -121,7 +121,7 @@ Track your daily streak, review activity across selectable presets or custom dat
 
 ### Ordered Settings & Multi-Provider AI Control
 
-Manage study behavior and AI routing from the structured **Settings** view: **Study Preferences** (default card flip direction), **Deck & Database Summary**, **Active AI Model**, **AI Providers** (with a SQLite-persisted local LM Studio endpoint form), **Model Override**, **Fallback Ladder**, and **Model Manager**. Light and dark themes are controlled solely via the `<ThemeSwitcher>` in the header.
+Manage study behavior and AI routing from the structured **Settings** view: **Study Preferences** (default card flip direction), **Deck & Database Summary**, **AI Providers** (with a SQLite-persisted local LM Studio endpoint form), one card each for the **Chat model** and the **Embedding model** (each with its own fallback ladder), **Models**, and **Voice & Speech-to-Text**. Changing the embedding model re-indexes every card. Light and dark themes are controlled solely via the `<ThemeSwitcher>` in the header.
 
 ### Mobile-First Study Experience
 
@@ -167,6 +167,7 @@ Keep personal decks and live databases inside the gitignored `data/` directory s
 | `VOKA_HOST` / `HOST` | `0.0.0.0` | HTTP bind address (`127.0.0.1` for local-only, `0.0.0.0` for LAN/Tailscale) |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENCODE_API_KEY` / `GEMINI_API_KEY` (`GOOGLE_API_KEY`) | *(unset)* | Optional server-side AI provider keys (app runs in Offline Mode when none are set) |
 | `LMSTUDIO_BASE_URL` / `LMSTUDIO_MODEL` | `http://127.0.0.1:1234/v1` / `local-model` | Optional local LM Studio endpoint and model (also configurable in Settings) |
+| `LMSTUDIO_EMBEDDING_MODEL` | `text-embedding-qwen3-embedding-8b` | Default LM Studio embedding model. Without LM Studio, a configured OpenAI or Gemini key provides the default embedding model, unless you saved an embedding ladder |
 | `VOKA_LMSTUDIO_ALLOW_REMOTE` | `0` | Set to `1` to allow non-loopback LM Studio hosts (loopback-only by default) |
 
 To bring your own deck or upsert a freshly curated batch without losing any FSRS review history:
@@ -213,12 +214,13 @@ flowchart LR
 | `POST /api/review/answer` | Submit FSRS rating (`1` Again, `2` Hard, `3` Good, `4` Easy) |
 | `GET /api/stats` | Due counts, reviewed today, daily streak, custom-range activity, domain mastery, paginated curation runs |
 | `GET /api/graph` | Fetch semantic concept graph nodes, similarity edges, and domain clusters |
-| `POST /api/graph/reindex` | Recompute cached card embeddings via LM Studio or local semantic TF-IDF fallback |
+| `GET /api/graph/status` | Report whether a card re-index is queued, running, or waiting to retry |
+| `POST /api/graph/reindex` | Recompute cached card embeddings via the embedding ladder or local semantic TF-IDF fallback |
 | `POST /api/curate/upsert` | Idempotent batch upsert of domains and cards (preserves FSRS state) |
 | `POST /api/chat` / `GET /api/chat/sessions` | Stream general AI Chat SSE replies with session management and `get_card_recall_history` tool support |
 | `POST /api/tutor/chat?cardId=<id>` | Stream card-anchored AI Tutor SSE replies bound to the specified card |
 | `GET /api/ai/runtime` / `PUT /api/ai/runtime` | Read multi-provider status and persist validated LM Studio endpoint config in SQLite |
-| `GET /api/ai/settings` / `PUT /api/ai/settings` (+ `/ladder`, `/models`) | Read and update SQLite-persisted fallback ladder, disabled models, and model override |
+| `GET /api/ai/settings` / `PUT /api/ai/settings` (+ `/ladder`, `/models`, `/voice`, `/capabilities`) | Read and update SQLite-persisted chat and embedding fallback ladders, voice override, disabled models, and model override |
 
 ---
 

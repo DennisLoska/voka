@@ -1,5 +1,13 @@
 import type { Database } from "bun:sqlite";
-import { PelenError, memoryCooldownStore, type Router } from "@pelen/kit/ai";
+import {
+  PelenError,
+  memoryCooldownStore,
+  type CapabilitySettings,
+  type Route,
+  type Router,
+  type RouterCapabilitySettings,
+  type TextEmbedder,
+} from "@pelen/kit/ai";
 import { CHAT_PROTOCOL_HEADER, CHAT_PROTOCOL_VERSION } from "@pelen/kit/chat";
 import {
   createAiSettingsService,
@@ -8,6 +16,7 @@ import {
   memoryAttachmentStore,
   memorySessionStore,
   type AiChatRouting,
+  type AiLadderStore,
 } from "@pelen/kit/chat/server";
 import {
   aiSettingsFeature,
@@ -16,6 +25,7 @@ import {
 } from "@pelen/kit/server";
 import { Hono, type Context } from "hono";
 import {
+  EMBEDDING_LADDER_SCOPE,
   createSqliteAiLadderStore,
   createSqliteDisabledModelStore,
   createSqliteModelOverrideStore,
@@ -32,6 +42,7 @@ import {
   seedFromFileIfEmpty,
   type CardWithDomainRow,
 } from "./db.ts";
+import { scheduleCardReindex, type CardEmbedder, type EmbeddingServiceOptions } from "./embeddings.ts";
 import {
   ACTIVE_RECALL_GRADE_SCHEMA,
   MAX_EXPLANATION_CHARS,
@@ -64,13 +75,13 @@ export interface CreateAppOptions {
   seedPath?: string;
   now?: () => Date;
   /** Optional custom Router override (primarily for tests). */
-  router?: Router;
+  router?: Router & TextEmbedder;
   /** Optional mode override when supplying a custom `router`. */
   mode?: AppMode;
-  /** Optional fetch override for LM Studio embedding requests (primarily for tests). */
-  embeddingFetch?: typeof fetch;
-  /** Optional timeout override for LM Studio embedding requests (primarily for tests). */
-  lmstudioTimeoutMs?: number;
+  /** Optional fetch override for every LM Studio request (primarily for tests). */
+  lmstudioFetch?: typeof fetch;
+  /** Delay before a failed background reindex runs again (primarily for tests). */
+  reindexRetryMs?: number;
 }
 
 interface TutorContext {
@@ -79,7 +90,8 @@ interface TutorContext {
 }
 
 interface ActiveRouterSnapshot {
-  router: Router;
+  router: Router & TextEmbedder;
+  embeddingRoutes: readonly Route[];
   mode: AppMode;
   providers: ProviderSummary[];
   lmstudio: EffectiveLmStudioConfig;
@@ -203,9 +215,26 @@ function parseCardId(raw: string | undefined): number | null {
  * and `createChatEngine` keep persistent session locks and cooldowns when LM Studio
  * runtime settings change.
  */
-function createDelegatingRouter(getCurrent: () => Router): Router {
+function createDelegatingRouter(
+  getCurrent: () => Router & TextEmbedder,
+): Router & TextEmbedder {
   const initial = getCurrent();
+  const delegateCapability = (name: keyof RouterCapabilitySettings): CapabilitySettings => {
+    const settings = () => {
+      const current = getCurrent().capabilitySettings;
+      if (!current) {
+        throw new Error("Router does not support capability settings");
+      }
+      return current[name];
+    };
+    return {
+      status: (opts) => settings().status(opts),
+      validateRoutes: (routes) => settings().validateRoutes(routes),
+      listProviderModels: (provider, opts) => settings().listProviderModels(provider, opts),
+    };
+  };
   return {
+    embed: (req) => getCurrent().embed(req),
     complete: (req) => getCurrent().complete(req),
     stream: (req) => getCurrent().stream(req),
     completeObject: (req) => getCurrent().completeObject(req),
@@ -229,6 +258,15 @@ function createDelegatingRouter(getCurrent: () => Router): Router {
               }
               return settings.listProviderModels(provider, opts);
             },
+          },
+        }
+      : {}),
+    ...(initial.capabilitySettings
+      ? {
+          capabilitySettings: {
+            embedding: delegateCapability("embedding"),
+            image: delegateCapability("image"),
+            transcription: delegateCapability("transcription"),
           },
         }
       : {}),
@@ -287,6 +325,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       const summary = createRouter(env, { lmstudio, cooldowns });
       return {
         router: options.router,
+        embeddingRoutes: summary.embeddingRoutes,
         mode: options.mode ?? "live",
         providers: summary.providers,
         lmstudio,
@@ -296,9 +335,14 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       };
     }
 
-    const created = createRouter(env, { lmstudio, cooldowns });
+    const created = createRouter(env, {
+      lmstudio,
+      cooldowns,
+      ...(options.lmstudioFetch ? { lmstudioFetch: options.lmstudioFetch } : {}),
+    });
     return {
       router: created.router,
+      embeddingRoutes: created.embeddingRoutes,
       mode: created.mode,
       providers: created.providers,
       lmstudio: created.lmstudio,
@@ -365,6 +409,20 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
     return active.router;
   });
 
+  const savedEmbeddingLadder = createSqliteAiLadderStore(db, {
+    scope: EMBEDDING_LADDER_SCOPE,
+    now: getNow,
+  });
+  /** Rebuilds the card index after a save when the ladder now uses another Embedding Space. */
+  const embeddingLadderStore: AiLadderStore = {
+    read: (ctx) => savedEmbeddingLadder.read(ctx),
+    async compareAndSet(ctx, input) {
+      const result = await savedEmbeddingLadder.compareAndSet(ctx, input);
+      if (result.ok) scheduleCardReindex(db, embeddingOptions);
+      return result;
+    },
+  };
+
   const generalRecallHistoryTool = createGetCardRecallHistoryTool<undefined>(db);
 
   const pelen = createPelenServer({
@@ -400,20 +458,53 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
             },
           }
         : {}),
+      ...(delegatingRouter.capabilitySettings
+        ? { capabilities: { embedding: { store: embeddingLadderStore } } }
+        : {}),
       getOverride: () => getValidOverride(),
       setOverride: (_ctx, override) => overrideStore.setOverride(override),
       now: getNow,
     }),
   });
 
-  const tutorRoutingService = createAiSettingsService({
+  /** Resolves the saved chat and embedding ladders for requests outside the Pelen chat routes. */
+  const routingService = createAiSettingsService({
     router: delegatingRouter,
+    ...(delegatingRouter.capabilitySettings
+      ? { capabilityLadders: { embedding: embeddingLadderStore } }
+      : {}),
     ...(delegatingRouter.ladderSettings ? { ladderStore } : {}),
     ...(delegatingRouter.modelSettings ? { disabledModelStore } : {}),
     getOverride: () => getValidOverride(),
     setOverride: (_ctx, override) => overrideStore.setOverride(override),
     now: getNow,
   });
+
+  const cardEmbedder: CardEmbedder = {
+    async resolveRoutes() {
+      refreshIfOpenCodeAuthChanged();
+      const saved = await routingService.capabilities?.resolveRoutes(undefined, "embedding");
+      // A saved ladder whose provider is gone must not send card text to another provider: the user
+      // may have picked a local model on purpose. Voka then uses local semantic vectors.
+      const hasSavedLadder = (await savedEmbeddingLadder.read(undefined)).routes !== null;
+      // An injected Router owns its default ladder and provider IDs.
+      if (options.router) {
+        if (saved || hasSavedLadder) return saved ?? [];
+        return (await options.router.capabilitySettings?.embedding.status())?.routes ?? [];
+      }
+      const ladder = saved ?? (hasSavedLadder ? [] : active.embeddingRoutes);
+      return ladder.filter((route) =>
+        active.providers.some((provider) => provider.id === route.provider && provider.configured),
+      );
+    },
+    embed: (request) => delegatingRouter.embed(request),
+  };
+
+  const embeddingOptions: EmbeddingServiceOptions = {
+    embedder: cardEmbedder,
+    now: getNow,
+    ...(options.reindexRetryMs !== undefined ? { retryDelayMs: options.reindexRetryMs } : {}),
+  };
 
   const tutorEngine = createChatEngine<TutorContext>({
     router: delegatingRouter,
@@ -428,8 +519,8 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
     ],
     resolveRouting: async () => {
       refreshIfOpenCodeAuthChanged();
-      if (tutorRoutingService.ladder) {
-        return tutorRoutingService.ladder.resolveRouting(undefined);
+      if (routingService.ladder) {
+        return routingService.ladder.resolveRouting(undefined);
       }
       const override = getValidOverride();
       return override ? { override } : {};
@@ -493,6 +584,10 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       ) {
         overrideStore.setOverride(null);
       }
+
+      // Another endpoint or, once LM Studio is off, another provider may now be the default embedder.
+      // This keeps an index that is still valid, and stops new reads from joining one on the old endpoint.
+      scheduleCardReindex(db, embeddingOptions);
 
       const currentVoiceOverride = voiceOverrideStore.getOverride();
       if (
@@ -590,8 +685,8 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
         // any persisted live-provider ladder or override left over in SQLite.
         routeSelection = { provider: "offline", model: "offline" };
       } else {
-        const routing: AiChatRouting = tutorRoutingService.ladder
-          ? await tutorRoutingService.ladder.resolveRouting(undefined)
+        const routing: AiChatRouting = routingService.ladder
+          ? await routingService.ladder.resolveRouting(undefined)
           : (() => {
               const override = getValidOverride();
               return override ? { override } : {};
@@ -732,11 +827,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
     "/api",
     createVocaRoutes(db, {
       now: getNow,
-      env,
-      ...(options.embeddingFetch ? { embeddingFetch: options.embeddingFetch } : {}),
-      ...(options.lmstudioTimeoutMs !== undefined
-        ? { lmstudioTimeoutMs: options.lmstudioTimeoutMs }
-        : {}),
+      embedding: embeddingOptions,
     }),
   );
   app.all("/api/*", (c) => pelen(c.req.raw));

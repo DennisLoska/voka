@@ -17,7 +17,9 @@ import {
 import {
   getConceptGraph,
   getRelatedCards,
+  isReindexPending,
   reindexCardEmbeddings,
+  type EmbeddingServiceOptions,
 } from "../embeddings.ts";
 import {
   MASTERED_STABILITY_DAYS,
@@ -131,9 +133,8 @@ const MS_PER_UTC_DAY = 86_400_000;
 
 export interface VokaRoutesOptions {
   now?: () => Date;
-  env?: Record<string, string | undefined>;
-  embeddingFetch?: typeof fetch;
-  lmstudioTimeoutMs?: number;
+  /** Embedding access for the concept graph; omit to use only local semantic vectors. */
+  embedding?: EmbeddingServiceOptions;
 }
 
 const CARD_WITH_DOMAIN_SELECT = `
@@ -560,12 +561,7 @@ function getCardById(db: Database, id: number): CardWithDomainRow | null {
 export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}): Hono {
   const app = new Hono();
   const getNow = options.now ?? (() => new Date());
-  const embeddingOptions = {
-    env: options.env ?? process.env,
-    now: getNow,
-    ...(options.embeddingFetch ? { fetchFn: options.embeddingFetch } : {}),
-    ...(options.lmstudioTimeoutMs !== undefined ? { lmstudioTimeoutMs: options.lmstudioTimeoutMs } : {}),
-  };
+  const embeddingOptions = options.embedding ?? { now: getNow };
 
   const checkSameOriginRead = (c: Context): Response | null => {
     const secFetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
@@ -1397,6 +1393,14 @@ export function createVocaRoutes(db: Database, options: VokaRoutesOptions = {}):
     );
     c.header("cache-control", "no-store");
     return c.json(graph);
+  });
+
+  // GET /api/graph/status: lets an open graph wait for a re-index without rebuilding the graph.
+  app.get("/graph/status", (c) => {
+    const originErr = checkSameOriginRead(c);
+    if (originErr) return originErr;
+    c.header("cache-control", "no-store");
+    return c.json({ reindexing: isReindexPending(db) });
   });
 
   // POST /api/graph/reindex

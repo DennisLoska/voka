@@ -998,6 +998,42 @@ async function fetchCardDefinitionByTerm(baseUrl: string, term: string): Promise
   return `${match.shortDefinition} ${match.paraphraseTrigger}`.trim();
 }
 
+/**
+ * Loopback stand-in for LM Studio. It lists one embedding model and answers embedding requests with
+ * HTTP 400: unlike a refused connection, that never starts a cooldown, so the route stays "ready" on
+ * every Bun version, and the graph keeps its local index.
+ */
+function startFakeLmStudio(): { baseUrl: string; stop: () => Promise<void> } {
+  const model = "text-embedding-qwen3-embedding-8b";
+  const { Bun: bun } = globalThis as unknown as {
+    Bun: {
+      serve(options: {
+        hostname: string;
+        port: number;
+        fetch: (req: Request) => Response;
+      }): { port: number; stop(closeActiveConnections?: boolean): void | Promise<void> };
+    };
+  };
+  const instance = bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) => {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/api/v1/models") {
+        return Response.json({ models: [{ key: model, type: "embedding", loaded_instances: [] }] });
+      }
+      if (pathname === "/v1/models") return Response.json({ data: [{ id: model }] });
+      return Response.json({ error: { message: "not available" } }, { status: 400 });
+    },
+  });
+  return {
+    baseUrl: `http://127.0.0.1:${instance.port}/v1`,
+    stop: async () => {
+      await instance.stop(true);
+    },
+  };
+}
+
 export async function runVisualVerification(
   options: {
     repoRoot?: string;
@@ -1015,6 +1051,7 @@ export async function runVisualVerification(
     forceBuild: options.forceBuild,
   });
 
+  const fakeLmStudio = startFakeLmStudio();
   let denseServer: Awaited<ReturnType<typeof startVerifyServer>> | null = null;
   let browser: Browser | null = null;
   const checks: VisualCheckRecord[] = [];
@@ -1026,6 +1063,7 @@ export async function runVisualVerification(
       try {
         await denseServer?.stop();
       } finally {
+        await fakeLmStudio.stop();
         await server.stop();
       }
     }
@@ -4493,24 +4531,14 @@ export async function runVisualVerification(
             await navigateToRoute(page, viewport, "Settings");
             await page.locator('h1:has-text("Settings")').waitFor({ state: "visible" });
             await page.getByText("Total Cards").waitFor({ state: "visible" });
-            await page.getByRole("heading", { name: "Active AI Model", level: 3 }).waitFor({
-              state: "visible",
-            });
             await page
               .getByRole("heading", { name: "AI Providers & Local Endpoint", level: 3 })
               .waitFor({ state: "visible" });
-            await page.getByRole("heading", { name: "Model override", level: 3 }).waitFor({
-              state: "visible",
-            });
-            await page.getByRole("heading", { name: "Fallback ladder", level: 3 }).waitFor({
-              state: "visible",
-            });
-            await page.getByRole("heading", { name: "Models", level: 3 }).waitFor({
-              state: "visible",
-            });
-            await page.getByRole("heading", { name: "Chat", level: 3 }).waitFor({
-              state: "visible",
-            });
+            for (const name of ["Chat model", "Embedding model", "Models", "Chat"]) {
+              await page.getByRole("heading", { name, level: 3, exact: true }).waitFor({
+                state: "visible",
+              });
+            }
             await page.getByRole("heading", { name: "Voice & Speech-to-Text", level: 3 }).waitFor({
               state: "visible",
             });
@@ -4523,10 +4551,9 @@ export async function runVisualVerification(
           const expectedCardOrder = [
             "Study Preferences",
             "Deck & Database Summary",
-            "Active AI Model",
             "AI Providers & Local Endpoint",
-            "Model override",
-            "Fallback ladder",
+            "Chat model",
+            "Embedding model",
             "Models",
             "Chat",
             "Voice & Speech-to-Text",
@@ -4629,7 +4656,37 @@ export async function runVisualVerification(
 
           // End-to-end mouse interaction on Fallback Ladder model dropdown
           // (verifies upstream @pelen/kit@0.11.0 drag-capture fix for portaled Kobalte Select).
-          const ladderCombobox = page
+          const settingsMain = page.locator("main");
+          const settingsCard = (title: string) =>
+            settingsMain
+              .getByRole("heading", { name: title, level: 3, exact: true })
+              .locator("xpath=ancestor::div[contains(@class,'rounded-')][1]");
+          const chatCard = settingsCard("Chat model");
+          const embeddingCard = settingsCard("Embedding model");
+
+          // The cards are taller than the viewport, so grow it to capture a whole card.
+          const settingsPage = page;
+          const screenshotCard = async (card: typeof chatCard, name: string) => {
+            await settingsPage.setViewportSize({ width: viewport.width, height: 2600 });
+            await waitForStableFrame(settingsPage);
+            await card.screenshot({ path: join(outDir, `${name}-${viewport.name}-${theme.name}.png`) });
+            await settingsPage.setViewportSize({ width: viewport.width, height: viewport.height });
+            await waitForStableFrame(settingsPage);
+          };
+
+          // Embedding capability card with its own ladder expanded.
+          await embeddingCard.getByRole("button", { name: "Embedding fallback ladder" }).click();
+          await waitForStableFrame(page);
+          const embeddingLayout = await measureLayoutMetrics(page);
+          const embeddingCardOverflow =
+            embeddingLayout.scrollWidth > embeddingLayout.innerWidth ||
+            embeddingLayout.overflowContainers.length > 0;
+          await screenshotCard(embeddingCard, "settings-embedding");
+          await chatCard.getByRole("button", { name: "Fallback ladder" }).click();
+          await waitForStableFrame(page);
+          await screenshotCard(chatCard, "settings-chat");
+
+          const ladderCombobox = chatCard
             .locator('button[role="combobox"][aria-label="Model for openai"]')
             .first();
           await ladderCombobox.scrollIntoViewIfNeeded();
@@ -4659,36 +4716,33 @@ export async function runVisualVerification(
             updatedLadderModel.length > 0 &&
             updatedLadderModel !== initialLadderModel;
 
-          const discardLadderBtn = page.getByRole("button", { name: "Discard changes" }).first();
+          const discardLadderBtn = chatCard.getByRole("button", { name: "Discard changes" }).first();
           if (await discardLadderBtn.isEnabled()) {
             await discardLadderBtn.click();
             await waitForStableFrame(page);
           }
 
-          // End-to-end live synchronization check between lower Model override card
-          // and upper Active AI Model card (no reload required).
-          const activeModelCard = page
-            .locator("main h3", { hasText: /^Active AI Model$/ })
-            .locator("xpath=ancestor::div[contains(@class,'rounded-')][1]");
+          // End-to-end check that the chat card's active route follows its own override
+          // and the LM Studio form (no reload required).
           let activeModelSyncedOnOverride = false;
           let activeModelSyncedOnReset = false;
           try {
-            const overrideOptionBtn = page
-              .locator("main ul button[aria-pressed]")
+            const overrideOptionBtn = chatCard
+              .locator("ul button[aria-pressed]")
               .filter({ hasText: "gpt-6.2-sol" })
               .first();
             await overrideOptionBtn.scrollIntoViewIfNeeded();
             await overrideOptionBtn.click();
-            const saveOverrideBtn = page.getByRole("button", { name: "Save Override" }).first();
+            const saveOverrideBtn = chatCard.getByRole("button", { name: "Save Override" }).first();
             await saveOverrideBtn.click();
-            await activeModelCard.getByText("Model Override").waitFor({ state: "visible" });
-            await activeModelCard.getByText("No active model").waitFor({ state: "visible" });
+            await chatCard.getByText("Model Override", { exact: true }).first().waitFor({ state: "visible" });
+            await chatCard.getByText("No ready chat route").waitFor({ state: "visible" });
             activeModelSyncedOnOverride = true;
 
-            const resetOverrideBtn = page.getByRole("button", { name: "Reset to Defaults" }).first();
+            const resetOverrideBtn = chatCard.getByRole("button", { name: "Reset to Defaults" }).first();
             await resetOverrideBtn.click();
-            await activeModelCard.getByText("Deployment Defaults").waitFor({ state: "visible" });
-            await activeModelCard.getByText("offline / offline").waitFor({ state: "visible" });
+            await chatCard.getByText("Deployment Defaults", { exact: true }).first().waitFor({ state: "visible" });
+            await chatCard.getByText("offline / offline").first().waitFor({ state: "visible" });
             activeModelSyncedOnReset = true;
           } finally {
             if (!activeModelSyncedOnReset) {
@@ -4696,25 +4750,33 @@ export async function runVisualVerification(
             }
           }
 
-          // End-to-end LM Studio toggle/save -> Active AI Model refresh -> disable/restore
+          // End-to-end LM Studio toggle/save -> capability cards refresh -> disable/restore
           // (confirms zero stale HTTP 400 /api/ai/settings/models?provider=offline requests).
           let lmStudioSyncedOnEnable = false;
           let lmStudioSyncedOnDisable = false;
           try {
             const lmToggle = page.getByRole("switch", { name: "Enable LM Studio endpoint" });
             const saveLmBtn = page.getByRole("button", { name: "Save LM Studio Settings" });
+            // Enabling the endpoint starts a background reindex, so never use a real LM Studio server.
+            await page.locator("#lmstudio-base-url").fill(fakeLmStudio.baseUrl);
             await lmToggle.scrollIntoViewIfNeeded();
             await lmToggle.click();
             await saveLmBtn.click();
-            await activeModelCard.getByText("lmstudio / local-model").waitFor({ state: "visible" });
+            await chatCard.getByText("lmstudio / local-model").first().waitFor({ state: "visible" });
+            // The chat default model must never become the embedding model.
+            await embeddingCard
+              .getByText("lmstudio / text-embedding-qwen3-embedding-8b")
+              .first()
+              .waitFor({ state: "visible" });
             await page.getByText("Live Mode").waitFor({ state: "visible" });
             await waitForStableFrame(page);
+            await screenshotCard(embeddingCard, "settings-embedding-lmstudio");
             lmStudioSyncedOnEnable = true;
 
             await lmToggle.scrollIntoViewIfNeeded();
             await lmToggle.click();
             await saveLmBtn.click();
-            await activeModelCard.getByText("offline / offline").waitFor({ state: "visible" });
+            await chatCard.getByText("offline / offline").first().waitFor({ state: "visible" });
             await page.getByText("Offline Mode").waitFor({ state: "visible" });
             await waitForStableFrame(page);
             lmStudioSyncedOnDisable = true;
@@ -4754,6 +4816,9 @@ export async function runVisualVerification(
               `Expected exactly 1 GET /api/ai/settings request on Settings load, got ${settingsGetRequests}`,
             );
           }
+          if (embeddingCardOverflow) {
+            settingsFailures.push("Embedding model card overflows with its ladder expanded");
+          }
           if (!ladderDropdownUpdated) {
             settingsFailures.push(
               `Fallback ladder model dropdown click did not update combobox (initial="${initialLadderModel}", clicked="${clickedOptionText}", updated="${updatedLadderModel}", options=${ladderOptionCount})`,
@@ -4761,12 +4826,12 @@ export async function runVisualVerification(
           }
           if (!activeModelSyncedOnOverride || !activeModelSyncedOnReset) {
             settingsFailures.push(
-              `Active AI Model card did not sync live across override save/reset (save=${activeModelSyncedOnOverride}, reset=${activeModelSyncedOnReset})`,
+              `Chat model card did not sync live across override save/reset (save=${activeModelSyncedOnOverride}, reset=${activeModelSyncedOnReset})`,
             );
           }
           if (!lmStudioSyncedOnEnable || !lmStudioSyncedOnDisable) {
             settingsFailures.push(
-              `Active AI Model card did not sync live across LM Studio enable/disable (enable=${lmStudioSyncedOnEnable}, disable=${lmStudioSyncedOnDisable})`,
+              `Chat model card did not sync live across LM Studio enable/disable (enable=${lmStudioSyncedOnEnable}, disable=${lmStudioSyncedOnDisable})`,
             );
           }
           if (!voiceModesVerified) {
@@ -4807,6 +4872,7 @@ export async function runVisualVerification(
               cardOrderMatches,
               cardTopsMonotonic,
               settingsGetRequests,
+              embeddingCardOverflow,
               ladderDropdownUpdated,
               activeModelSyncedOnOverride,
               activeModelSyncedOnReset,

@@ -12,6 +12,8 @@ export const DEFAULT_LMSTUDIO_BASE_URL = "http://127.0.0.1:1234/v1";
 export const DEFAULT_LMSTUDIO_MODEL = "local-model";
 
 const DEFAULT_SCOPE = "default";
+/** `ai_ladder` scope of the embedding ladder; the chat ladder uses the default scope. */
+export const EMBEDDING_LADDER_SCOPE = "embedding";
 const KEY_MODEL_OVERRIDE = "model_override";
 const KEY_VOICE_OVERRIDE = "voice_override";
 const KEY_LMSTUDIO = "lmstudio";

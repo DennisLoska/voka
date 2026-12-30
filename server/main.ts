@@ -8,8 +8,13 @@ interface BunServeRuntime {
     hostname: string;
     port: number;
     idleTimeout?: number;
-    fetch: (req: Request) => Response | Promise<Response>;
-  }): { port: number };
+    fetch: (req: Request, server: BunServer) => Response | Promise<Response>;
+  }): BunServer;
+}
+interface BunServer {
+  port: number;
+  /** Overrides `idleTimeout` for one request; `0` disables it. */
+  timeout(req: Request, seconds: number): void;
 }
 const runtime = globalThis as unknown as { Bun?: BunServeRuntime };
 if (!runtime.Bun) {
@@ -39,5 +44,16 @@ app.use("/*", serveStatic({ root: "./dist" }));
 app.get("*", serveStatic({ path: "./dist/index.html" }));
 
 // Bun's 10-second default idle timeout expires before the 15-second chat SSE heartbeat.
-const server = runtime.Bun.serve({ hostname, port, idleTimeout: 30, fetch: app.fetch });
+const server = runtime.Bun.serve({
+  hostname,
+  port,
+  idleTimeout: 30,
+  fetch(req, bunServer) {
+    // An explicit reindex sends nothing until every card is embedded, which can take minutes.
+    if (req.method === "POST" && new URL(req.url).pathname === "/api/graph/reindex") {
+      bunServer.timeout(req, 0);
+    }
+    return app.fetch(req, bunServer);
+  },
+});
 console.log(`voka listening on http://${hostname}:${server.port}`);

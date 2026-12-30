@@ -57,6 +57,8 @@ import { RelatedCardsSection } from "../components/RelatedCardsSection.tsx";
 import {
   fetchCardById,
   fetchConceptGraph,
+  fetchGraphStatus,
+  embeddingBackendLabel,
   reindexEmbeddings,
   type CardWithPreviewsDTO,
   type GraphEdgeDTO,
@@ -444,6 +446,9 @@ function CrossDomainBridgesList(props: CrossDomainBridgesListProps): JSX.Element
   );
 }
 
+/** How often an open graph checks whether a background re-index has finished. */
+const REINDEX_POLL_MS = 4_000;
+
 export function GraphView(props: GraphViewProps): JSX.Element {
   const [graph, setGraph] = createSignal<GraphResponseDTO | null>(null);
   const [loading, setLoading] = createSignal(true);
@@ -629,6 +634,44 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     }
   };
 
+  // Fetch with low floor and generous edge budget so dense 500-card decks stay rich client-side.
+  const fetchGraph = (signal: AbortSignal) =>
+    fetchConceptGraph({ minSimilarity: 0.05, limit: 1200 }, signal);
+
+  const applyGraph = (data: GraphResponseDTO, syncThreshold: boolean) => {
+    setGraph(data);
+    cancelZoomAnimation();
+    cancelPendingFocusTap();
+    // A poll can swap the graph during a drag or pinch, which would then restore the old camera.
+    activePointers.clear();
+    dragGesture = null;
+    pinchGesture = null;
+    setDragging(false);
+    setManualCamera(null);
+
+    if (syncThreshold || !initializedThreshold) {
+      const defaultPct = clamp(
+        Math.round((data.stats.defaultMinSimilarity * 100) / 5) * 5,
+        5,
+        85,
+      );
+      setMinSimPercent([defaultPct]);
+      initializedThreshold = true;
+    }
+
+    const initialFocus = props.initialFocusCardId;
+    if (initialFocus && data.nodes.some((n) => n.id === initialFocus)) {
+      setSelectedNodeId(initialFocus);
+      setFullscreenSidebarTab("selected");
+      props.onClearInitialFocus?.();
+    } else if (
+      selectedNodeId() !== null &&
+      !data.nodes.some((n) => n.id === selectedNodeId())
+    ) {
+      clearSelection();
+    }
+  };
+
   const loadGraph = async (syncThreshold = false) => {
     loadAbort?.abort();
     const controller = new AbortController();
@@ -637,38 +680,9 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     setLoading(true);
     setError(null);
     try {
-      // Fetch with low floor and generous edge budget so dense 500-card decks stay rich client-side.
-      const data = await fetchConceptGraph(
-        { minSimilarity: 0.05, limit: 1200 },
-        controller.signal,
-      );
+      const data = await fetchGraph(controller.signal);
       if (controller.signal.aborted) return;
-      setGraph(data);
-      cancelZoomAnimation();
-      cancelPendingFocusTap();
-      setManualCamera(null);
-
-      if (syncThreshold || !initializedThreshold) {
-        const defaultPct = clamp(
-          Math.round((data.stats.defaultMinSimilarity * 100) / 5) * 5,
-          5,
-          85,
-        );
-        setMinSimPercent([defaultPct]);
-        initializedThreshold = true;
-      }
-
-      const initialFocus = props.initialFocusCardId;
-      if (initialFocus && data.nodes.some((n) => n.id === initialFocus)) {
-        setSelectedNodeId(initialFocus);
-        setFullscreenSidebarTab("selected");
-        props.onClearInitialFocus?.();
-      } else if (
-        selectedNodeId() !== null &&
-        !data.nodes.some((n) => n.id === selectedNodeId())
-      ) {
-        clearSelection();
-      }
+      applyGraph(data, syncThreshold);
     } catch (err) {
       if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : "Failed to load concept graph");
@@ -678,6 +692,35 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       }
     }
   };
+
+  const serverReindexing = createMemo(() => graph()?.status.reindexing === true);
+
+  // While the server re-indexes, check quietly and swap the graph once, when the new index is ready,
+  // so the camera and selection stay put until then.
+  createEffect(() => {
+    if (!serverReindexing()) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      const status = await fetchGraphStatus(controller.signal).catch(() => null);
+      if (status && !status.reindexing) {
+        const data = await fetchGraph(controller.signal).catch(() => null);
+        if (controller.signal.aborted) return;
+        if (data && !data.status.reindexing) {
+          // Similarity scales differ per model; for the same model, keep the chosen threshold.
+          applyGraph(data, data.status.model !== graph()?.status.model);
+          return;
+        }
+      }
+      if (controller.signal.aborted) return;
+      timer = setTimeout(() => void check(), REINDEX_POLL_MS);
+    };
+    timer = setTimeout(() => void check(), REINDEX_POLL_MS);
+    onCleanup(() => {
+      clearTimeout(timer);
+      controller.abort();
+    });
+  });
 
   onMount(() => {
     void loadGraph(true);
@@ -777,9 +820,8 @@ export function GraphView(props: GraphViewProps): JSX.Element {
     try {
       const res = await reindexEmbeddings(true);
       if (disposed) return;
-      const backendLabel = res.backend === "lmstudio" ? "LM Studio" : "Local Semantic";
       toast({
-        title: `Embeddings reindexed (${backendLabel})`,
+        title: `Embeddings reindexed (${embeddingBackendLabel(res.backend)})`,
         description: res.fallbackReason
           ? `${res.totalCards} cards indexed. ${res.fallbackReason}.`
           : `${res.indexedCards} of ${res.totalCards} cards indexed (${res.dimensions}d).`,
@@ -1809,7 +1851,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
   };
 
   const backendLabel = createMemo(() =>
-    graph()?.status.backend === "lmstudio" ? "LM Studio" : "Local Semantic",
+    embeddingBackendLabel(graph()?.status.backend ?? "local-semantic"),
   );
 
   // Subtle edge density scaling so dense graphs stay crisp and never turn into cobwebs.
@@ -2407,11 +2449,12 @@ export function GraphView(props: GraphViewProps): JSX.Element {
             <Show when={graph()}>
               {(g) => (
                 <Badge
-                  variant={g().status.backend === "lmstudio" ? "success" : "secondary"}
+                  variant={g().status.backend === "local-semantic" ? "secondary" : "success"}
                   class="min-w-0 truncate text-[11px]"
                   data-testid="embedding-backend-badge"
                 >
                   {backendLabel()}
+                  {g().status.reindexing ? " (reindexing)" : ""}
                 </Badge>
               )}
             </Show>
@@ -2419,12 +2462,12 @@ export function GraphView(props: GraphViewProps): JSX.Element {
             <Button
               variant="outline"
               size="sm"
-              loading={reindexing()}
+              loading={reindexing() || serverReindexing()}
               onClick={() => void handleReindex()}
               class="ml-auto shrink-0 gap-1.5 sm:ml-0"
               data-testid="reindex-embeddings-btn"
             >
-              <Show when={!reindexing()}>
+              <Show when={!reindexing() && !serverReindexing()}>
                 <IconRefresh size={14} />
               </Show>
               <span>Reindex</span>
