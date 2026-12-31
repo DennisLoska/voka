@@ -44,7 +44,7 @@ function fakeLmStudio() {
         models: [
           { key: CHAT_MODEL, type: "llm", loaded_instances: [{ id: CHAT_MODEL }] },
           { key: QWEN, type: "embedding", loaded_instances: [{ id: QWEN }] },
-          { key: NOMIC, type: "embedding", loaded_instances: [] },
+          { key: NOMIC, type: "embedding", loaded_instances: [{ id: NOMIC }] },
         ],
       });
     }

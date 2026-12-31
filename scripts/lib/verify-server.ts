@@ -578,8 +578,8 @@ export async function measureLayoutMetrics(page: Page): Promise<LayoutMetrics> {
       { label: "body", selector: "body" },
       { label: "main", selector: "main" },
       { label: "active-tabpanel", selector: '[role="tabpanel"]:not([hidden]) > div' },
-      { label: "ai-tutor-drawer", selector: "aside.voka-tutor-sidebar" },
-      { label: "ai-tutor-messages", selector: 'aside.voka-tutor-sidebar [role="log"]' },
+      { label: "ai-tutor-drawer", selector: ".voka-tutor-sidebar" },
+      { label: "ai-tutor-messages", selector: '.voka-tutor-sidebar [role="log"]' },
       { label: "chat-page-messages", selector: '.voka-chat-panel [role="log"]' },
     ];
 

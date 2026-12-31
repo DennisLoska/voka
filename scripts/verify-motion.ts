@@ -493,7 +493,7 @@ async function runSingleMotionScenario(options: {
     screenshots.flipBack = toRepoRelativePath(backShot, repoRoot);
 
     // 2. Card-Aware AI Tutor sidebar interaction opened via floating ChatLauncher
-    const tutorSidebarSelector = "aside.voka-tutor-sidebar";
+    const tutorSidebarSelector = ".voka-tutor-sidebar";
     const tutorInputSelector = `${tutorSidebarSelector} textarea`;
     const tutorSendSelector = `${tutorSidebarSelector} button[aria-label="Send message"]`;
     const tutorVoiceMicSelector = `${tutorSidebarSelector} button[aria-label="Start voice input"]`;
