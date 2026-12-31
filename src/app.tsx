@@ -23,6 +23,7 @@ import {
   createVoiceController,
   createWorkerOnnxRuntime,
   EmptyState,
+  FloatingVadButton,
   IconButton,
   IconMessage,
   IconMonitor,
@@ -637,6 +638,12 @@ function AppContent(): JSX.Element {
         onOpen={() => setChatOpen(true)}
         label={activeChatCard() ? `Ask AI Tutor: ${activeChatCard()!.term}` : "Ask AI Tutor"}
         storageKey="voka-chat-launcher-pos"
+        bottomOffset={reviewLauncherBottomOffset()}
+      />
+
+      {/* Global Floating Voice Activity Detection (VAD) toggle and Alt+V shortcut */}
+      <FloatingVadButton
+        controller={voice}
         bottomOffset={reviewLauncherBottomOffset()}
       />
 
