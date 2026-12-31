@@ -18,6 +18,15 @@ import {
 import { createSqliteVoiceOverrideStore } from "../server/ai-store.ts";
 import { createApp } from "../server/app.ts";
 import { openDb } from "../server/db.ts";
+import {
+  DEFAULT_LOCAL_VOICE_MODEL_ID_WASM,
+  DEFAULT_LOCAL_VOICE_MODEL_ID_WEBGPU,
+  createLocalVoiceOrtLoader,
+  getInitialLocalVoiceModelId,
+  hasWebGpuApi,
+  reconcileAutoLocalVoiceModelId,
+  resolvePreferredLocalVoiceModelId,
+} from "../src/lib/local-voice.ts";
 import { applyVoiceTranscriptToDraft } from "../src/lib/voice-draft.ts";
 
 const tempDirs: string[] = [];
@@ -152,6 +161,125 @@ describe("Voice draft merging helper", () => {
     });
     expect(localResult.nextDraft).toBe("What is linearizability?");
     expect(localResult.nextBrowserAnchor).toBeNull();
+  });
+});
+
+describe("Local WebGPU FP16 & ONNX worker voice setup", () => {
+  test("prefers WebGPU FP16 catalog variants when WebGPU is available and INT8 variants on WASM", () => {
+    expect(hasWebGpuApi({ gpu: { requestAdapter: () => Promise.resolve(null) } })).toBe(true);
+    expect(hasWebGpuApi({ gpu: {} })).toBe(false);
+    expect(hasWebGpuApi(null)).toBe(false);
+
+    expect(
+      getInitialLocalVoiceModelId({ gpu: { requestAdapter: () => Promise.resolve(null) } }),
+    ).toBe(DEFAULT_LOCAL_VOICE_MODEL_ID_WEBGPU);
+    expect(getInitialLocalVoiceModelId(null)).toBe(DEFAULT_LOCAL_VOICE_MODEL_ID_WASM);
+
+    expect(resolvePreferredLocalVoiceModelId("parakeet-tdt-0.6b-v2-int8", true)).toBe(
+      "parakeet-tdt-0.6b-v2-fp16",
+    );
+    expect(resolvePreferredLocalVoiceModelId("whisper-base-int8", true)).toBe("whisper-base-fp16");
+    expect(resolvePreferredLocalVoiceModelId("whisper-tiny-int8", true)).toBe("whisper-tiny-fp16");
+
+    expect(resolvePreferredLocalVoiceModelId("parakeet-tdt-0.6b-v2-fp16", false)).toBe(
+      "parakeet-tdt-0.6b-v2-int8",
+    );
+    expect(resolvePreferredLocalVoiceModelId("whisper-base-fp16", false)).toBe("whisper-base-int8");
+    expect(resolvePreferredLocalVoiceModelId("whisper-tiny-fp16", false)).toBe("whisper-tiny-int8");
+
+    // Unknown/custom model IDs pass through untouched
+    expect(resolvePreferredLocalVoiceModelId("custom-stt-model", true)).toBe("custom-stt-model");
+    expect(resolvePreferredLocalVoiceModelId("custom-stt-model", false)).toBe("custom-stt-model");
+  });
+
+  test("reconciles auto-selected model after runtime probe without overriding explicit user selection", () => {
+    // WebGPU probe failed -> downgrade initial FP16 selection to INT8
+    expect(
+      reconcileAutoLocalVoiceModelId({
+        currentModelId: "parakeet-tdt-0.6b-v2-fp16",
+        lastAutoModelId: "parakeet-tdt-0.6b-v2-fp16",
+        runtime: { executionProvider: "wasm" },
+      }),
+    ).toBe("parakeet-tdt-0.6b-v2-int8");
+
+    // WebGPU probe succeeded -> upgrade initial INT8 selection to FP16
+    expect(
+      reconcileAutoLocalVoiceModelId({
+        currentModelId: "parakeet-tdt-0.6b-v2-int8",
+        lastAutoModelId: "parakeet-tdt-0.6b-v2-int8",
+        runtime: { executionProvider: "webgpu" },
+      }),
+    ).toBe("parakeet-tdt-0.6b-v2-fp16");
+
+    // User explicitly picked whisper-base-int8 -> never override it
+    expect(
+      reconcileAutoLocalVoiceModelId({
+        currentModelId: "whisper-base-int8",
+        lastAutoModelId: "parakeet-tdt-0.6b-v2-fp16",
+        runtime: { executionProvider: "webgpu" },
+      }),
+    ).toBe("whisper-base-int8");
+  });
+
+  test("uses worker-backed ONNX runtime when Worker is available and falls back otherwise", async () => {
+    let spawned = 0;
+    let workerRuntimeCalls = 0;
+    let fallbackCalls = 0;
+
+    const fakeWorkerRuntime = {
+      Tensor: class {} as unknown,
+      InferenceSession: { create: async () => ({}) },
+    } as never;
+    const fakeFallbackRuntime = {
+      Tensor: class {} as unknown,
+      InferenceSession: { create: async () => ({}) },
+    } as never;
+
+    const workerLoader = createLocalVoiceOrtLoader({
+      hasWorker: true,
+      spawnWorker: () => {
+        spawned += 1;
+        return {
+          postMessage() {},
+          terminate() {},
+          onmessage: null,
+          onerror: null,
+        };
+      },
+      createWorkerRuntime: (spawn) => {
+        workerRuntimeCalls += 1;
+        const w = spawn();
+        w.terminate();
+        return fakeWorkerRuntime;
+      },
+      loadFallbackOrt: async () => {
+        fallbackCalls += 1;
+        return fakeFallbackRuntime;
+      },
+    });
+
+    const loadedWorkerOrt = await workerLoader();
+    expect(loadedWorkerOrt).toBe(fakeWorkerRuntime);
+    expect(workerRuntimeCalls).toBe(1);
+    expect(spawned).toBe(1);
+    expect(fallbackCalls).toBe(0);
+
+    const fallbackLoader = createLocalVoiceOrtLoader({
+      hasWorker: false,
+      createWorkerRuntime: () => {
+        workerRuntimeCalls += 1;
+        return fakeWorkerRuntime;
+      },
+      loadFallbackOrt: async () => {
+        fallbackCalls += 1;
+        return fakeFallbackRuntime;
+      },
+    });
+
+    const loadedFallbackOrt = await fallbackLoader();
+    expect(loadedFallbackOrt).toBe(fakeFallbackRuntime);
+    expect(workerRuntimeCalls).toBe(1);
+    expect(fallbackCalls).toBe(1);
   });
 });
 

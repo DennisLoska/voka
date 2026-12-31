@@ -91,7 +91,7 @@ export const VISUAL_THEMES: readonly VisualThemeSpec[] = [
 ];
 
 const CHAT_LAUNCHER_SELECTOR = 'button[aria-label^="Ask AI Tutor"]';
-const TUTOR_SIDEBAR_SELECTOR = "aside.voka-tutor-sidebar";
+const TUTOR_SIDEBAR_SELECTOR = ".voka-tutor-sidebar";
 
 interface GraphGeometryMetrics {
   visibleNodeCount: number;
@@ -1020,7 +1020,9 @@ function startFakeLmStudio(): { baseUrl: string; stop: () => Promise<void> } {
     fetch: (req) => {
       const { pathname } = new URL(req.url);
       if (pathname === "/api/v1/models") {
-        return Response.json({ models: [{ key: model, type: "embedding", loaded_instances: [] }] });
+        return Response.json({
+          models: [{ key: model, type: "embedding", loaded_instances: [{ id: model }] }],
+        });
       }
       if (pathname === "/v1/models") return Response.json({ data: [{ id: model }] });
       return Response.json({ error: { message: "not available" } }, { status: 400 });

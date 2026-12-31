@@ -21,6 +21,7 @@ import {
   createLocalWebGpuEngine,
   createPelenChat,
   createVoiceController,
+  createWorkerOnnxRuntime,
   EmptyState,
   IconButton,
   IconMessage,
@@ -31,7 +32,6 @@ import {
   Toaster,
   toast,
   type ComposerVoice,
-  type OnnxRuntimeWebLike,
   type VoiceMode,
   type VoiceRecorderState,
 } from "@pelen/kit/ui";
@@ -39,6 +39,11 @@ import { CardTutorDrawer, type TutorCardContext } from "./components/CardTutorDr
 import { VokaLogo } from "./components/VokaBrand.tsx";
 import { fetchStats } from "./lib/api.ts";
 import { IconBarChart, IconBookOpen, IconFlip, IconLayers } from "./lib/domain-style.tsx";
+import {
+  createLocalVoiceOrtLoader,
+  getInitialLocalVoiceModelId,
+  reconcileAutoLocalVoiceModelId,
+} from "./lib/local-voice.ts";
 import { buildAppNavItems, resolveShellNavPath, titleForPath } from "./lib/navigation.ts";
 import { flipDirection, toggleFlipDirection } from "./lib/preferences.ts";
 import { AppLink, currentPath, navigate, useHistorySync } from "./lib/router.ts";
@@ -213,8 +218,17 @@ function AppContent(): JSX.Element {
     }
   };
 
+  const initialLocalVoiceModelId = getInitialLocalVoiceModelId();
+  let lastAutoLocalVoiceModelId = initialLocalVoiceModelId;
   const localVoiceEngine = createLocalWebGpuEngine({
-    loadOrt: async () => (await import("onnxruntime-web")) as unknown as OnnxRuntimeWebLike,
+    model: initialLocalVoiceModelId,
+    loadOrt: createLocalVoiceOrtLoader({
+      createWorkerRuntime: createWorkerOnnxRuntime,
+    }),
+  });
+
+  onCleanup(() => {
+    void localVoiceEngine.dispose();
   });
 
   const voice = createVoiceController({
@@ -251,6 +265,32 @@ function AppContent(): JSX.Element {
         variant: "destructive",
       });
     },
+  });
+
+  // Probe WebGPU vs WASM runtime when local mode is active, and reconcile the
+  // auto-selected model between FP16 (WebGPU) and INT8 (WASM) without overriding
+  // an explicit user choice.
+  let localRuntimeProbeTriggered = false;
+  createEffect(() => {
+    if (voice.mode() === "local" && !voice.localRuntime() && !localRuntimeProbeTriggered) {
+      localRuntimeProbeTriggered = true;
+      void voice.refreshLocalRuntime();
+    }
+  });
+
+  createEffect(() => {
+    const runtime = voice.localRuntime();
+    if (!runtime) return;
+    const currentModelId = untrack(voice.localModelId);
+    const nextModelId = reconcileAutoLocalVoiceModelId({
+      currentModelId,
+      lastAutoModelId: lastAutoLocalVoiceModelId,
+      runtime,
+    });
+    if (nextModelId !== currentModelId) {
+      lastAutoLocalVoiceModelId = nextModelId;
+      voice.setLocalModelId(nextModelId);
+    }
   });
 
   // Reset per-session dictation target and browser anchor whenever voice returns to idle.
