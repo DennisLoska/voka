@@ -7,9 +7,11 @@ const LEGACY_KEY = "voka-chat-settings";
  * setting, so `vadEnabled: false` says nothing about the user and is left out.
  */
 export function takeLegacyChatSettings(
-  storage: Pick<Storage, "getItem" | "removeItem">,
+  openStorage: () => Pick<Storage, "getItem" | "removeItem">,
 ): Partial<ChatSettingsState> {
   try {
+    // Reading `window.localStorage` itself throws when the browser blocks storage.
+    const storage = openStorage();
     const raw = storage.getItem(LEGACY_KEY);
     if (!raw) return {};
     storage.removeItem(LEGACY_KEY);

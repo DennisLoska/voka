@@ -16,13 +16,18 @@ describe("takeLegacyChatSettings", () => {
     const storage = storageWith(
       JSON.stringify({ sttEnabled: false, vadShortcut: "Alt+M", vadEnabled: false }),
     );
-    expect(takeLegacyChatSettings(storage)).toEqual({ sttEnabled: false, vadShortcut: "Alt+M" });
-    expect(takeLegacyChatSettings(storage)).toEqual({});
+    expect(takeLegacyChatSettings(() => storage)).toEqual({ sttEnabled: false, vadShortcut: "Alt+M" });
+    expect(takeLegacyChatSettings(() => storage)).toEqual({});
   });
 
-  test("ignores missing or damaged values", () => {
-    expect(takeLegacyChatSettings(storageWith(null))).toEqual({});
-    expect(takeLegacyChatSettings(storageWith("{bad"))).toEqual({});
-    expect(takeLegacyChatSettings(storageWith("[1]"))).toEqual({});
+  test("ignores blocked, missing or damaged storage", () => {
+    expect(
+      takeLegacyChatSettings(() => {
+        throw new Error("SecurityError");
+      }),
+    ).toEqual({});
+    expect(takeLegacyChatSettings(() => storageWith(null))).toEqual({});
+    expect(takeLegacyChatSettings(() => storageWith("{bad"))).toEqual({});
+    expect(takeLegacyChatSettings(() => storageWith("[1]"))).toEqual({});
   });
 });

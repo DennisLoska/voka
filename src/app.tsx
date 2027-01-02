@@ -220,6 +220,27 @@ function AppContent(): JSX.Element {
     }
   };
 
+  /** Hands-free speech outside a composer lands in the drawer draft, which must not stay unseen. */
+  const revealDictationDraft = () => {
+    if (currentPath() === "/chat" || untrack(chatOpen)) return;
+    // Opening the drawer takes focus, and a dialog would cover it.
+    const typing = document.activeElement?.matches("input, textarea, [contenteditable='true']");
+    if (typing || document.querySelector("[role='dialog'], [role='alertdialog']")) {
+      toast({ title: "Dictation added to the chat draft" });
+      return;
+    }
+    setChatOpen(true);
+  };
+
+  const handleTranscript = (text: string, mode: VoiceMode) => {
+    const target = activeVoiceTarget ?? resolveCurrentVoiceTarget();
+    if (mode !== "browser") {
+      activeVoiceTarget = null;
+      browserDictationAnchor = null;
+    }
+    applyTranscriptToTarget(text, mode, target);
+  };
+
   const initialLocalVoiceModelId = getInitialLocalVoiceModelId();
   let lastAutoLocalVoiceModelId = initialLocalVoiceModelId;
   const localVoiceEngine = createLocalWebGpuEngine({
@@ -250,16 +271,13 @@ function AppContent(): JSX.Element {
       };
     },
     localEngine: localVoiceEngine,
-    onTranscript: (text, mode) => {
-      // Hands-free speech outside a composer would land in a hidden draft, so show the drawer.
-      if (currentPath() !== "/chat" && !untrack(chatOpen)) setChatOpen(true);
-      const target = activeVoiceTarget ?? resolveCurrentVoiceTarget();
-      if (mode !== "browser") {
-        activeVoiceTarget = null;
-        browserDictationAnchor = null;
-      }
-      applyTranscriptToTarget(text, mode, target);
+    // The browser sends only the new words of hands-free speech, so append them like a
+    // single recording instead of treating them as the whole dictation so far.
+    onVadTranscript: (text) => {
+      revealDictationDraft();
+      handleTranscript(text, "provider");
     },
+    onTranscript: (text, mode) => handleTranscript(text, mode),
     onError: (message) => {
       activeVoiceTarget = null;
       browserDictationAnchor = null;

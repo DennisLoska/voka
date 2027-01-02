@@ -344,9 +344,28 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     }
   };
 
+  // A redraw replaces the focused bar, so remember that the chart had focus.
+  let chartHasFocus = false;
+
   createEffect(() => {
     const el = chartInnerEl();
     if (!el) return;
+    const onFocusIn = () => {
+      chartHasFocus = true;
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      const bar = event.target as Element;
+      // A removed bar also blurs; only a bar that is still there means the user moved away.
+      queueMicrotask(() => {
+        if (bar.isConnected) chartHasFocus = el.contains(document.activeElement);
+      });
+    };
+    el.addEventListener("focusin", onFocusIn);
+    el.addEventListener("focusout", onFocusOut);
+    onCleanup(() => {
+      el.removeEventListener("focusin", onFocusIn);
+      el.removeEventListener("focusout", onFocusOut);
+    });
     el.addEventListener("keydown", handleChartKeyDown);
     onCleanup(() => el.removeEventListener("keydown", handleChartKeyDown));
   });
@@ -461,7 +480,8 @@ export function StatsView(props: StatsViewProps): JSX.Element {
         hitRect.setAttribute("height", String(plotHeight));
       });
 
-      if (shouldFocus && activeRect) {
+      const lostFocus = chartHasFocus && document.activeElement === document.body;
+      if ((shouldFocus || lostFocus) && activeRect) {
         (activeRect as SVGRectElement).focus();
         (activeRect as SVGRectElement).scrollIntoView({
           block: "nearest",

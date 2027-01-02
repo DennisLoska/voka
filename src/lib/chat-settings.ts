@@ -8,7 +8,7 @@ export function createVokaChatSettings(): ChatSettingsController {
     defaults: { vadEnabled: true },
   });
   if (typeof window !== "undefined") {
-    settings.update(takeLegacyChatSettings(window.localStorage));
+    settings.update(takeLegacyChatSettings(() => window.localStorage));
   }
   return settings;
 }
