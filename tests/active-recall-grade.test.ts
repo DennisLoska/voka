@@ -8,8 +8,7 @@ import {
   scriptedProvider,
 } from "@pelen/kit/testing";
 import {
-  createSqliteAiLadderStore,
-  createSqliteModelOverrideStore,
+  createSqliteAiSettingsStore,
 } from "../server/ai-store.ts";
 import { createApp } from "../server/app.ts";
 import { openDb, upsertDeck, type DeckPayload } from "../server/db.ts";
@@ -460,7 +459,7 @@ describe("POST /api/review/grade with @pelen/kit/testing live router", () => {
     }
   });
 
-  test("falls back across providers on rate limit and respects persisted override/ladder in Live Mode", async () => {
+  test("falls back across providers on rate limit and respects the persisted ladder in Live Mode", async () => {
     const { db, linearizabilityId } = setupSeededDb();
     try {
       const rig = createTestRouter({
@@ -488,17 +487,20 @@ describe("POST /api/review/grade with @pelen/kit/testing live router", () => {
       expect(directResult.value.correct).toBe(true);
       rig.verify();
 
-      // Persisted override routes straight to anthropic in Live Mode
-      const overrideStore = createSqliteModelOverrideStore(db);
-      overrideStore.setOverride({ provider: "anthropic", model: "test-model" });
+      // The saved ladder routes straight to anthropic in Live Mode
+      await createSqliteAiSettingsStore(db).saveLadder(undefined, {
+        capability: "chat",
+        expectedRevision: "0",
+        routes: [{ provider: "anthropic", model: "test-model" }],
+      });
 
-      const overrideRig = createTestRouter({
+      const ladderRig = createTestRouter({
         providers: [
           scriptedProvider("openai", []),
           scriptedProvider("anthropic", [
             reply.object({
               verdict: "correct",
-              feedback: "Override provider graded your explanation.",
+              feedback: "Ladder provider graded your explanation.",
               matchedPoints: ["fresh reads"],
               missingPoints: [],
             }),
@@ -506,23 +508,23 @@ describe("POST /api/review/grade with @pelen/kit/testing live router", () => {
         ],
       });
 
-      const overrideApp = createApp(
+      const ladderApp = createApp(
         { VOKA_DB_PATH: ":memory:", OPENCODE_AUTH_FILE: "none" },
-        { db, autoSeed: false, router: overrideRig.router, mode: "live" },
+        { db, autoSeed: false, router: ladderRig.router, mode: "live" },
       );
 
-      const overrideRes = await postGrade(overrideApp, {
+      const ladderRes = await postGrade(ladderApp, {
         cardId: linearizabilityId,
         explanation: "Every read after a completed write sees the newest value.",
       });
-      expect(overrideRes.status).toBe(200);
-      const overrideBody = (await overrideRes.json()) as {
+      expect(ladderRes.status).toBe(200);
+      const ladderBody = (await ladderRes.json()) as {
         correct: boolean;
         route: { provider: string; model: string };
       };
-      expect(overrideBody.correct).toBe(true);
-      expect(overrideBody.route.provider).toBe("anthropic");
-      overrideRig.verify();
+      expect(ladderBody.correct).toBe(true);
+      expect(ladderBody.route.provider).toBe("anthropic");
+      ladderRig.verify();
     } finally {
       db.close();
     }
@@ -878,14 +880,14 @@ describe("POST /api/review/grade deterministic Offline Mode", () => {
     }
   });
 
-  test("stays deterministic in Offline Mode even when SQLite holds a persisted live ladder or live override", async () => {
+  test("stays deterministic in Offline Mode even when SQLite holds a persisted live ladder", async () => {
     const { db, linearizabilityId } = setupSeededDb();
     try {
-      const ladderStore = createSqliteAiLadderStore(db);
-      const overrideStore = createSqliteModelOverrideStore(db);
+      const ladderStore = createSqliteAiSettingsStore(db);
 
-      // Case 1: persisted OpenAI-only ladder with zero credentials configured
-      await ladderStore.compareAndSet(undefined, {
+      // A persisted OpenAI-only ladder with zero credentials configured
+      await ladderStore.saveLadder(undefined, {
+        capability: "chat",
         expectedRevision: "0",
         routes: [{ provider: "openai", model: "gpt-6.2-sol" }],
       });
@@ -909,22 +911,6 @@ describe("POST /api/review/grade deterministic Offline Mode", () => {
       expect(bodyLadder.mode).toBe("offline");
       expect(bodyLadder.route).toEqual({ provider: "offline", model: "offline" });
 
-      // Case 2: persisted OpenAI override with zero credentials configured
-      overrideStore.setOverride({ provider: "openai", model: "gpt-6.2-sol" });
-      const resOverride = await postGrade(appWithLadder, {
-        cardId: linearizabilityId,
-        explanation:
-          "Strong consistency guarantee where every subsequent read sees a completed write.",
-      });
-      expect(resOverride.status).toBe(200);
-      const bodyOverride = (await resOverride.json()) as {
-        correct: boolean;
-        mode: string;
-        route: { provider: string; model: string };
-      };
-      expect(bodyOverride.correct).toBe(true);
-      expect(bodyOverride.mode).toBe("offline");
-      expect(bodyOverride.route).toEqual({ provider: "offline", model: "offline" });
     } finally {
       db.close();
     }

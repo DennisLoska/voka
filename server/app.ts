@@ -15,8 +15,7 @@ import {
   createChatHandler,
   memoryAttachmentStore,
   memorySessionStore,
-  type AiChatRouting,
-  type AiLadderStore,
+  type AiSettingsStore,
 } from "@pelen/kit/chat/server";
 import {
   aiSettingsFeature,
@@ -25,11 +24,7 @@ import {
 } from "@pelen/kit/server";
 import { Hono, type Context } from "hono";
 import {
-  EMBEDDING_LADDER_SCOPE,
-  createSqliteAiLadderStore,
-  createSqliteDisabledModelStore,
-  createSqliteModelOverrideStore,
-  createSqliteVoiceOverrideStore,
+  createSqliteAiSettingsStore,
   isRemoteLmStudioAllowed,
   resolveEffectiveLmStudioConfig,
   validateLmStudioConfigInput,
@@ -95,7 +90,6 @@ interface ActiveRouterSnapshot {
   mode: AppMode;
   providers: ProviderSummary[];
   lmstudio: EffectiveLmStudioConfig;
-  registeredProviderIds: ReadonlySet<string>;
   openCodeAuthConfigured: boolean;
 }
 
@@ -312,12 +306,9 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
   const allowRemoteLmStudio = isRemoteLmStudioAllowed(env);
   const openCodeAuthPath = resolveOpenCodeAuthFilePath(env);
 
-  // Persistent SQLite stores for AI routing preferences + shared cooldowns across runtime updates.
+  // Persistent AI settings (one fallback ladder per capability) and shared cooldowns across runtime updates.
   const cooldowns = memoryCooldownStore();
-  const ladderStore = createSqliteAiLadderStore(db, { now: getNow });
-  const disabledModelStore = createSqliteDisabledModelStore(db, { now: getNow });
-  const overrideStore = createSqliteModelOverrideStore(db, { now: getNow });
-  const voiceOverrideStore = createSqliteVoiceOverrideStore(db, { now: getNow });
+  const sqliteSettings = createSqliteAiSettingsStore(db, { now: getNow });
 
   const buildActiveSnapshot = (): ActiveRouterSnapshot => {
     const lmstudio = resolveEffectiveLmStudioConfig(db, env);
@@ -329,8 +320,6 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
         mode: options.mode ?? "live",
         providers: summary.providers,
         lmstudio,
-        // Custom injected routers own their own provider IDs; do not filter overrides against default IDs.
-        registeredProviderIds: new Set<string>(),
         openCodeAuthConfigured: summary.openCodeAuthConfigured,
       };
     }
@@ -346,7 +335,6 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       mode: created.mode,
       providers: created.providers,
       lmstudio: created.lmstudio,
-      registeredProviderIds: new Set(created.registeredProviderIds),
       openCodeAuthConfigured: created.openCodeAuthConfigured,
     };
   };
@@ -363,65 +351,29 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
     }
   };
 
-  /**
-   * Reads the persisted Model Override, ignoring any stale override whose provider
-   * is no longer registered (e.g., after disabling LM Studio or leaving Offline Mode).
-   */
-  const getValidOverride = () => {
-    refreshIfOpenCodeAuthChanged();
-    const saved = overrideStore.getOverride();
-    if (!saved) return null;
-    if (
-      active.registeredProviderIds.size > 0 &&
-      !active.registeredProviderIds.has(saved.provider)
-    ) {
-      return null;
-    }
-    return saved;
-  };
-
-  /**
-   * Reads the persisted Voice Transcription Override, ignoring any stale override whose
-   * provider is no longer registered or no longer allowed for transcription.
-   */
-  const getValidVoiceOverride = () => {
-    refreshIfOpenCodeAuthChanged();
-    const saved = voiceOverrideStore.getOverride();
-    if (!saved) return null;
-    if (
-      active.registeredProviderIds.size > 0 &&
-      !active.registeredProviderIds.has(saved.provider)
-    ) {
-      return null;
-    }
-    if (
-      active.router.transcriptionSettings &&
-      !active.router.transcriptionSettings.allows(saved)
-    ) {
-      return null;
-    }
-    return saved;
-  };
-
   // Single stable Router proxy + single ChatEngine instances so session locks are never bypassed.
   const delegatingRouter = createDelegatingRouter(() => {
     refreshIfOpenCodeAuthChanged();
     return active.router;
   });
 
-  const savedEmbeddingLadder = createSqliteAiLadderStore(db, {
-    scope: EMBEDDING_LADDER_SCOPE,
-    now: getNow,
-  });
   /** Rebuilds the card index after a save when the ladder now uses another Embedding Space. */
-  const embeddingLadderStore: AiLadderStore = {
-    read: (ctx) => savedEmbeddingLadder.read(ctx),
-    async compareAndSet(ctx, input) {
-      const result = await savedEmbeddingLadder.compareAndSet(ctx, input);
-      if (result.ok) scheduleCardReindex(db, embeddingOptions);
+  const aiSettingsStore: AiSettingsStore = {
+    ...sqliteSettings,
+    async saveLadder(ctx, write) {
+      const result = await sqliteSettings.saveLadder(ctx, write);
+      if (result.ok && write.capability === "embedding") scheduleCardReindex(db, embeddingOptions);
       return result;
     },
   };
+  // Only the capabilities this Router can edit: an injected Router may lack some of them.
+  const capabilities = [
+    ...(delegatingRouter.ladderSettings ? ["chat" as const] : []),
+    ...(delegatingRouter.transcriptionSettings && delegatingRouter.capabilitySettings
+      ? ["transcription" as const]
+      : []),
+    ...(delegatingRouter.capabilitySettings ? ["embedding" as const] : []),
+  ];
 
   const generalRecallHistoryTool = createGetCardRecallHistoryTool<undefined>(db);
 
@@ -447,46 +399,25 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       },
       voice: true,
     }),
-    settings: aiSettingsFeature({
-      ladder: { store: ladderStore },
-      models: { store: disabledModelStore },
-      ...(delegatingRouter.transcriptionSettings
-        ? {
-            voice: {
-              getOverride: () => getValidVoiceOverride(),
-              setOverride: (_ctx, override) => voiceOverrideStore.setOverride(override),
-            },
-          }
-        : {}),
-      ...(delegatingRouter.capabilitySettings
-        ? { capabilities: { embedding: { store: embeddingLadderStore } } }
-        : {}),
-      getOverride: () => getValidOverride(),
-      setOverride: (_ctx, override) => overrideStore.setOverride(override),
-      now: getNow,
-    }),
+    settings: aiSettingsFeature({ store: aiSettingsStore, capabilities, now: getNow }),
   });
 
   /** Resolves the saved chat and embedding ladders for requests outside the Pelen chat routes. */
   const routingService = createAiSettingsService({
     router: delegatingRouter,
-    ...(delegatingRouter.capabilitySettings
-      ? { capabilityLadders: { embedding: embeddingLadderStore } }
-      : {}),
-    ...(delegatingRouter.ladderSettings ? { ladderStore } : {}),
-    ...(delegatingRouter.modelSettings ? { disabledModelStore } : {}),
-    getOverride: () => getValidOverride(),
-    setOverride: (_ctx, override) => overrideStore.setOverride(override),
+    store: aiSettingsStore,
+    capabilities,
     now: getNow,
   });
 
   const cardEmbedder: CardEmbedder = {
     async resolveRoutes() {
       refreshIfOpenCodeAuthChanged();
-      const saved = await routingService.capabilities?.resolveRoutes(undefined, "embedding");
+      const saved = await routingService.routes(undefined, "embedding");
       // A saved ladder whose provider is gone must not send card text to another provider: the user
       // may have picked a local model on purpose. Voka then uses local semantic vectors.
-      const hasSavedLadder = (await savedEmbeddingLadder.read(undefined)).routes !== null;
+      const hasSavedLadder =
+        (await aiSettingsStore.readLadder(undefined, "embedding")).routes !== null;
       // An injected Router owns its default ladder and provider IDs.
       if (options.router) {
         if (saved || hasSavedLadder) return saved ?? [];
@@ -517,13 +448,9 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
         getDefaultCardId: () => ctx.card.id,
       }),
     ],
-    resolveRouting: async () => {
+    resolveLadder: async () => {
       refreshIfOpenCodeAuthChanged();
-      if (routingService.ladder) {
-        return routingService.ladder.resolveRouting(undefined);
-      }
-      const override = getValidOverride();
-      return override ? { override } : {};
+      return routingService.routes(undefined, "chat");
     },
     usageAttribution: (ctx, { sessionId }) => ({
       scope: "chat",
@@ -575,30 +502,9 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       });
       active = buildActiveSnapshot();
 
-      // Clear a persisted override if its provider was just removed (e.g. disabling LM Studio).
-      const currentOverride = overrideStore.getOverride();
-      if (
-        currentOverride &&
-        active.registeredProviderIds.size > 0 &&
-        !active.registeredProviderIds.has(currentOverride.provider)
-      ) {
-        overrideStore.setOverride(null);
-      }
-
       // Another endpoint or, once LM Studio is off, another provider may now be the default embedder.
       // This keeps an index that is still valid, and stops new reads from joining one on the old endpoint.
       scheduleCardReindex(db, embeddingOptions);
-
-      const currentVoiceOverride = voiceOverrideStore.getOverride();
-      if (
-        currentVoiceOverride &&
-        ((active.registeredProviderIds.size > 0 &&
-          !active.registeredProviderIds.has(currentVoiceOverride.provider)) ||
-          (active.router.transcriptionSettings &&
-            !active.router.transcriptionSettings.allows(currentVoiceOverride)))
-      ) {
-        voiceOverrideStore.setOverride(null);
-      }
 
       c.header("cache-control", "no-store");
       return c.json({
@@ -675,30 +581,15 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
       refreshIfOpenCodeAuthChanged();
       const modeSnapshot = active.mode;
 
-      let routeSelection:
-        | { provider: string; model: string }
-        | { ladder: NonNullable<AiChatRouting["ladder"]> }
-        | Record<string, never> = {};
+      let routeSelection: { provider: string; model: string } | { ladder?: readonly Route[] } = {};
 
       if (modeSnapshot === "offline" && !options.router) {
         // In Offline Mode, always route deterministically to the offline evaluator regardless of
-        // any persisted live-provider ladder or override left over in SQLite.
+        // any persisted live-provider ladder left over in SQLite.
         routeSelection = { provider: "offline", model: "offline" };
       } else {
-        const routing: AiChatRouting = routingService.ladder
-          ? await routingService.ladder.resolveRouting(undefined)
-          : (() => {
-              const override = getValidOverride();
-              return override ? { override } : {};
-            })();
-        if (routing.override) {
-          routeSelection = {
-            provider: routing.override.provider,
-            model: routing.override.model,
-          };
-        } else if (routing.ladder) {
-          routeSelection = { ladder: routing.ladder };
-        }
+        const ladder = await routingService.routes(undefined, "chat");
+        if (ladder) routeSelection = { ladder };
       }
 
       // Omit sampling parameters (such as temperature) for cross-model compatibility:

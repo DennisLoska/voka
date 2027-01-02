@@ -1,62 +1,56 @@
+import { createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
+import type { AiCapability } from "@pelen/kit/chat";
 import {
-  createSignal,
-  For,
-  Match,
-  onCleanup,
-  onMount,
-  Show,
-  Switch,
-  type JSX,
-} from "solid-js";
-import { capabilityState, type AiSettingsSnapshot } from "@pelen/kit/chat";
-import {
-  AiCapabilityCard,
+  ActiveRoute,
+  AiSettingsAlert,
+  AiSettingsProvider,
   Alert,
   AlertDescription,
-  AlertTitle,
   Badge,
+  BrowserSpeechSettings,
+  CapabilityLabel,
   Button,
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-  ChatSettingsPanel,
+  ChatPreferences,
   cn,
   createAiSettings,
+  FallbackLadderEditor,
   IconAlert,
   Input,
   Label,
+  LocalVoiceModels,
   ModelManager,
-  Skeleton,
+  ModelPicker,
+  ProviderStatusList,
   Switch as ToggleSwitch,
   toast,
+  VadSettings,
+  VoiceModeSelect,
   type VoiceController,
 } from "@pelen/kit/ui";
 import {
   fetchAiRuntime,
   updateLmStudioRuntime,
-  type AiProviderRuntimeSummary,
   type AiRuntimeResponse,
 } from "../lib/api.ts";
 
-function sourceLabel(provider: AiProviderRuntimeSummary): string {
-  switch (provider.source) {
-    case "env":
-      return provider.id === "lmstudio" ? "Env URL" : "Env Key";
-    case "auth_file":
-      return "Auth File";
-    case "saved":
-      return "SQLite Config";
-    default:
-      return provider.envVar;
-  }
-}
+const CAPABILITIES: readonly { id: AiCapability; description: string }[] = [
+  { id: "chat", description: "Answers chat, the card tutor and Active Recall grading." },
+  {
+    id: "embedding",
+    description:
+      "Finds related cards and builds the Concept Graph. Changing the model re-indexes every card.",
+  },
+  { id: "transcription", description: "Used when the voice mode is Provider API." },
+];
 
 export interface AiSettingsSectionProps {
   apiBase?: string;
-  voiceController?: VoiceController;
-  onRefresh?: () => void | Promise<void>;
+  voiceController: VoiceController;
   class?: string;
 }
 
@@ -75,8 +69,6 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
   const [lmModel, setLmModel] = createSignal("local-model");
   const [savingLm, setSavingLm] = createSignal(false);
   const [lmError, setLmError] = createSignal<string | null>(null);
-  const [endpointVersion, setEndpointVersion] = createSignal(1);
-
   let runtimeAbort: AbortController | null = null;
 
   const loadRuntime = async () => {
@@ -102,52 +94,11 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
 
   onMount(() => {
     void loadRuntime();
-    void aiSettings.refresh();
   });
 
   onCleanup(() => {
     runtimeAbort?.abort();
   });
-
-  const handleRefreshAll = async (): Promise<void> => {
-    await Promise.all([aiSettings.refresh(), loadRuntime()]);
-    await props.onRefresh?.();
-  };
-
-  const handleChatSaved = (next: AiSettingsSnapshot): void => {
-    toast({
-      title: "Chat model settings saved",
-      ...(next.effective
-        ? { description: `${next.effective.provider} / ${next.effective.model}` }
-        : {}),
-      variant: "success",
-    });
-  };
-
-  const handleEmbeddingSaved = (): void => {
-    toast({
-      title: "Embedding model settings saved",
-      description: "Cards are re-indexed in the background when the model changes.",
-      variant: "success",
-    });
-  };
-
-  const handleVoiceSettingsSaved = (next: AiSettingsSnapshot): void => {
-    aiSettings.applySnapshot(next);
-    const voiceSettings = next.voiceSettings;
-    if (voiceSettings?.source === "override" && voiceSettings.override) {
-      toast({
-        title: "Voice model override saved",
-        description: `${voiceSettings.override.provider} / ${voiceSettings.override.model}`,
-        variant: "success",
-      });
-    } else if (voiceSettings?.source === "defaults") {
-      toast({
-        title: "Voice model reset to defaults",
-        variant: "success",
-      });
-    }
-  };
 
   const handleSaveLmStudio = async (event: SubmitEvent): Promise<void> => {
     event.preventDefault();
@@ -167,7 +118,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
       setLmBaseUrl(updated.lmstudio.baseUrl);
       setLmModel(updated.lmstudio.defaultModel);
 
-      // Every capability card reads this one controller, so a single refresh updates them all.
+      // Every block reads this one controller, so a single refresh updates them all.
       await aiSettings.refresh();
       if (aiSettings.error()) {
         const message =
@@ -181,9 +132,10 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
       }
 
       // The endpoint may have changed, so drop the models discovered on the previous one.
-      setEndpointVersion((version) => version + 1);
       if (updated.lmstudio.enabled) {
-        void aiSettings.models?.refresh("lmstudio");
+        for (const { id } of CAPABILITIES) {
+          void aiSettings.capability(id).refreshModels("lmstudio");
+        }
       }
       toast({
         title: updated.lmstudio.enabled
@@ -206,11 +158,11 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
 
   return (
     <div class={cn("grid min-w-0 gap-5", props.class)}>
-      {/* All 5 Supported Providers + Local LM Studio Endpoint Config */}
+      {/* Local LM Studio endpoint (Voka's own runtime setting) */}
       <Card class="min-w-0">
         <CardHeader>
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle class="text-base">AI Providers &amp; Local Endpoint</CardTitle>
+            <CardTitle class="text-base">Local AI Endpoint</CardTitle>
             <Show when={runtime()}>
               {(rt) => (
                 <Badge variant={rt().mode === "live" ? "default" : "secondary"}>
@@ -220,8 +172,7 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
             </Show>
           </div>
           <CardDescription>
-            Anthropic, OpenCode Go, OpenAI, Google Gemini, and LM Studio routing. API keys are read
-            strictly on the server from environment variables or auth files.
+            API keys are read strictly on the server from environment variables or auth files.
           </CardDescription>
         </CardHeader>
         <CardContent class="flex flex-col gap-5">
@@ -236,46 +187,6 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
                   </Button>
                 </AlertDescription>
               </Alert>
-            )}
-          </Show>
-
-          <Show
-            when={runtime()}
-            fallback={
-              <Show when={!runtimeError()}>
-                <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <Skeleton class="h-16 w-full" />
-                  <Skeleton class="h-16 w-full" />
-                  <Skeleton class="h-16 w-full" />
-                  <Skeleton class="h-16 w-full" />
-                </div>
-              </Show>
-            }
-          >
-            {(rt) => (
-              <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <For each={rt().providers}>
-                  {(provider) => (
-                    <div class="flex min-w-0 flex-col gap-1.5 rounded-xl border border-border/80 bg-muted/25 p-3">
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="truncate text-sm font-semibold text-foreground">
-                          {provider.label}
-                        </span>
-                        <Badge
-                          variant={provider.configured ? "success" : "outline"}
-                          class="shrink-0 text-[10px]"
-                        >
-                          {provider.configured ? "Configured" : "Not set"}
-                        </Badge>
-                      </div>
-                      <div class="flex flex-wrap items-center justify-between gap-1.5 text-xs text-muted-foreground">
-                        <span class="truncate font-mono">{provider.defaultModel}</span>
-                        <span class="shrink-0 font-mono text-[11px]">{sourceLabel(provider)}</span>
-                      </div>
-                    </div>
-                  )}
-                </For>
-              </div>
             )}
           </Show>
 
@@ -347,85 +258,68 @@ export function AiSettingsSection(props: AiSettingsSectionProps): JSX.Element {
         </CardContent>
       </Card>
 
-      {/* One card per AI capability; all of them share the aiSettings controller */}
-      <Switch>
-        <Match when={aiSettings.snapshot()}>
-          {(snap) => (
-            <>
-              <AiCapabilityCard
-                capability="chat"
-                controller={aiSettings}
-                onSaved={handleChatSaved}
-              />
-              {/* Keyed: the card caches its own model discovery, which belongs to one endpoint */}
-              <Show when={endpointVersion()} keyed>
-                <AiCapabilityCard
-                  capability="embedding"
-                  controller={aiSettings}
-                  description="Finds related cards and builds the Concept Graph."
-                  notice={
-                    <p class="text-xs text-muted-foreground">
-                      {capabilityState(snap(), "embedding")?.ladder?.invalid
-                        ? "The provider of your saved ladder is not available. Voka uses its built-in local index until you enable the provider, pick another model, or reset the ladder."
-                        : "Changing the model re-indexes every card. When no embedding model is ready, Voka uses its built-in local index."}
-                    </p>
-                  }
-                  onSaved={handleEmbeddingSaved}
-                />
-              </Show>
-              <Show when={snap().modelSettings}>
-                {(modelSettings) => (
-                  <Show when={aiSettings.models}>
-                    {(models) => (
-                      <ModelManager
-                        providers={snap().providers}
-                        catalog={snap().catalog}
-                        modelSettings={modelSettings()}
-                        models={models()}
-                        class="min-w-0"
-                      />
-                    )}
-                  </Show>
-                )}
-              </Show>
-              {/* Chat preferences plus the VoiceSettingsCard, the only speech-to-text card */}
-              <ChatSettingsPanel
-                voiceController={props.voiceController}
-                voiceSettings={snap().voiceSettings}
-                allProviders={snap().providers}
-                voiceClient={aiSettings.voice}
-                onVoiceSettingsSaved={handleVoiceSettingsSaved}
-                sections={{ attachments: false }}
-                class="min-w-0 gap-5 [&>*]:min-w-0"
-              />
-            </>
+      <AiSettingsProvider settings={aiSettings}>
+        <AiSettingsAlert />
+
+        <For each={CAPABILITIES}>
+          {(capability) => (
+            <Card class="min-w-0">
+              <CardHeader>
+                <CapabilityLabel capability={capability.id} as="h3" />
+                <CardDescription>{capability.description}</CardDescription>
+              </CardHeader>
+              <CardContent class="grid min-w-0 gap-4">
+                <ActiveRoute capability={capability.id} />
+                <Show when={aiSettings.capability(capability.id).state()?.ladder?.invalid}>
+                  <p class="text-xs text-muted-foreground">
+                    A provider of your saved ladder is not available. Enable the provider, pick
+                    another model, or reset the ladder.
+                  </p>
+                </Show>
+                <ModelPicker capability={capability.id} />
+                <FallbackLadderEditor capability={capability.id} />
+              </CardContent>
+            </Card>
           )}
-        </Match>
-        <Match when={aiSettings.loading()}>
-          <Card class="min-w-0">
-            <CardHeader>
-              <Skeleton class="h-5 w-36" />
-              <Skeleton class="h-4 w-60 max-w-full" />
-            </CardHeader>
-            <CardContent class="flex flex-col gap-2.5">
-              <Skeleton class="h-10 w-full" />
-              <Skeleton class="h-10 w-full" />
-            </CardContent>
-          </Card>
-        </Match>
-        <Match when={aiSettings.error()}>
-          <Alert variant="destructive">
-            <IconAlert size={16} />
-            <AlertTitle>Could not load AI settings.</AlertTitle>
-            <AlertDescription class="flex flex-wrap items-center justify-between gap-3">
-              <span>Check your connection and try again.</span>
-              <Button variant="outline" size="sm" onClick={() => void handleRefreshAll()}>
-                Try again
-              </Button>
-            </AlertDescription>
-          </Alert>
-        </Match>
-      </Switch>
+        </For>
+
+        <Card class="min-w-0">
+          <CardHeader>
+            <CardTitle class="text-base">Providers</CardTitle>
+          </CardHeader>
+          <CardContent class="grid min-w-0 gap-4">
+            <ProviderStatusList />
+            <ModelManager />
+          </CardContent>
+        </Card>
+      </AiSettingsProvider>
+
+      <Card class="min-w-0">
+        <CardHeader>
+          <CardTitle class="text-base">Voice &amp; Speech-to-Text</CardTitle>
+          <CardDescription>Choose where speech becomes text on this device.</CardDescription>
+        </CardHeader>
+        <CardContent class="grid min-w-0 gap-4">
+          <ChatPreferences fields={["floatingButton", "speechToText"]} />
+          <VoiceModeSelect controller={props.voiceController} />
+          <Show when={props.voiceController.requestedMode() === "browser"}>
+            <BrowserSpeechSettings controller={props.voiceController} />
+          </Show>
+          <Show when={props.voiceController.requestedMode() === "local"}>
+            <LocalVoiceModels controller={props.voiceController} />
+          </Show>
+        </CardContent>
+      </Card>
+
+      <Card class="min-w-0">
+        <CardHeader>
+          <CardTitle class="text-base">Voice Activity Detection</CardTitle>
+          <CardDescription>Hands-free dictation that starts when you speak.</CardDescription>
+        </CardHeader>
+        <CardContent class="min-w-0">
+          <VadSettings />
+        </CardContent>
+      </Card>
     </div>
   );
 }

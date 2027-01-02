@@ -398,6 +398,60 @@ function migrateEmbeddingBackendCheck(db: Database): void {
  * Opens a Voka SQLite database, enables WAL mode and foreign keys,
  * and initializes all tables and indexes idempotently.
  */
+/**
+ * Removes the pre-0.16 model overrides from `ai_settings`. A saved choice becomes the first step of
+ * that capability's fallback ladder, which is now the only way to choose a model.
+ */
+function migrateModelOverrides(db: Database): void {
+  const pins = [
+    ["model_override", "default"],
+    ["voice_override", "transcription"],
+  ] as const;
+  const readPin = db.query<{ value_json: string }, [string]>(
+    "SELECT value_json FROM ai_settings WHERE key = ?",
+  );
+  if (!pins.some(([key]) => readPin.get(key))) return;
+
+  db.transaction(() => {
+    for (const [key, scope] of pins) {
+      const row = readPin.get(key);
+      if (!row) continue;
+      const pin = parseStoredRoute(row.value_json);
+      if (pin) {
+        const ladder = db
+          .query<{ revision: number; routes_json: string | null }, [string]>(
+            "SELECT revision, routes_json FROM ai_ladder WHERE scope = ?",
+          )
+          .get(scope);
+        const saved = ladder?.routes_json
+          ? (JSON.parse(ladder.routes_json) as { provider: string; model: string }[])
+          : [];
+        const routes = [
+          pin,
+          ...saved.filter((r) => r.provider !== pin.provider || r.model !== pin.model),
+        ];
+        db.query(
+          `INSERT INTO ai_ladder (scope, revision, routes_json, updated_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(scope) DO UPDATE SET revision = excluded.revision,
+             routes_json = excluded.routes_json, updated_at = excluded.updated_at`,
+        ).run(scope, (ladder?.revision ?? 0) + 1, JSON.stringify(routes), new Date().toISOString());
+      }
+      db.query("DELETE FROM ai_settings WHERE key = ?").run(key);
+    }
+  }).immediate();
+}
+
+function parseStoredRoute(raw: string): { provider: string; model: string } | null {
+  try {
+    const value = JSON.parse(raw) as { provider?: unknown; model?: unknown } | null;
+    const provider = typeof value?.provider === "string" ? value.provider.trim() : "";
+    const model = typeof value?.model === "string" ? value.model.trim() : "";
+    return provider && model ? { provider, model } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function openDb(path?: string): Database {
   const dbPath = (path ?? process.env.VOKA_DB_PATH ?? DEFAULT_DB_PATH).trim() || DEFAULT_DB_PATH;
   if (dbPath !== ":memory:") {
@@ -412,6 +466,7 @@ export function openDb(path?: string): Database {
     db.exec("PRAGMA busy_timeout = 5000;");
     migrateEmbeddingBackendCheck(db);
     db.exec(SCHEMA_SQL);
+    migrateModelOverrides(db);
     return db;
   } catch (err) {
     db.close();

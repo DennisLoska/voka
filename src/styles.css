@@ -228,17 +228,7 @@ aside[aria-label="Recent chats"] .voka-chat-sessions [data-slot="bulk-delete-bar
   margin-left: auto;
 }
 
-/* Stats Review Activity BarChart responsive typography and tick thinning */
-.voka-activity-chart {
-  min-width: var(--voka-chart-min-w, 0px);
-}
-
-@media (min-width: 1024px) {
-  .voka-activity-chart[data-desktop-auto-width="true"] {
-    min-width: 0px;
-  }
-}
-
+/* Stats Review Activity BarChart tick thinning */
 .voka-activity-chart svg > line {
   vector-effect: non-scaling-stroke;
 }
@@ -251,17 +241,11 @@ aside[aria-label="Recent chats"] .voka-chat-sessions [data-slot="bulk-delete-bar
 }
 
 .voka-activity-chart svg > g > text {
-  font-size: var(--voka-axis-font-size, 11px);
-  transform: translateY(var(--voka-axis-offset-y, 0px));
+  font-size: 11px;
 }
 
 .voka-activity-chart svg > g > text[data-axis-hidden="true"] {
   display: none;
-}
-
-.voka-activity-chart svg > g > g > text {
-  font-size: var(--voka-value-font-size, 10px);
-  transform: translateY(var(--voka-value-offset-y, 0px));
 }
 
 .voka-activity-chart[data-hide-values="true"] svg > g > g > text {

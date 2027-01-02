@@ -644,6 +644,13 @@ function AppContent(): JSX.Element {
       {/* Global Floating Voice Activity Detection (VAD) toggle and Alt+V shortcut */}
       <FloatingVadButton
         controller={voice}
+        // The chat composers carry their own toggle; the floating button would cover them.
+        // Hidden, it keeps the keyboard shortcut.
+        hidden={
+          isFullChatRoute() ||
+          (chatOpen() && isMobileViewport()) ||
+          Boolean(glossaryInspectedCard())
+        }
         bottomOffset={reviewLauncherBottomOffset()}
       />
 
@@ -668,7 +675,7 @@ function AppContent(): JSX.Element {
 export function App(): JSX.Element {
   return (
     <PelenApiProvider apiBase="/api">
-      <ChatSettingsProvider storageKey="voka-chat-settings">
+      <ChatSettingsProvider storageKey="voka-chat-preferences" defaults={{ vadEnabled: true }}>
         <AppContent />
       </ChatSettingsProvider>
     </PelenApiProvider>

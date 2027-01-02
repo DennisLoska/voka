@@ -331,6 +331,7 @@ export function createRouter(
     models: [
       { id: opencodeModel, name: opencodeModel },
       { id: "glm-5.4", name: "GLM 5.4" },
+      { id: "muse-ember-1.1", name: "Muse Ember 1.1" },
       { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
       { id: "gpt-6-luna", name: "GPT-6 Luna" },
       { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },

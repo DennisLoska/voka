@@ -1,9 +1,8 @@
 import type { Database } from "bun:sqlite";
-import type { AiLadderWrite, AiModelOverride, AiVoiceOverride } from "@pelen/kit/chat";
+import type { AiCapability, AiLadderWrite, AiRoute } from "@pelen/kit/chat";
 import type {
-  AiDisabledModelStore,
-  AiLadderStore,
   AiLadderWriteResult,
+  AiSettingsStore,
   StoredAiLadder,
 } from "@pelen/kit/chat/server";
 import { ValidationError } from "./db.ts";
@@ -11,11 +10,10 @@ import { ValidationError } from "./db.ts";
 export const DEFAULT_LMSTUDIO_BASE_URL = "http://127.0.0.1:1234/v1";
 export const DEFAULT_LMSTUDIO_MODEL = "local-model";
 
-const DEFAULT_SCOPE = "default";
-/** `ai_ladder` scope of the embedding ladder; the chat ladder uses the default scope. */
-export const EMBEDDING_LADDER_SCOPE = "embedding";
-const KEY_MODEL_OVERRIDE = "model_override";
-const KEY_VOICE_OVERRIDE = "voice_override";
+/** `ai_ladder` scope of one capability. The chat ladder keeps its original `default` scope. */
+function ladderScope(capability: AiCapability): string {
+  return capability === "chat" ? "default" : capability;
+}
 const KEY_LMSTUDIO = "lmstudio";
 
 export interface LmStudioRuntimeConfig {
@@ -33,21 +31,11 @@ export interface LmStudioUrlValidationOptions {
   allowRemote?: boolean;
 }
 
-export interface SqliteModelOverrideStore {
-  getOverride(): AiModelOverride | null;
-  setOverride(override: AiModelOverride | null): void;
-}
-
-export interface SqliteVoiceOverrideStore {
-  getOverride(): AiVoiceOverride | null;
-  setOverride(override: AiVoiceOverride | null): void;
-}
-
 function isNonEmptyString(value: unknown, maxLen = 200): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.trim().length <= maxLen;
 }
 
-function parseOverride(raw: unknown): AiModelOverride | null {
+function parseRoute(raw: unknown): AiRoute | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return null;
   }
@@ -58,14 +46,14 @@ function parseOverride(raw: unknown): AiModelOverride | null {
   return { provider: obj.provider.trim(), model: obj.model.trim() };
 }
 
-function parseRoutesJson(raw: string | null): AiModelOverride[] | null {
+function parseRoutesJson(raw: string | null): AiRoute[] | null {
   if (raw === null) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return null;
-    const routes: AiModelOverride[] = [];
+    const routes: AiRoute[] = [];
     for (const item of parsed) {
-      const route = parseOverride(item);
+      const route = parseRoute(item);
       if (!route) return null;
       routes.push(route);
     }
@@ -199,19 +187,18 @@ export function validateLmStudioConfigInput(
 }
 
 /**
- * SQLite-backed `AiLadderStore` with atomic optimistic concurrency control.
+ * SQLite-backed `AiSettingsStore`: one fallback ladder per capability (with optimistic concurrency)
+ * and the disabled models.
  */
-export function createSqliteAiLadderStore<Ctx = undefined>(
+export function createSqliteAiSettingsStore<Ctx = undefined>(
   db: Database,
-  options: { scope?: string; now?: () => Date } = {},
-): AiLadderStore<Ctx> {
-  const scope = options.scope ?? DEFAULT_SCOPE;
+  options: { now?: () => Date } = {},
+): AiSettingsStore<Ctx> {
   const getNow = options.now ?? (() => new Date());
 
   const selectStmt = db.prepare<{ revision: number; routes_json: string | null }, [string]>(
     "SELECT revision, routes_json FROM ai_ladder WHERE scope = ?",
   );
-
   const upsertStmt = db.prepare<unknown, [string, number, string | null, string]>(`
     INSERT INTO ai_ladder (scope, revision, routes_json, updated_at)
     VALUES (?, ?, ?, ?)
@@ -220,71 +207,6 @@ export function createSqliteAiLadderStore<Ctx = undefined>(
       routes_json = excluded.routes_json,
       updated_at = excluded.updated_at
   `);
-
-  const readCurrent = (): StoredAiLadder => {
-    const row = selectStmt.get(scope);
-    if (!row) {
-      return { revision: "0", routes: null };
-    }
-    return {
-      revision: String(row.revision),
-      routes: parseRoutesJson(row.routes_json),
-    };
-  };
-
-  const casTransaction = db.transaction((input: AiLadderWrite): AiLadderWriteResult => {
-    const row = selectStmt.get(scope);
-    const currentRevision = row ? row.revision : 0;
-    if (String(currentRevision) !== input.expectedRevision) {
-      return { ok: false };
-    }
-
-    const nextRevision = currentRevision + 1;
-    const cleanRoutes =
-      input.routes === null || input.routes.length === 0
-        ? null
-        : input.routes.map((route) => ({
-            provider: route.provider,
-            model: route.model,
-          }));
-    const routesJson = cleanRoutes === null ? null : JSON.stringify(cleanRoutes);
-
-    upsertStmt.run(scope, nextRevision, routesJson, getNow().toISOString());
-
-    return {
-      ok: true,
-      value: {
-        revision: String(nextRevision),
-        routes: cleanRoutes,
-      },
-    };
-  });
-
-  const casImmediate = (
-    casTransaction as ((input: AiLadderWrite) => AiLadderWriteResult) & {
-      immediate?: (input: AiLadderWrite) => AiLadderWriteResult;
-    }
-  ).immediate;
-
-  return {
-    read() {
-      return readCurrent();
-    },
-    compareAndSet(_ctx, input) {
-      return casImmediate ? casImmediate(input) : casTransaction(input);
-    },
-  };
-}
-
-/**
- * SQLite-backed `AiDisabledModelStore`.
- */
-export function createSqliteDisabledModelStore<Ctx = undefined>(
-  db: Database,
-  options: { now?: () => Date } = {},
-): AiDisabledModelStore<Ctx> {
-  const getNow = options.now ?? (() => new Date());
-
   const listStmt = db.prepare<{ provider: string; model: string }, []>(
     "SELECT provider, model FROM ai_disabled_models ORDER BY provider ASC, model ASC",
   );
@@ -296,108 +218,42 @@ export function createSqliteDisabledModelStore<Ctx = undefined>(
     "DELETE FROM ai_disabled_models WHERE provider = ? AND model = ?",
   );
 
+  const readCurrent = (scope: string): StoredAiLadder => {
+    const row = selectStmt.get(scope);
+    if (!row) {
+      return { revision: "0", routes: null };
+    }
+    return { revision: String(row.revision), routes: parseRoutesJson(row.routes_json) };
+  };
+
+  const casTransaction = db.transaction((write: AiLadderWrite): AiLadderWriteResult => {
+    const scope = ladderScope(write.capability);
+    const currentRevision = selectStmt.get(scope)?.revision ?? 0;
+    if (String(currentRevision) !== write.expectedRevision) {
+      return { ok: false };
+    }
+    const routes = write.routes?.length
+      ? write.routes.map(({ provider, model }) => ({ provider, model }))
+      : null;
+    upsertStmt.run(
+      scope,
+      currentRevision + 1,
+      routes === null ? null : JSON.stringify(routes),
+      getNow().toISOString(),
+    );
+    return { ok: true, value: { revision: String(currentRevision + 1), routes } };
+  });
+
   return {
-    list() {
-      return listStmt.all().map((row) => ({
-        provider: row.provider,
-        model: row.model,
-      }));
-    },
-    setDisabled(_ctx, model, disabled) {
+    readLadder: (_ctx, capability) => readCurrent(ladderScope(capability)),
+    saveLadder: (_ctx, write) => casTransaction.immediate(write),
+    listDisabledModels: () =>
+      listStmt.all().map((row) => ({ provider: row.provider, model: row.model })),
+    setModelDisabled(_ctx, route, disabled) {
       if (disabled) {
-        insertStmt.run(model.provider, model.model, getNow().toISOString());
+        insertStmt.run(route.provider, route.model, getNow().toISOString());
       } else {
-        deleteStmt.run(model.provider, model.model);
-      }
-    },
-  };
-}
-
-/**
- * SQLite-backed single-tenant Model Override store persisted in `ai_settings`.
- */
-export function createSqliteModelOverrideStore(
-  db: Database,
-  options: { now?: () => Date } = {},
-): SqliteModelOverrideStore {
-  const getNow = options.now ?? (() => new Date());
-
-  const readStmt = db.prepare<{ value_json: string }, [string]>(
-    "SELECT value_json FROM ai_settings WHERE key = ?",
-  );
-  const writeStmt = db.prepare<unknown, [string, string, string]>(`
-    INSERT INTO ai_settings (key, value_json, updated_at)
-    VALUES (?, ?, ?)
-    ON CONFLICT(key) DO UPDATE SET
-      value_json = excluded.value_json,
-      updated_at = excluded.updated_at
-  `);
-  const deleteStmt = db.prepare<unknown, [string]>("DELETE FROM ai_settings WHERE key = ?");
-
-  return {
-    getOverride() {
-      const row = readStmt.get(KEY_MODEL_OVERRIDE);
-      if (!row) return null;
-      try {
-        return parseOverride(JSON.parse(row.value_json));
-      } catch {
-        return null;
-      }
-    },
-    setOverride(override) {
-      if (override === null) {
-        deleteStmt.run(KEY_MODEL_OVERRIDE);
-      } else {
-        writeStmt.run(
-          KEY_MODEL_OVERRIDE,
-          JSON.stringify({ provider: override.provider, model: override.model }),
-          getNow().toISOString(),
-        );
-      }
-    },
-  };
-}
-
-/**
- * SQLite-backed single-tenant Voice Transcription Override store persisted in `ai_settings`.
- */
-export function createSqliteVoiceOverrideStore(
-  db: Database,
-  options: { now?: () => Date } = {},
-): SqliteVoiceOverrideStore {
-  const getNow = options.now ?? (() => new Date());
-
-  const readStmt = db.prepare<{ value_json: string }, [string]>(
-    "SELECT value_json FROM ai_settings WHERE key = ?",
-  );
-  const writeStmt = db.prepare<unknown, [string, string, string]>(`
-    INSERT INTO ai_settings (key, value_json, updated_at)
-    VALUES (?, ?, ?)
-    ON CONFLICT(key) DO UPDATE SET
-      value_json = excluded.value_json,
-      updated_at = excluded.updated_at
-  `);
-  const deleteStmt = db.prepare<unknown, [string]>("DELETE FROM ai_settings WHERE key = ?");
-
-  return {
-    getOverride() {
-      const row = readStmt.get(KEY_VOICE_OVERRIDE);
-      if (!row) return null;
-      try {
-        return parseOverride(JSON.parse(row.value_json));
-      } catch {
-        return null;
-      }
-    },
-    setOverride(override) {
-      if (override === null) {
-        deleteStmt.run(KEY_VOICE_OVERRIDE);
-      } else {
-        writeStmt.run(
-          KEY_VOICE_OVERRIDE,
-          JSON.stringify({ provider: override.provider, model: override.model }),
-          getNow().toISOString(),
-        );
+        deleteStmt.run(route.provider, route.model);
       }
     },
   };

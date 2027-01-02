@@ -13,9 +13,7 @@ import {
   scriptedProvider,
 } from "@pelen/kit/testing";
 import {
-  createSqliteAiLadderStore,
-  createSqliteDisabledModelStore,
-  createSqliteModelOverrideStore,
+  createSqliteAiSettingsStore,
   resolveEffectiveLmStudioConfig,
   writeSavedLmStudioConfig,
 } from "../server/ai-store.ts";
@@ -179,7 +177,7 @@ describe("Multi-provider router creation and Offline Mode", () => {
     expect(result.router.modelSettings?.allows({ provider: "gemini", model: "gemini-3.8-flash" })).toBe(true);
     expect(result.router.modelSettings?.allows({ provider: "gemini", model: "gemini-4-hydrogen" })).toBe(true);
 
-    // Appears in /api/ai/settings and can be pinned as model override
+    // Appears in /api/ai/settings and saved as the first ladder step
     const app = createApp(
       { VOKA_DB_PATH: ":memory:", GEMINI_API_KEY: fakeGemini },
       { autoSeed: false },
@@ -187,26 +185,34 @@ describe("Multi-provider router creation and Offline Mode", () => {
     const snapRes = await app.fetch(new Request("http://127.0.0.1:3010/api/ai/settings"));
     expect(snapRes.status).toBe(200);
     const snap = (await snapRes.json()) as AiSettingsSnapshot;
-    expect(snap.effective).toEqual({ provider: "gemini", model: "gemini-3.8-flash" });
+    const chat = snap.capabilities.chat!;
+    expect(chat.effective).toEqual({ provider: "gemini", model: "gemini-3.8-flash" });
     const geminiSnap = snap.providers.find((p) => p.id === "gemini");
     expect(geminiSnap?.state).toBe("ready");
-    expect(snap.catalog.some((m) => m.provider === "gemini" && m.model === "gemini-3.8-flash")).toBe(true);
-    expect(snap.catalog.some((m) => m.provider === "gemini" && m.model === "gemini-4-hydrogen")).toBe(true);
+    const has = (model: string) => chat.catalog.some((m) => m.provider === "gemini" && m.model === model);
+    expect(has("gemini-3.8-flash")).toBe(true);
+    expect(has("gemini-4-hydrogen")).toBe(true);
 
-    const overrideRes = await app.fetch(
-      new Request("http://127.0.0.1:3010/api/ai/settings", {
+    const saveRes = await app.fetch(
+      new Request("http://127.0.0.1:3010/api/ai/settings/ladders", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ provider: "gemini", model: "gemini-4-hydrogen" }),
+        body: JSON.stringify({
+          capability: "chat",
+          expectedRevision: chat.ladder!.revision,
+          routes: [{ provider: "gemini", model: "gemini-4-hydrogen" }],
+        }),
       }),
     );
-    expect(overrideRes.status).toBe(200);
-    const overridden = (await overrideRes.json()) as {
-      override: { provider: string; model: string } | null;
-      effective: { provider: string; model: string } | null;
-    };
-    expect(overridden.override).toEqual({ provider: "gemini", model: "gemini-4-hydrogen" });
-    expect(overridden.effective).toEqual({ provider: "gemini", model: "gemini-4-hydrogen" });
+    expect(saveRes.status).toBe(200);
+    const saved = (await saveRes.json()) as AiSettingsSnapshot;
+    expect(saved.capabilities.chat?.ladder?.saved).toEqual([
+      { provider: "gemini", model: "gemini-4-hydrogen" },
+    ]);
+    expect(saved.capabilities.chat?.effective).toEqual({
+      provider: "gemini",
+      model: "gemini-4-hydrogen",
+    });
   });
 
   test("supports GOOGLE_API_KEY fallback and GEMINI_MODEL override without leaking secrets", async () => {
@@ -296,7 +302,7 @@ describe("Multi-provider router creation and Offline Mode", () => {
 });
 
 describe("SQLite AI settings persistence across DB reopen", () => {
-  test("persists fallback ladder, model override, disabled models, and LM Studio config across restarts", async () => {
+  test("persists fallback ladder, disabled models, and LM Studio config across restarts", async () => {
     const dir = makeTempDir();
     const dbPath = join(dir, "voka.sqlite");
     const base = "http://127.0.0.1:3010";
@@ -306,7 +312,7 @@ describe("SQLite AI settings persistence across DB reopen", () => {
       OPENAI_API_KEY: "test-oai-key",
     };
 
-    // Session 1: configure LM Studio, save custom ladder, disable a model, set override
+    // Session 1: configure LM Studio, save custom ladder, disable a model
     const db1 = openDb(dbPath);
     try {
       const app1 = createApp(env, { db: db1, autoSeed: false });
@@ -341,9 +347,8 @@ describe("SQLite AI settings persistence across DB reopen", () => {
       // Read settings & save a reordered fallback ladder putting lmstudio first
       const snap1Res = await app1.fetch(new Request(`${base}/api/ai/settings`));
       expect(snap1Res.status).toBe(200);
-      const snap1 = (await snap1Res.json()) as {
-        ladderSettings: { revision: string };
-      };
+      const snap1 = (await snap1Res.json()) as AiSettingsSnapshot;
+      const revision = snap1.capabilities.chat!.ladder!.revision;
 
       const customRoutes = [
         { provider: "lmstudio", model: "qwen-tutor-local" },
@@ -352,11 +357,12 @@ describe("SQLite AI settings persistence across DB reopen", () => {
       ];
 
       const saveLadderRes = await app1.fetch(
-        new Request(`${base}/api/ai/settings/ladder`, {
+        new Request(`${base}/api/ai/settings/ladders`, {
           method: "PUT",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            expectedRevision: snap1.ladderSettings.revision,
+            capability: "chat",
+            expectedRevision: revision,
             routes: customRoutes,
           }),
         }),
@@ -365,11 +371,12 @@ describe("SQLite AI settings persistence across DB reopen", () => {
 
       // Stale revision write should fail with 409 conflict
       const staleRes = await app1.fetch(
-        new Request(`${base}/api/ai/settings/ladder`, {
+        new Request(`${base}/api/ai/settings/ladders`, {
           method: "PUT",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            expectedRevision: snap1.ladderSettings.revision,
+            capability: "chat",
+            expectedRevision: revision,
             routes: null,
           }),
         }),
@@ -390,18 +397,6 @@ describe("SQLite AI settings persistence across DB reopen", () => {
       );
       expect(disableRes.status).toBe(200);
 
-      // Save an explicit model override
-      const overrideRes = await app1.fetch(
-        new Request(`${base}/api/ai/settings`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            provider: "openai",
-            model: "gpt-6.2-sol",
-          }),
-        }),
-      );
-      expect(overrideRes.status).toBe(200);
     } finally {
       db1.close();
     }
@@ -425,35 +420,19 @@ describe("SQLite AI settings persistence across DB reopen", () => {
 
       const snap2Res = await app2.fetch(new Request(`${base}/api/ai/settings`));
       expect(snap2Res.status).toBe(200);
-      const snap2 = (await snap2Res.json()) as {
-        source: string;
-        effective: { provider: string; model: string } | null;
-        override: { provider: string; model: string } | null;
-        ladderSettings?: {
-          revision: string;
-          saved: Array<{ provider: string; model: string }> | null;
-          invalid: boolean;
-        };
-        modelSettings?: {
-          editable: boolean;
-          disabled: Array<{ provider: string; model: string }>;
-        };
-      };
+      const snap2 = (await snap2Res.json()) as AiSettingsSnapshot;
+      const chat = snap2.capabilities.chat!;
 
-      expect(snap2.source).toBe("override");
-      expect(snap2.override).toEqual({ provider: "openai", model: "gpt-6.2-sol" });
-      expect(snap2.effective).toEqual({ provider: "openai", model: "gpt-6.2-sol" });
-      expect(snap2.ladderSettings?.revision).toBe("1");
-      expect(snap2.ladderSettings?.invalid).toBe(false);
-      expect(snap2.ladderSettings?.saved).toEqual([
+      expect(chat.effective).toEqual({ provider: "lmstudio", model: "qwen-tutor-local" });
+      expect(chat.ladder?.revision).toBe("1");
+      expect(chat.ladder?.invalid).toBe(false);
+      expect(chat.ladder?.saved).toEqual([
         { provider: "lmstudio", model: "qwen-tutor-local" },
         { provider: "openai", model: "gpt-6.2-sol" },
         { provider: "anthropic", model: "claude-sonnet-5-5" },
       ]);
-      expect(snap2.modelSettings?.editable).toBe(true);
-      expect(snap2.modelSettings?.disabled).toEqual([
-        { provider: "openai", model: "gpt-6-luna" },
-      ]);
+      expect(snap2.models.editable).toBe(true);
+      expect(snap2.models.disabled).toEqual([{ provider: "openai", model: "gpt-6-luna" }]);
     } finally {
       db2.close();
     }
@@ -655,7 +634,7 @@ describe("SQLite AI settings persistence across DB reopen", () => {
     }
   });
 
-  test("disabling LM Studio clears a stale lmstudio model override so chat/tutor keep working", async () => {
+  test("disabling LM Studio keeps chat/tutor working with a saved lmstudio ladder", async () => {
     const db = openDb(":memory:");
     try {
       upsertDeck(db, TUTOR_TEST_DECK);
@@ -666,15 +645,18 @@ describe("SQLite AI settings persistence across DB reopen", () => {
       );
       const base = "http://127.0.0.1:3010";
 
-      // Pin lmstudio override
-      const pinRes = await app.fetch(
-        new Request(`${base}/api/ai/settings`, {
+      const saveRes = await app.fetch(
+        new Request(`${base}/api/ai/settings/ladders`, {
           method: "PUT",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ provider: "lmstudio", model: "local-model" }),
+          body: JSON.stringify({
+            capability: "chat",
+            expectedRevision: "0",
+            routes: [{ provider: "lmstudio", model: "local-model" }],
+          }),
         }),
       );
-      expect(pinRes.status).toBe(200);
+      expect(saveRes.status).toBe(200);
 
       // Now disable LM Studio via /api/ai/runtime (overrides env and returns to offline mode)
       const disableRes = await app.fetch(
@@ -692,7 +674,7 @@ describe("SQLite AI settings persistence across DB reopen", () => {
       const disableData = (await disableRes.json()) as { mode: string };
       expect(disableData.mode).toBe("offline");
 
-      // Stale lmstudio override should be cleared so tutor works cleanly in Offline Mode
+      // A saved ladder with a removed provider is ignored, so tutor works cleanly in Offline Mode
       const tutorRes = await app.fetch(
         new Request(`${base}/api/tutor/chat?cardId=${cardRow.id}`, {
           method: "POST",
@@ -711,17 +693,62 @@ describe("SQLite AI settings persistence across DB reopen", () => {
     }
   });
 
+  test("turns a pre-0.16 model override into the first ladder step and deletes it", () => {
+    const dir = makeTempDir();
+    const dbPath = join(dir, "legacy.sqlite");
+    const pin = JSON.stringify({ provider: "anthropic", model: "claude-haiku-5-5" });
+
+    const db1 = openDb(dbPath);
+    try {
+      createSqliteAiSettingsStore(db1).saveLadder(undefined, {
+        capability: "chat",
+        expectedRevision: "0",
+        routes: [
+          { provider: "openai", model: "gpt-6-luna" },
+          { provider: "anthropic", model: "claude-haiku-5-5" },
+        ],
+      });
+      for (const key of ["model_override", "voice_override"]) {
+        db1.run(
+          "INSERT INTO ai_settings (key, value_json, updated_at) VALUES (?, ?, '')",
+          key,
+          key === "model_override" ? pin : JSON.stringify({ provider: "openai", model: "whisper-1" }),
+        );
+      }
+    } finally {
+      db1.close();
+    }
+
+    const db2 = openDb(dbPath);
+    try {
+      const store = createSqliteAiSettingsStore(db2);
+      expect(store.readLadder(undefined, "chat")).toEqual({
+        revision: "2",
+        routes: [
+          { provider: "anthropic", model: "claude-haiku-5-5" },
+          { provider: "openai", model: "gpt-6-luna" },
+        ],
+      });
+      expect(store.readLadder(undefined, "transcription")).toEqual({
+        revision: "1",
+        routes: [{ provider: "openai", model: "whisper-1" }],
+      });
+      expect(db2.query("SELECT key FROM ai_settings WHERE key LIKE '%override'").all()).toEqual([]);
+    } finally {
+      db2.close();
+    }
+  });
+
   test("direct SQLite store helpers work cleanly across reopen", () => {
     const dir = makeTempDir();
     const dbPath = join(dir, "stores.sqlite");
 
     const db1 = openDb(dbPath);
     try {
-      const ladder = createSqliteAiLadderStore(db1);
-      const disabled = createSqliteDisabledModelStore(db1);
-      const override = createSqliteModelOverrideStore(db1);
+      const store = createSqliteAiSettingsStore(db1);
 
-      const cas = ladder.compareAndSet(undefined, {
+      const cas = store.saveLadder(undefined, {
+        capability: "chat",
         expectedRevision: "0",
         routes: [{ provider: "anthropic", model: "claude-sonnet-5-5" }],
       });
@@ -733,8 +760,7 @@ describe("SQLite AI settings persistence across DB reopen", () => {
         },
       });
 
-      disabled.setDisabled(undefined, { provider: "openai", model: "gpt-6-luna" }, true);
-      override.setOverride({ provider: "anthropic", model: "claude-sonnet-5-5" });
+      store.setModelDisabled(undefined, { provider: "openai", model: "gpt-6-luna" }, true);
       writeSavedLmStudioConfig(db1, {
         enabled: true,
         baseUrl: "http://127.0.0.1:1234/v1",
@@ -746,16 +772,15 @@ describe("SQLite AI settings persistence across DB reopen", () => {
 
     const db2 = openDb(dbPath);
     try {
-      const ladder = createSqliteAiLadderStore(db2);
-      const disabled = createSqliteDisabledModelStore(db2);
-      const override = createSqliteModelOverrideStore(db2);
+      const store = createSqliteAiSettingsStore(db2);
 
-      expect(ladder.read(undefined)).toEqual({
+      expect(store.readLadder(undefined, "chat")).toEqual({
         revision: "1",
         routes: [{ provider: "anthropic", model: "claude-sonnet-5-5" }],
       });
-      expect(disabled.list(undefined)).toEqual([{ provider: "openai", model: "gpt-6-luna" }]);
-      expect(override.getOverride()).toEqual({ provider: "anthropic", model: "claude-sonnet-5-5" });
+      expect(store.listDisabledModels(undefined)).toEqual([
+        { provider: "openai", model: "gpt-6-luna" },
+      ]);
       expect(resolveEffectiveLmStudioConfig(db2, {})).toEqual({
         enabled: true,
         baseUrl: "http://127.0.0.1:1234/v1",

@@ -121,7 +121,7 @@ Track your daily streak, review activity across selectable presets or custom dat
 
 ### Ordered Settings & Multi-Provider AI Control
 
-Manage study behavior and AI routing from the structured **Settings** view: **Study Preferences** (default card flip direction), **Deck & Database Summary**, **AI Providers** (with a SQLite-persisted local LM Studio endpoint form), one card each for the **Chat model** and the **Embedding model** (each with its own fallback ladder), **Models**, and **Voice & Speech-to-Text**. Changing the embedding model re-indexes every card. Light and dark themes are controlled solely via the `<ThemeSwitcher>` in the header.
+Manage study behavior and AI routing from the structured **Settings** view: **Study Preferences** (default card flip direction), **Deck & Database Summary**, a SQLite-persisted **Local AI Endpoint** form, one card each for **Text**, **Embedding**, and **Speech to text** (pick a model or order a fallback ladder), **Providers** and their models, **Voice & Speech-to-Text**, and **Voice Activity Detection**. Changing the embedding model re-indexes every card. Light and dark themes are controlled solely via the `<ThemeSwitcher>` in the header.
 
 ### Mobile-First Study Experience
 
@@ -220,7 +220,7 @@ flowchart LR
 | `POST /api/chat` / `GET /api/chat/sessions` | Stream general AI Chat SSE replies with session management and `get_card_recall_history` tool support |
 | `POST /api/tutor/chat?cardId=<id>` | Stream card-anchored AI Tutor SSE replies bound to the specified card |
 | `GET /api/ai/runtime` / `PUT /api/ai/runtime` | Read multi-provider status and persist validated LM Studio endpoint config in SQLite |
-| `GET /api/ai/settings` / `PUT /api/ai/settings` (+ `/ladder`, `/models`, `/voice`, `/capabilities`) | Read and update SQLite-persisted chat and embedding fallback ladders, voice override, disabled models, and model override |
+| `GET /api/ai/settings`, `PUT /api/ai/settings/ladders`, `GET`/`POST`/`PUT /api/ai/settings/models` | Read and update the SQLite-persisted text, embedding, and speech-to-text fallback ladders and disabled models |
 
 ---
 

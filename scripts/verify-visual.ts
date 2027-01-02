@@ -4533,17 +4533,15 @@ export async function runVisualVerification(
             await navigateToRoute(page, viewport, "Settings");
             await page.locator('h1:has-text("Settings")').waitFor({ state: "visible" });
             await page.getByText("Total Cards").waitFor({ state: "visible" });
-            await page
-              .getByRole("heading", { name: "AI Providers & Local Endpoint", level: 3 })
-              .waitFor({ state: "visible" });
-            for (const name of ["Chat model", "Embedding model", "Models", "Chat"]) {
+            for (const name of ["Local AI Endpoint", "Text", "Embedding", "Speech to text", "Providers"]) {
               await page.getByRole("heading", { name, level: 3, exact: true }).waitFor({
                 state: "visible",
               });
             }
-            await page.getByRole("heading", { name: "Voice & Speech-to-Text", level: 3 }).waitFor({
+            await page.getByRole("heading", { name: "Voice Activity Detection", level: 3 }).waitFor({
               state: "visible",
             });
+            await page.getByRole("group", { name: "Text fallback ladder", exact: true }).waitFor({ state: "visible" });
             await page.getByText("Offline Mode").waitFor({ state: "visible" });
             await waitForStableFrame(page);
           } finally {
@@ -4553,12 +4551,13 @@ export async function runVisualVerification(
           const expectedCardOrder = [
             "Study Preferences",
             "Deck & Database Summary",
-            "AI Providers & Local Endpoint",
-            "Chat model",
-            "Embedding model",
-            "Models",
-            "Chat",
+            "Local AI Endpoint",
+            "Text",
+            "Embedding",
+            "Speech to text",
+            "Providers",
             "Voice & Speech-to-Text",
+            "Voice Activity Detection",
           ];
           const settingsCardHeadingInfo = await page.evaluate(() => {
             const headings = Array.from(document.querySelectorAll<HTMLElement>("main h3"));
@@ -4577,14 +4576,11 @@ export async function runVisualVerification(
 
           const settingsText = (await page.locator("main").textContent()) ?? "";
           const hasAppearanceThemeCard = /Appearance\s*Theme|Appearance/i.test(settingsText);
-          const hasRedundantProvidersCard =
-            actualCardTitles.includes("Providers") ||
-            settingsText.includes("Provider availability in fallback ladder order.");
           const hasAllProviders =
-            settingsText.includes("Anthropic") &&
-            settingsText.includes("OpenCode Go") &&
-            settingsText.includes("OpenAI") &&
-            settingsText.includes("LM Studio");
+            settingsText.includes("anthropic") &&
+            settingsText.includes("opencode-go") &&
+            settingsText.includes("openai") &&
+            settingsText.includes("gemini");
           const lmUrlFontPx = await getComputedFontSizePx(page, "#lmstudio-base-url");
           const lmModelFontPx = await getComputedFontSizePx(page, "#lmstudio-default-model");
           const aiSectionBox = await getBoundingBoxSummary(page, "form:has(#lmstudio-base-url)");
@@ -4593,78 +4589,60 @@ export async function runVisualVerification(
           const settingsShotPath = join(outDir, `settings-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: settingsShotPath });
 
-          // End-to-end 3-mode Voice & Speech-to-Text tabs verification (Browser / Provider API / Local WebGPU)
+          // End-to-end 3-mode voice selection (Browser / Provider API / Local WebGPU)
           let voiceModesVerified = false;
           let voiceTabsOverflow = false;
-          let minVoiceTabHeight = 0;
           const voiceHeading = page
             .getByRole("heading", { name: "Voice & Speech-to-Text", level: 3 })
             .first();
           await voiceHeading.scrollIntoViewIfNeeded();
-          const voiceTabBrowser = page.getByRole("tab", { name: /Browser \(Web Speech API\)/i });
-          const voiceTabProvider = page.getByRole("tab", { name: /Provider API \(Server\)/i });
-          const voiceTabLocal = page.getByRole("tab", { name: /Local in Browser \(WebGPU\)/i });
-          await voiceTabBrowser.waitFor({ state: "visible" });
-          await voiceTabProvider.waitFor({ state: "visible" });
-          await voiceTabLocal.waitFor({ state: "visible" });
-
-          const tabHeights = await Promise.all([
-            voiceTabBrowser.boundingBox().then((b) => Math.round(b?.height ?? 0)),
-            voiceTabProvider.boundingBox().then((b) => Math.round(b?.height ?? 0)),
-            voiceTabLocal.boundingBox().then((b) => Math.round(b?.height ?? 0)),
-          ]);
-          minVoiceTabHeight = Math.min(...tabHeights);
-          const browserTabMetrics = await measureLayoutMetrics(page);
-          if (
-            browserTabMetrics.scrollWidth > browserTabMetrics.innerWidth ||
-            browserTabMetrics.overflowContainers.length > 0
-          ) {
-            voiceTabsOverflow = true;
+          const voiceModes = [
+            /Browser \(Web Speech API\)/i,
+            /Provider API \(Server\)/i,
+            /Local in Browser \(WebGPU\)/i,
+          ];
+          const modeHeights: number[] = [];
+          let hasLocalParakeet = false;
+          for (const [index, name] of voiceModes.entries()) {
+            const radio = page.getByRole("radio", { name }).first();
+            await radio.waitFor({ state: "attached" });
+            modeHeights.push(
+              await radio.evaluate((el) =>
+                Math.round((el.closest("label") ?? el.parentElement!).getBoundingClientRect().height),
+              ),
+            );
+            await page.getByText(name).first().click();
+            await waitForStableFrame(page);
+            const metrics = await measureLayoutMetrics(page);
+            if (metrics.scrollWidth > metrics.innerWidth || metrics.overflowContainers.length > 0) {
+              voiceTabsOverflow = true;
+            }
+            if (index === 1) {
+              await voiceHeading.scrollIntoViewIfNeeded();
+              await page.screenshot({
+                path: join(outDir, `settings-voice-${viewport.name}-${theme.name}.png`),
+              });
+            }
+            if (index === 2) {
+              await page.getByText("Parakeet").first().waitFor({ state: "visible" });
+              hasLocalParakeet = true;
+            }
           }
-
-          await voiceTabProvider.click();
+          await page.getByText(voiceModes[0]!).first().click();
           await waitForStableFrame(page);
-          const providerTabMetrics = await measureLayoutMetrics(page);
-          if (
-            providerTabMetrics.scrollWidth > providerTabMetrics.innerWidth ||
-            providerTabMetrics.overflowContainers.length > 0
-          ) {
-            voiceTabsOverflow = true;
-          }
-          const voiceProviderShotPath = join(
-            outDir,
-            `settings-voice-${viewport.name}-${theme.name}.png`,
-          );
-          await voiceHeading.scrollIntoViewIfNeeded();
-          await page.screenshot({ path: voiceProviderShotPath });
-
-          await voiceTabLocal.click();
-          await waitForStableFrame(page);
-          const localTabMetrics = await measureLayoutMetrics(page);
-          if (
-            localTabMetrics.scrollWidth > localTabMetrics.innerWidth ||
-            localTabMetrics.overflowContainers.length > 0
-          ) {
-            voiceTabsOverflow = true;
-          }
-          const hasLocalParakeet = ((await page.locator("main").textContent()) ?? "").includes(
-            "Parakeet",
-          );
-
-          await voiceTabBrowser.click();
-          await waitForStableFrame(page);
+          const minVoiceTabHeight = Math.min(...modeHeights);
           const mobileVoiceTabsHitOk = !viewport.isMobile || minVoiceTabHeight >= 44;
           voiceModesVerified = !voiceTabsOverflow && hasLocalParakeet && mobileVoiceTabsHitOk;
 
-          // End-to-end mouse interaction on Fallback Ladder model dropdown
-          // (verifies upstream @pelen/kit@0.11.0 drag-capture fix for portaled Kobalte Select).
+          // End-to-end mouse interaction on a Fallback Ladder step's model picker.
           const settingsMain = page.locator("main");
           const settingsCard = (title: string) =>
             settingsMain
               .getByRole("heading", { name: title, level: 3, exact: true })
               .locator("xpath=ancestor::div[contains(@class,'rounded-')][1]");
-          const chatCard = settingsCard("Chat model");
-          const embeddingCard = settingsCard("Embedding model");
+          const chatCard = settingsCard("Text");
+          const embeddingCard = settingsCard("Embedding");
+          const chatLadder = chatCard.getByRole("group", { name: "Text fallback ladder", exact: true });
 
           // The cards are taller than the viewport, so grow it to capture a whole card.
           const settingsPage = page;
@@ -4676,79 +4654,49 @@ export async function runVisualVerification(
             await waitForStableFrame(settingsPage);
           };
 
-          // Embedding capability card with its own ladder expanded.
-          await embeddingCard.getByRole("button", { name: "Embedding fallback ladder" }).click();
-          await waitForStableFrame(page);
           const embeddingLayout = await measureLayoutMetrics(page);
           const embeddingCardOverflow =
             embeddingLayout.scrollWidth > embeddingLayout.innerWidth ||
             embeddingLayout.overflowContainers.length > 0;
           await screenshotCard(embeddingCard, "settings-embedding");
-          await chatCard.getByRole("button", { name: "Fallback ladder" }).click();
-          await waitForStableFrame(page);
           await screenshotCard(chatCard, "settings-chat");
 
-          const ladderCombobox = chatCard
-            .locator('button[role="combobox"][aria-label="Model for openai"]')
-            .first();
-          await ladderCombobox.scrollIntoViewIfNeeded();
-          await ladderCombobox.waitFor({ state: "visible" });
-          const initialLadderModel = ((await ladderCombobox.textContent()) ?? "").trim();
-          await ladderCombobox.click();
-          const ladderListbox = page.locator('[role="listbox"]').first();
-          await ladderListbox.waitFor({ state: "visible" });
-          const ladderOptions = ladderListbox.locator('[role="option"]');
-          await ladderOptions.nth(1).waitFor({ state: "visible" });
-          const ladderOptionCount = await ladderOptions.count();
-          let clickedOptionText = "";
-          for (let i = 0; i < ladderOptionCount; i += 1) {
-            const option = ladderOptions.nth(i);
-            const rawText = ((await option.textContent()) ?? "").trim();
-            if (rawText && !rawText.includes(initialLadderModel)) {
-              clickedOptionText = rawText;
-              await option.click();
-              break;
-            }
-          }
-          await ladderListbox.waitFor({ state: "hidden" });
+          const ladderStep = chatLadder.locator("button[data-model]").first();
+          await ladderStep.scrollIntoViewIfNeeded();
+          const initialLadderModel = (await ladderStep.getAttribute("data-model")) ?? "";
+          await ladderStep.click();
+          // A model already on the ladder cannot be picked twice, so choose an unused one.
+          await page.getByRole("option", { name: /gpt-6-luna/i }).first().click();
           await waitForStableFrame(page);
-          const updatedLadderModel = ((await ladderCombobox.textContent()) ?? "").trim();
+          const updatedLadderModel =
+            (await chatLadder.locator("button[data-model]").first().getAttribute("data-model")) ?? "";
           const ladderDropdownUpdated =
-            clickedOptionText.length > 0 &&
-            updatedLadderModel.length > 0 &&
-            updatedLadderModel !== initialLadderModel;
+            initialLadderModel === "offline" && updatedLadderModel === "gpt-6-luna";
+          await chatLadder.getByRole("button", { name: "Discard" }).click();
+          await waitForStableFrame(page);
 
-          const discardLadderBtn = chatCard.getByRole("button", { name: "Discard changes" }).first();
-          if (await discardLadderBtn.isEnabled()) {
-            await discardLadderBtn.click();
-            await waitForStableFrame(page);
-          }
-
-          // End-to-end check that the chat card's active route follows its own override
-          // and the LM Studio form (no reload required).
-          let activeModelSyncedOnOverride = false;
-          let activeModelSyncedOnReset = false;
+          // Picking a model saves it as the first ladder step; Reset returns to the deployment ladder.
+          let pickedModelSaved = false;
+          let ladderReset = false;
           try {
-            const overrideOptionBtn = chatCard
-              .locator("ul button[aria-pressed]")
-              .filter({ hasText: "gpt-6.2-sol" })
-              .first();
-            await overrideOptionBtn.scrollIntoViewIfNeeded();
-            await overrideOptionBtn.click();
-            const saveOverrideBtn = chatCard.getByRole("button", { name: "Save Override" }).first();
-            await saveOverrideBtn.click();
-            await chatCard.getByText("Model Override", { exact: true }).first().waitFor({ state: "visible" });
-            await chatCard.getByText("No ready chat route").waitFor({ state: "visible" });
-            activeModelSyncedOnOverride = true;
+            const modelPicker = chatCard.getByRole("group", { name: "Text model", exact: true });
+            await modelPicker.locator("button").first().click();
+            await page.getByRole("option", { name: /gpt-6.2-sol/i }).first().click();
+            await chatCard.getByText("Saved ladder").first().waitFor({ state: "visible" });
+            pickedModelSaved = true;
 
-            const resetOverrideBtn = chatCard.getByRole("button", { name: "Reset to Defaults" }).first();
-            await resetOverrideBtn.click();
-            await chatCard.getByText("Deployment Defaults", { exact: true }).first().waitFor({ state: "visible" });
+            await chatLadder.getByRole("button", { name: "Reset" }).click();
+            await chatCard.getByText("Deployment Defaults").first().waitFor({ state: "visible" });
             await chatCard.getByText("offline / offline").first().waitFor({ state: "visible" });
-            activeModelSyncedOnReset = true;
+            ladderReset = true;
           } finally {
-            if (!activeModelSyncedOnReset) {
-              await page.request.delete(`${server.baseUrl}/api/ai/settings`).catch(() => {});
+            if (!ladderReset) {
+              await page.request
+                .put(`${server.baseUrl}/api/ai/settings/ladders`, {
+                  headers: { "content-type": "application/json" },
+                  data: { capability: "chat", expectedRevision: "1", routes: null },
+                })
+                .catch(() => {});
             }
           }
 
@@ -4810,9 +4758,6 @@ export async function runVisualVerification(
               `Settings cards are not vertically ordered top-to-bottom: ${JSON.stringify(settingsCardHeadingInfo)}`,
             );
           }
-          if (hasRedundantProvidersCard) {
-            settingsFailures.push("Settings view unexpectedly rendered the bottom Providers card");
-          }
           if (settingsGetRequests !== 1) {
             settingsFailures.push(
               `Expected exactly 1 GET /api/ai/settings request on Settings load, got ${settingsGetRequests}`,
@@ -4823,12 +4768,12 @@ export async function runVisualVerification(
           }
           if (!ladderDropdownUpdated) {
             settingsFailures.push(
-              `Fallback ladder model dropdown click did not update combobox (initial="${initialLadderModel}", clicked="${clickedOptionText}", updated="${updatedLadderModel}", options=${ladderOptionCount})`,
+              `Fallback ladder step picker did not update (initial="${initialLadderModel}", updated="${updatedLadderModel}")`,
             );
           }
-          if (!activeModelSyncedOnOverride || !activeModelSyncedOnReset) {
+          if (!pickedModelSaved || !ladderReset) {
             settingsFailures.push(
-              `Chat model card did not sync live across override save/reset (save=${activeModelSyncedOnOverride}, reset=${activeModelSyncedOnReset})`,
+              `Text card did not follow the ladder save/reset (save=${pickedModelSaved}, reset=${ladderReset})`,
             );
           }
           if (!lmStudioSyncedOnEnable || !lmStudioSyncedOnDisable) {
@@ -4870,14 +4815,13 @@ export async function runVisualVerification(
             ...settingsDiag,
             assertions: {
               appearanceThemeCardAbsent: !hasAppearanceThemeCard,
-              redundantProvidersCardAbsent: !hasRedundantProvidersCard,
               cardOrderMatches,
               cardTopsMonotonic,
               settingsGetRequests,
               embeddingCardOverflow,
               ladderDropdownUpdated,
-              activeModelSyncedOnOverride,
-              activeModelSyncedOnReset,
+              pickedModelSaved,
+              ladderReset,
               lmStudioSyncedOnEnable,
               lmStudioSyncedOnDisable,
               voiceModesVerified,
@@ -5983,6 +5927,7 @@ export async function runVisualVerification(
         await page.locator('[data-testid="chat-page-view"]').waitFor({ state: "visible" });
         await waitForStableFrame(page);
 
+        const floatingVadVisible = await page.locator("[data-floating-vad-button]").isVisible();
         const textarea = page.locator(".voka-chat-composer textarea").first();
         await textarea.fill("Explain");
         const micBtn = page.locator('.voka-chat-composer button[aria-label="Start voice input"]');
@@ -6040,6 +5985,9 @@ export async function runVisualVerification(
         const voiceDiag = diagnostics.snapshot();
         const voiceFailures = evaluateBaseFailures(recordingLayout, voiceDarkTheme, voiceDiag);
 
+        if (floatingVadVisible) {
+          voiceFailures.push("Floating VAD button covers the chat composer on /chat");
+        }
         if (finalDraft !== "Explain idempotency keys in APIs") {
           voiceFailures.push(
             `Expected deduplicated continuous dictation draft "Explain idempotency keys in APIs", got "${finalDraft}"`,
