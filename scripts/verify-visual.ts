@@ -1699,6 +1699,13 @@ export async function runVisualVerification(
             }
           }
 
+          if (
+            viewport.isMobile &&
+            (await page.locator("[data-floating-vad-button]").isVisible())
+          ) {
+            tutorFailures.push("Floating VAD button stays active under the mobile tutor drawer");
+          }
+
           const tutorShotPath = join(outDir, `tutor-drawer-${viewport.name}-${theme.name}.png`);
           await page.screenshot({ path: tutorShotPath });
 
@@ -5927,7 +5934,9 @@ export async function runVisualVerification(
         await page.locator('[data-testid="chat-page-view"]').waitFor({ state: "visible" });
         await waitForStableFrame(page);
 
-        const vadBox = await page.locator("[data-floating-vad-button]").boundingBox();
+        const vadButton = page.locator("[data-floating-vad-button]");
+        const vadVisible = await vadButton.isVisible();
+        const vadBox = vadVisible ? await vadButton.boundingBox() : null;
         const coveredByVad: string[] = [];
         for (const selector of [".voka-chat-composer", ".voka-chat-sessions"]) {
           const element = page.locator(`${selector}:visible`).first();
@@ -6000,6 +6009,9 @@ export async function runVisualVerification(
         const voiceDiag = diagnostics.snapshot();
         const voiceFailures = evaluateBaseFailures(recordingLayout, voiceDarkTheme, voiceDiag);
 
+        if (viewport.isMobile && vadVisible) {
+          voiceFailures.push("Floating VAD button shows on mobile /chat");
+        }
         if (coveredByVad.length > 0) {
           voiceFailures.push(`Floating VAD button covers ${coveredByVad.join(", ")} on /chat`);
         }

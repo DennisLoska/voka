@@ -146,7 +146,7 @@ export function computeVisibleTickIndices(count: number, minStep: number): Set<n
 export function computeActivityChartLayout(daysCount: number): ActivityChartLayout {
   const count = Math.max(1, Math.floor(daysCount));
   const thinLabels = count > 14;
-  // Matches the kit's group width: the longest label (about 7px a character) or, unlabeled, a value.
+  // At least the kit's group width: the longest label (about 7px a character) or, unlabeled, a value.
   const pitchPx = thinLabels ? 26 : 50;
   const minStep = thinLabels ? Math.ceil(84 / pitchPx) : 1;
 
