@@ -193,7 +193,7 @@ export function RecallHistorySidebar(props: RecallHistorySidebarProps): JSX.Elem
       <SheetContent
         side="right"
         data-testid="recall-history-sidebar"
-        class="flex w-[min(94vw,30rem)] flex-col overflow-hidden p-0"
+        class="flex w-[min(94vw,30rem)] flex-col gap-0 overflow-hidden p-0"
       >
         <div class="shrink-0 border-b border-border px-5 pt-5 pr-12 pb-4">
           <div class="mb-1.5 flex flex-wrap items-center gap-2">

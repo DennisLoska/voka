@@ -360,7 +360,7 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     const container = chartInnerEl();
     if (!container || items.length === 0) return;
 
-    const shouldFocus = restoreBarFocus;
+    let shouldFocus = restoreBarFocus;
     restoreBarFocus = false;
 
     let cancelled = false;
@@ -484,6 +484,10 @@ export function StatsView(props: StatsViewProps): JSX.Element {
       attributeFilter: ["viewBox"],
     });
     queueMicrotask(redecorate);
+    // Only the redraws of this change may move focus back to the bar, not a later resize.
+    requestAnimationFrame(() => {
+      shouldFocus = false;
+    });
     onCleanup(() => observer.disconnect());
   });
 

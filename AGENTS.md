@@ -1,6 +1,6 @@
 # Voka - Agent Guide
 
-Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabulary and concept mastery web app built with SolidJS, Hono, Bun SQLite (`bun:sqlite`), and `@pelen/kit@0.12.0`.
+Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabulary and concept mastery web app built with SolidJS, Hono, Bun SQLite (`bun:sqlite`), and `@pelen/kit@0.16.0`.
 
 ## 12-Factor Data & Config Split
 
@@ -62,7 +62,7 @@ Mobile usability at `390x844` is a binding architectural invariant, not an after
 Before writing or refactoring UI, chat, AI routing, theme, or test code in Voka:
 
 - **Read the shipped skills first:** Check the relevant `node_modules/@pelen/kit/skills/*/SKILL.md` files (`pelen`, `pelen-ui`, `pelen-chat`, `pelen-ai`, `pelen-themes`, `pelen-testing`) and inspect `@pelen/kit`'s TypeScript declarations before inventing abstractions.
-- **Compose high-level `@pelen/kit/ui` components instead of hand-rolling equivalents:** Always reuse `<ChatSidebar>`, `<ChatPanel>`, `createPelenChat`, `<AiSettingsPanel>`, `<PageHeader>`, `<MetricCard>`, `<BarChart>`, `<ProgressBar>`, `<ThemeSwitcher>`, `<Toaster>`, and the 68 built-in `ICON_CATALOG` icons before writing custom HTML, CSS, state reducers, or SVG icons (`createIcon` is reserved for icons genuinely absent from `ICON_CATALOG`).
+- **Compose high-level `@pelen/kit/ui` components instead of hand-rolling equivalents:** Always reuse `<ChatSidebar>`, `<ChatPanel>`, `createPelenChat`, `<AiSettingsProvider>` with its settings blocks, `<PageHeader>`, `<MetricCard>`, `<BarChart>`, `<ProgressBar>`, `<ThemeSwitcher>`, `<Toaster>`, and the 70 built-in `ICON_CATALOG` icons before writing custom HTML, CSS, state reducers, or SVG icons (`createIcon` is reserved for icons genuinely absent from `ICON_CATALOG`).
 - **Use `@pelen/kit/testing` for router and chat tests:** Exercise multi-provider routing, cooldowns, fallbacks, and chat handlers with `createTestRouter`, `scriptedProvider`, `reply`, `fail`, `expectRoutes`, and `runChatTurn` instead of hand-rolled `custom()` transports.
 
 ## Key Conventions

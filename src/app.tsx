@@ -39,6 +39,7 @@ import {
 import { CardTutorDrawer, type TutorCardContext } from "./components/CardTutorDrawer.tsx";
 import { VokaLogo } from "./components/VokaBrand.tsx";
 import { fetchStats } from "./lib/api.ts";
+import { createVokaChatSettings } from "./lib/chat-settings.ts";
 import { IconBarChart, IconBookOpen, IconFlip, IconLayers } from "./lib/domain-style.tsx";
 import {
   createLocalVoiceOrtLoader,
@@ -250,6 +251,8 @@ function AppContent(): JSX.Element {
     },
     localEngine: localVoiceEngine,
     onTranscript: (text, mode) => {
+      // Hands-free speech outside a composer would land in a hidden draft, so show the drawer.
+      if (currentPath() !== "/chat" && !untrack(chatOpen)) setChatOpen(true);
       const target = activeVoiceTarget ?? resolveCurrentVoiceTarget();
       if (mode !== "browser") {
         activeVoiceTarget = null;
@@ -675,7 +678,7 @@ function AppContent(): JSX.Element {
 export function App(): JSX.Element {
   return (
     <PelenApiProvider apiBase="/api">
-      <ChatSettingsProvider storageKey="voka-chat-preferences" defaults={{ vadEnabled: true }}>
+      <ChatSettingsProvider settings={createVokaChatSettings()}>
         <AppContent />
       </ChatSettingsProvider>
     </PelenApiProvider>

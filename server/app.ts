@@ -25,6 +25,7 @@ import {
 import { Hono, type Context } from "hono";
 import {
   createSqliteAiSettingsStore,
+  migrateModelOverrides,
   isRemoteLmStudioAllowed,
   resolveEffectiveLmStudioConfig,
   validateLmStudioConfigInput,
@@ -340,6 +341,17 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): Hono {
   };
 
   let active = buildActiveSnapshot();
+
+  migrateModelOverrides(db, (capability, routes) => {
+    const settings = active.router.capabilitySettings;
+    try {
+      if (capability === "chat") active.router.ladderSettings?.validateLadder(routes);
+      else if (capability === "transcription") settings?.transcription.validateRoutes(routes);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 
   const refreshIfOpenCodeAuthChanged = () => {
     if (options.router || env.OPENCODE_API_KEY?.trim() || !openCodeAuthPath) {

@@ -694,48 +694,57 @@ describe("SQLite AI settings persistence across DB reopen", () => {
   });
 
   test("turns a pre-0.16 model override into the first ladder step and deletes it", () => {
-    const dir = makeTempDir();
-    const dbPath = join(dir, "legacy.sqlite");
-    const pin = JSON.stringify({ provider: "anthropic", model: "claude-haiku-5-5" });
-
-    const db1 = openDb(dbPath);
-    try {
-      createSqliteAiSettingsStore(db1).saveLadder(undefined, {
-        capability: "chat",
-        expectedRevision: "0",
-        routes: [
-          { provider: "openai", model: "gpt-6-luna" },
-          { provider: "anthropic", model: "claude-haiku-5-5" },
-        ],
-      });
-      for (const key of ["model_override", "voice_override"]) {
-        db1.run(
-          "INSERT INTO ai_settings (key, value_json, updated_at) VALUES (?, ?, '')",
-          key,
-          key === "model_override" ? pin : JSON.stringify({ provider: "openai", model: "whisper-1" }),
+    const pin = { provider: "anthropic", model: "claude-haiku-5-5" };
+    const other = { provider: "openai", model: "gpt-6-luna" };
+    const gone = { provider: "lmstudio", model: "local-model" };
+    const env = { VOKA_DB_PATH: ":memory:", ANTHROPIC_API_KEY: "a", OPENAI_API_KEY: "o" };
+    const migrate = (override: unknown, ladder: string | null) => {
+      const db = openDb(":memory:");
+      try {
+        if (ladder !== null) {
+          db.run("INSERT INTO ai_ladder (scope, revision, routes_json, updated_at) VALUES ('default', 1, ?, '')", ladder);
+        }
+        db.run(
+          "INSERT INTO ai_settings (key, value_json, updated_at) VALUES ('model_override', ?, '')",
+          JSON.stringify(override),
         );
+        createApp(env, { db, autoSeed: false });
+        expect(db.query("SELECT key FROM ai_settings WHERE key = 'model_override'").all()).toEqual([]);
+        const row = db
+          .query<{ routes_json: string }, []>("SELECT routes_json FROM ai_ladder WHERE scope = 'default'")
+          .get();
+        return row ? row.routes_json : null;
+      } finally {
+        db.close();
       }
-    } finally {
-      db1.close();
-    }
+    };
 
-    const db2 = openDb(dbPath);
+    // The choice goes first, ahead of the saved ladder.
+    expect(migrate(pin, JSON.stringify([other, pin]))).toBe(JSON.stringify([pin, other]));
+    expect(migrate(pin, null)).toBe(JSON.stringify([pin]));
+    // A choice whose provider is gone leaves the saved ladder as it was.
+    expect(migrate(gone, JSON.stringify([other]))).toBe(JSON.stringify([other]));
+    // A saved step whose provider is gone must not disable the choice.
+    expect(migrate(pin, JSON.stringify([gone]))).toBe(JSON.stringify([pin]));
+    // A damaged ladder row does not stop the server from starting.
+    expect(migrate(pin, "{bad")).toBe(JSON.stringify([pin]));
+  });
+
+  test("keeps a pre-0.16 voice override as the speech-to-text ladder", () => {
+    const db = openDb(":memory:");
     try {
-      const store = createSqliteAiSettingsStore(db2);
-      expect(store.readLadder(undefined, "chat")).toEqual({
-        revision: "2",
-        routes: [
-          { provider: "anthropic", model: "claude-haiku-5-5" },
-          { provider: "openai", model: "gpt-6-luna" },
-        ],
-      });
-      expect(store.readLadder(undefined, "transcription")).toEqual({
+      const route = { provider: "openai", model: "whisper-1" };
+      db.run(
+        "INSERT INTO ai_settings (key, value_json, updated_at) VALUES ('voice_override', ?, '')",
+        JSON.stringify(route),
+      );
+      createApp({ VOKA_DB_PATH: ":memory:", OPENAI_API_KEY: "o" }, { db, autoSeed: false });
+      expect(createSqliteAiSettingsStore(db).readLadder(undefined, "transcription")).toEqual({
         revision: "1",
-        routes: [{ provider: "openai", model: "whisper-1" }],
+        routes: [route],
       });
-      expect(db2.query("SELECT key FROM ai_settings WHERE key LIKE '%override'").all()).toEqual([]);
     } finally {
-      db2.close();
+      db.close();
     }
   });
 

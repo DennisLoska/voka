@@ -259,6 +259,57 @@ export function createSqliteAiSettingsStore<Ctx = undefined>(
   };
 }
 
+/**
+ * Removes the pre-0.16 model overrides from `ai_settings`. A saved choice becomes the first step of
+ * that capability's fallback ladder, which is now the only way to choose a model. The router rejects
+ * a whole ladder for one unusable step, so `isUsable` picks what was in effect before: the choice
+ * with the saved ladder, else the choice alone, else (the choice itself is unusable) the ladder.
+ */
+export function migrateModelOverrides(
+  db: Database,
+  isUsable: (capability: AiCapability, routes: readonly AiRoute[]) => boolean,
+): void {
+  const pins = [
+    ["model_override", "chat"],
+    ["voice_override", "transcription"],
+  ] as const;
+  const readPin = db.prepare<{ value_json: string }, [string]>(
+    "SELECT value_json FROM ai_settings WHERE key = ?",
+  );
+  if (!pins.some(([key]) => readPin.get(key))) return;
+
+  const readLadder = db.prepare<{ revision: number; routes_json: string | null }, [string]>(
+    "SELECT revision, routes_json FROM ai_ladder WHERE scope = ?",
+  );
+  db.transaction(() => {
+    for (const [key, capability] of pins) {
+      const row = readPin.get(key);
+      if (!row) continue;
+      const [pin] = parseRoutesJson(`[${row.value_json}]`) ?? [];
+      if (pin && isUsable(capability, [pin])) {
+        const scope = ladderScope(capability);
+        const ladder = readLadder.get(scope);
+        const saved = parseRoutesJson(ladder?.routes_json ?? null) ?? [];
+        const merged = [
+          pin,
+          ...saved.filter((r) => r.provider !== pin.provider || r.model !== pin.model),
+        ];
+        db.prepare<unknown, [string, number, string, string]>(
+          `INSERT INTO ai_ladder (scope, revision, routes_json, updated_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(scope) DO UPDATE SET revision = excluded.revision,
+             routes_json = excluded.routes_json, updated_at = excluded.updated_at`,
+        ).run(
+          scope,
+          (ladder?.revision ?? 0) + 1,
+          JSON.stringify(isUsable(capability, merged) ? merged : [pin]),
+          new Date().toISOString(),
+        );
+      }
+      db.prepare<unknown, [string]>("DELETE FROM ai_settings WHERE key = ?").run(key);
+    }
+  }).immediate();
+}
+
 /** Reads the saved LM Studio runtime config from SQLite, or `null` if never saved. */
 export function readSavedLmStudioConfig(
   db: Database,
