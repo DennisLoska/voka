@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PelenError } from "@pelen/kit/ai";
 import {
-  createVoiceSettingsClient,
   transcribeChatAudio,
   type AiSettingsSnapshot,
 } from "@pelen/kit/chat";
@@ -15,7 +14,7 @@ import {
   reply,
   scriptedProvider,
 } from "@pelen/kit/testing";
-import { createSqliteVoiceOverrideStore } from "../server/ai-store.ts";
+import { createSqliteAiSettingsStore } from "../server/ai-store.ts";
 import { createApp } from "../server/app.ts";
 import { openDb } from "../server/db.ts";
 import {
@@ -283,39 +282,31 @@ describe("Local WebGPU FP16 & ONNX worker voice setup", () => {
   });
 });
 
-describe("SQLite voice override store", () => {
-  test("persists and clears voice transcription override across DB reopen", () => {
-    const dir = makeTempDir();
-    const dbPath = join(dir, "voice-store.sqlite");
+function saveVoiceLadder(
+  app: ReturnType<typeof createApp>,
+  expectedRevision: string,
+  routes: { provider: string; model: string }[] | null,
+  headers: Record<string, string> = { "content-type": "application/json" },
+) {
+  return Promise.resolve(
+    app.fetch(
+      new Request("http://127.0.0.1:3010/api/ai/settings/ladders", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ capability: "transcription", expectedRevision, routes }),
+      }),
+    ),
+  );
+}
 
-    const db1 = openDb(dbPath);
-    try {
-      const store = createSqliteVoiceOverrideStore(db1);
-      expect(store.getOverride()).toBeNull();
+async function readVoiceState(app: ReturnType<typeof createApp>) {
+  const res = await app.fetch(new Request("http://127.0.0.1:3010/api/ai/settings"));
+  expect(res.status).toBe(200);
+  return ((await res.json()) as AiSettingsSnapshot).capabilities.transcription!;
+}
 
-      store.setOverride({ provider: "openai", model: "whisper-1" });
-      expect(store.getOverride()).toEqual({ provider: "openai", model: "whisper-1" });
-    } finally {
-      db1.close();
-    }
-
-    const db2 = openDb(dbPath);
-    try {
-      const store = createSqliteVoiceOverrideStore(db2);
-      expect(store.getOverride()).toEqual({ provider: "openai", model: "whisper-1" });
-
-      store.setOverride(null);
-      expect(store.getOverride()).toBeNull();
-    } finally {
-      db2.close();
-    }
-  });
-});
-
-describe("Voice AI settings endpoints (/api/ai/settings & /api/ai/settings/voice)", () => {
-  const base = "http://127.0.0.1:3010";
-
-  test("exposes editable voiceSettings, persists override across restart, and rejects invalid providers/models", async () => {
+describe("Speech-to-text ladder in /api/ai/settings", () => {
+  test("persists the ladder across restart, resets it, and rejects providers without speech-to-text", async () => {
     const dir = makeTempDir();
     const dbPath = join(dir, "voice-settings.sqlite");
     const env = {
@@ -327,211 +318,58 @@ describe("Voice AI settings endpoints (/api/ai/settings & /api/ai/settings/voice
     const db1 = openDb(dbPath);
     try {
       const app1 = createApp(env, { db: db1, autoSeed: false });
+      const voice = await readVoiceState(app1);
+      expect(voice.editable).toBe(true);
+      expect(voice.ladder?.saved).toBeNull();
+      expect(voice.providers.some((p) => p.id === "openai")).toBe(true);
+      expect(voice.providers.some((p) => p.id === "anthropic")).toBe(false);
+      expect(voice.providers.some((p) => p.id === "opencode-go")).toBe(false);
 
-      const snapRes = await app1.fetch(new Request(`${base}/api/ai/settings`));
-      expect(snapRes.status).toBe(200);
-      const snap = (await snapRes.json()) as AiSettingsSnapshot;
+      const rejected = await saveVoiceLadder(app1, "0", [
+        { provider: "anthropic", model: "claude-sonnet-5-5" },
+      ]);
+      expect(rejected.status).toBe(400);
 
-      expect(snap.voiceSettings).toBeDefined();
-      expect(snap.voiceSettings?.editable).toBe(true);
-      expect(snap.voiceSettings?.source).toBe("defaults");
-      expect(snap.voiceSettings?.override).toBeNull();
-      expect(snap.voiceSettings?.providers.some((p) => p.id === "openai")).toBe(true);
-      expect(snap.voiceSettings?.providers.some((p) => p.id === "anthropic")).toBe(false);
-      expect(snap.voiceSettings?.providers.some((p) => p.id === "opencode-go")).toBe(false);
-
-      // Non-STT provider (Anthropic) must be rejected with HTTP 400
-      const rejectAnthropic = await app1.fetch(
-        new Request(`${base}/api/ai/settings/voice`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ provider: "anthropic", model: "claude-sonnet-5-5" }),
-        }),
-      );
-      expect(rejectAnthropic.status).toBe(400);
-
-      // Chat-only model on a valid STT provider must also be rejected with HTTP 400
-      const rejectChatModel = await app1.fetch(
-        new Request(`${base}/api/ai/settings/voice`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ provider: "openai", model: "gpt-6.2-sol" }),
-        }),
-      );
-      expect(rejectChatModel.status).toBe(400);
-
-      // Save an OpenAI STT override via the @pelen/kit/chat client helper
-      const voiceClient = createVoiceSettingsClient({
-        apiBase: `${base}/api`,
-        fetch: (input, init) => Promise.resolve(app1.fetch(new Request(input, init))),
-      });
-      const updated = await voiceClient.save({ provider: "openai", model: "whisper-1" });
-      expect(updated.voiceSettings?.source).toBe("override");
-      expect(updated.voiceSettings?.override).toEqual({
-        provider: "openai",
-        model: "whisper-1",
-      });
+      const saved = await saveVoiceLadder(app1, "0", [{ provider: "openai", model: "whisper-1" }]);
+      expect(saved.status).toBe(200);
     } finally {
       db1.close();
     }
 
-    // Reopen SQLite and verify the voice override survived restart, then reset it
     const db2 = openDb(dbPath);
     try {
       const app2 = createApp(env, { db: db2, autoSeed: false });
-      const snap2Res = await app2.fetch(new Request(`${base}/api/ai/settings`));
-      expect(snap2Res.status).toBe(200);
-      const snap2 = (await snap2Res.json()) as AiSettingsSnapshot;
-      expect(snap2.voiceSettings?.source).toBe("override");
-      expect(snap2.voiceSettings?.override).toEqual({
-        provider: "openai",
-        model: "whisper-1",
-      });
-
-      const voiceClient = createVoiceSettingsClient({
-        apiBase: `${base}/api`,
-        fetch: (input, init) => Promise.resolve(app2.fetch(new Request(input, init))),
-      });
-      const resetSnap = await voiceClient.reset();
-      expect(resetSnap.voiceSettings?.source).toBe("defaults");
-      expect(resetSnap.voiceSettings?.override).toBeNull();
+      const voice = await readVoiceState(app2);
+      expect(voice.ladder?.saved).toEqual([{ provider: "openai", model: "whisper-1" }]);
+      expect((await saveVoiceLadder(app2, voice.ladder!.revision, null)).status).toBe(200);
+      expect((await readVoiceState(app2)).ladder?.saved).toBeNull();
     } finally {
       db2.close();
     }
   });
 
-  test("enforces CSRF Origin/Sec-Fetch-Site, JSON Content-Type, and 16 KiB body cap on /api/ai/settings/voice", async () => {
+  test("enforces same-origin, JSON Content-Type and a body cap on ladder writes", async () => {
     const db = openDb(":memory:");
     try {
       const app = createApp(
         { VOKA_DB_PATH: ":memory:", OPENAI_API_KEY: "test-oai-key" },
         { db, autoSeed: false },
       );
+      const routes = [{ provider: "openai", model: "whisper-1" }];
+      const json = { "content-type": "application/json" };
 
-      const putCrossOrigin = await app.fetch(
-        new Request(`${base}/api/ai/settings/voice`, {
-          method: "PUT",
-          headers: {
-            "content-type": "application/json",
-            origin: "https://evil.example",
-          },
-          body: JSON.stringify({ provider: "openai", model: "whisper-1" }),
-        }),
-      );
-      expect(putCrossOrigin.status).toBe(403);
-
-      const deleteCrossSite = await app.fetch(
-        new Request(`${base}/api/ai/settings/voice`, {
-          method: "DELETE",
-          headers: {
-            "sec-fetch-site": "cross-site",
-          },
-        }),
-      );
-      expect(deleteCrossSite.status).toBe(403);
-
-      const badCt = await app.fetch(
-        new Request(`${base}/api/ai/settings/voice`, {
-          method: "PUT",
-          headers: { "content-type": "text/plain" },
-          body: JSON.stringify({ provider: "openai", model: "whisper-1" }),
-        }),
-      );
-      expect(badCt.status).toBe(415);
-
-      const oversized = await app.fetch(
-        new Request(`${base}/api/ai/settings/voice`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ provider: "openai", model: "a".repeat(20_000) }),
-        }),
-      );
+      const cross = await saveVoiceLadder(app, "0", routes, { ...json, origin: "https://evil.example" });
+      expect(cross.status).toBe(403);
+      const badType = await saveVoiceLadder(app, "0", routes, { "content-type": "text/plain" });
+      expect(badType.status).toBe(415);
+      const oversized = await saveVoiceLadder(app, "0", [
+        { provider: "openai", model: "a".repeat(20_000) },
+      ]);
       expect(oversized.status).toBe(413);
-    } finally {
-      db.close();
-    }
-  });
-
-  test("LM Studio enablement from Offline Mode, model changes, and disablement keep SQLite voice overrides consistent", async () => {
-    const db = openDb(":memory:");
-    try {
-      // Start in Offline Mode, then enable LM Studio dynamically via /api/ai/runtime
-      const app = createApp(
-        { VOKA_DB_PATH: ":memory:", OPENCODE_AUTH_FILE: "none" },
-        { db, autoSeed: false },
-      );
-      const store = createSqliteVoiceOverrideStore(db);
-
-      const enableRes = await app.fetch(
-        new Request(`${base}/api/ai/runtime`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            enabled: true,
-            baseUrl: "http://127.0.0.1:1234/v1",
-            defaultModel: "whisper-local",
-          }),
-        }),
-      );
-      expect(enableRes.status).toBe(200);
-
-      const saveRes = await app.fetch(
-        new Request(`${base}/api/ai/settings/voice`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ provider: "lmstudio", model: "whisper-local" }),
-        }),
-      );
-      expect(saveRes.status).toBe(200);
-      expect(store.getOverride()).toEqual({ provider: "lmstudio", model: "whisper-local" });
-
-      // Changing defaultModel while enabled stays valid for openai-compatible custom STT model IDs
-      const changeModelRes = await app.fetch(
-        new Request(`${base}/api/ai/runtime`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            enabled: true,
-            baseUrl: "http://127.0.0.1:1234/v1",
-            defaultModel: "whisper-v3-local",
-          }),
-        }),
-      );
-      expect(changeModelRes.status).toBe(200);
-
-      // Disabling LM Studio must actually delete the persisted SQLite voice_override row
-      const disableRes = await app.fetch(
-        new Request(`${base}/api/ai/runtime`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            enabled: false,
-            baseUrl: "http://127.0.0.1:1234/v1",
-            defaultModel: "whisper-v3-local",
-          }),
-        }),
-      );
-      expect(disableRes.status).toBe(200);
-      expect(store.getOverride()).toBeNull();
-
-      // Re-enabling LM Studio must NOT resurrect the previously cleared override
-      const reEnableRes = await app.fetch(
-        new Request(`${base}/api/ai/runtime`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            enabled: true,
-            baseUrl: "http://127.0.0.1:1234/v1",
-            defaultModel: "whisper-local",
-          }),
-        }),
-      );
-      expect(reEnableRes.status).toBe(200);
-      const afterRes = await app.fetch(new Request(`${base}/api/ai/settings`));
-      expect(afterRes.status).toBe(200);
-      const afterSnap = (await afterRes.json()) as AiSettingsSnapshot;
-      expect(afterSnap.voiceSettings?.source).toBe("defaults");
-      expect(afterSnap.voiceSettings?.override).toBeNull();
+      expect(createSqliteAiSettingsStore(db).readLadder(undefined, "transcription")).toEqual({
+        revision: "0",
+        routes: null,
+      });
     } finally {
       db.close();
     }
@@ -541,7 +379,7 @@ describe("Voice AI settings endpoints (/api/ai/settings & /api/ai/settings/voice
 describe("Chat audio transcription endpoint (POST /api/chat/transcribe)", () => {
   const base = "http://127.0.0.1:3010";
 
-  test("transcribes raw/multipart audio, respects persisted voice override, and restores default on reset", async () => {
+  test("transcribes raw/multipart audio, follows the saved ladder, and restores the default on reset", async () => {
     const db = openDb(":memory:");
     try {
       const rig = createTestRouter({
@@ -589,16 +427,9 @@ describe("Chat audio transcription endpoint (POST /api/chat/transcribe)", () => 
       expect(first.language).toBe("en");
       expectRoutes(rig.trace.last()!).toHaveSucceededOn("openai");
 
-      // Save an explicit voice override and verify subsequent multipart transcription uses that model
-      const voiceClient = createVoiceSettingsClient({
-        apiBase: `${base}/api`,
-        fetch: appFetch,
-      });
-      const updated = await voiceClient.save({ provider: "openai", model: "whisper-1" });
-      expect(updated.voiceSettings?.override).toEqual({
-        provider: "openai",
-        model: "whisper-1",
-      });
+      // Save a ladder and verify subsequent multipart transcription uses that model
+      const saved = await saveVoiceLadder(app, "0", [{ provider: "openai", model: "whisper-1" }]);
+      expect(saved.status).toBe(200);
 
       const oggBlob = new Blob([new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02])], {
         type: "audio/ogg",
@@ -611,9 +442,8 @@ describe("Chat audio transcription endpoint (POST /api/chat/transcribe)", () => 
       });
       expect(second.text).toBe("Second turn via whisper-1.");
 
-      // Reset override and verify transcription returns to default STT model
-      const reset = await voiceClient.reset();
-      expect(reset.voiceSettings?.source).toBe("defaults");
+      // Reset the ladder and verify transcription returns to the default STT model
+      expect((await saveVoiceLadder(app, "1", null)).status).toBe(200);
 
       const third = await transcribeChatAudio(audioBlob, {
         apiBase: `${base}/api`,

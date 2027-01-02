@@ -698,7 +698,7 @@ export function ChatView(props: ChatViewProps): JSX.Element {
 
       {/* Mobile Recent Sessions Drawer (dedicated h-14 header clears the 44px mobile Sheet close button) */}
       <Sheet open={mobileSessionsOpen()} onOpenChange={setMobileSessionsOpen}>
-        <SheetContent side="left" class="flex w-[min(86vw,20rem)] flex-col overflow-hidden p-0">
+        <SheetContent side="left" class="flex w-[min(86vw,20rem)] flex-col gap-0 overflow-hidden p-0">
           <div class="flex h-14 shrink-0 items-center border-b border-border px-4 pr-14">
             <SheetTitle class="text-sm font-semibold">Recent chats</SheetTitle>
           </div>

@@ -639,7 +639,7 @@ export function GlossaryView(props: GlossaryViewProps): JSX.Element {
           onInteractOutside={(event) => {
             if (recallHistoryOpen()) event.preventDefault();
           }}
-          class="flex w-[min(94vw,30rem)] flex-col overflow-hidden p-0"
+          class="gap-0 flex w-[min(94vw,30rem)] flex-col overflow-hidden p-0"
         >
           <Show when={selectedCard()}>
             {(card) => (

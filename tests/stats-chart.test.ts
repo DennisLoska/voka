@@ -69,24 +69,20 @@ describe("stats-chart helpers", () => {
     expect(ticks32[ticks32.length - 1]).toBe(31);
   });
 
-  test("computeActivityChartLayout produces non-cramped layouts across 1d..365d", () => {
+  test("computeActivityChartLayout sizes in CSS pixels and thins long ranges", () => {
     for (const days of [1, 7, 14, 30, 90, 365]) {
       const layout = computeActivityChartLayout(days);
-      expect(layout.height).toBeGreaterThanOrEqual(180);
-      expect(layout.axisFontPx).toBeGreaterThanOrEqual(11);
+      expect(layout.height).toBe(210);
+      expect(layout.thinLabels).toBe(days > 14);
+      expect(layout.hideValues).toBe(days > 14);
+      expect(layout.minWidthPx).toBe(56 + days * (days > 14 ? 26 : 50));
       expect(layout.tickIndices.has(0)).toBe(true);
       expect(layout.tickIndices.has(days - 1)).toBe(true);
       if (days <= 14) {
         expect(layout.tickIndices.size).toBe(days);
-        expect(layout.hideValues).toBe(false);
-        expect(layout.barWidth).toBeUndefined();
       } else {
         expect(layout.tickIndices.size).toBeLessThan(days);
         expect(layout.tickIndices.size).toBeGreaterThanOrEqual(4);
-        expect(layout.hideValues).toBe(true);
-        // Custom barWidth widens long-range bars while keeping groupMinWidth === 84 (<= 56)
-        expect(layout.barWidth).toBeGreaterThanOrEqual(40);
-        expect(layout.barWidth).toBeLessThanOrEqual(56);
       }
     }
   });

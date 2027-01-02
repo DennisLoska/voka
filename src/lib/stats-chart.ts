@@ -23,17 +23,11 @@ export type CustomRangeValidationResult =
   | { valid: false; error: string };
 
 export interface ActivityChartLayout {
+  /** Width in CSS pixels below which the chart scrolls horizontally. */
   minWidthPx: number;
-  maxWidthPx: number | null;
-  desktopAutoWidth: boolean;
-  viewWidth: number;
   height: number;
-  barWidth?: number;
-  scale: number;
-  axisFontPx: number;
-  axisOffsetYPx: number;
-  valueFontPx: number;
-  valueOffsetYPx: number;
+  /** Long ranges draw only the tick labels, because `<BarChart>` reserves room for every label. */
+  thinLabels: boolean;
   hideValues: boolean;
   tickIndices: Set<number>;
 }
@@ -146,81 +140,22 @@ export function computeVisibleTickIndices(count: number, minStep: number): Set<n
 }
 
 /**
- * Computes responsive SVG sizing, typography compensation, and x-axis tick thinning
- * for `@pelen/kit/ui` vertical `<BarChart>` across 1d..365d windows so charts stay
- * crisp (~210px tall) and free of overlapping x-axis labels on desktop and mobile.
+ * Computes sizing and x-axis tick thinning for `@pelen/kit/ui` vertical `<BarChart>` across
+ * 1d..365d windows. The chart draws one SVG unit per CSS pixel.
  */
 export function computeActivityChartLayout(daysCount: number): ActivityChartLayout {
   const count = Math.max(1, Math.floor(daysCount));
-  // Matches @pelen/kit/ui BarChart vertical layout viewWidth = Math.max(360, 40 + count * 84).
-  const viewWidth = Math.max(360, 40 + count * 84);
-
-  let minWidthPx: number;
-  let maxWidthPx: number | null = null;
-  let desktopAutoWidth = false;
-  let refWidth: number;
-  let barWidth: number | undefined;
-
-  if (count === 1) {
-    minWidthPx = 0;
-    maxWidthPx = 360;
-    desktopAutoWidth = true;
-    refWidth = 340;
-  } else if (count <= 7) {
-    minWidthPx = Math.min(540, count * 84);
-    maxWidthPx = Math.max(420, count * 100);
-    desktopAutoWidth = true;
-    refWidth = Math.min(680, Math.max(440, count * 84));
-  } else if (count <= 14) {
-    minWidthPx = Math.max(640, count * 64);
-    desktopAutoWidth = true;
-    refWidth = 900;
-  } else if (count <= 31) {
-    minWidthPx = 920;
-    refWidth = 920;
-    barWidth = 40;
-  } else if (count <= 95) {
-    minWidthPx = 1560;
-    refWidth = 1560;
-    barWidth = 48;
-  } else {
-    minWidthPx = Math.min(4400, Math.max(1680, count * 12));
-    refWidth = minWidthPx;
-    barWidth = 52;
-  }
-
-  const scale = Math.max(0.05, refWidth / viewWidth);
-  const targetHeightPx = 210;
-  const height = Math.max(180, Math.round(targetHeightPx / scale));
-
-  const axisFontPx = Math.max(11, Math.round(11 / scale));
-  // BarChart places x-axis labels at baselineY + 18 in SVG units.
-  // Target ~16 CSS px below baseline so scaled labels never crowd the baseline.
-  const axisOffsetYPx = Math.max(0, Math.round(16 / scale - 18));
-
-  const valueFontPx = Math.max(10, Math.round(10 / scale));
-  const valueOffsetYPx = Math.max(0, Math.round(6 / scale - 6));
-  const hideValues = count > 14;
-
-  // Compute minimum tick step so adjacent visible x-axis labels keep >= 84px clearance.
-  const barPitchPx = refWidth / count;
-  const minLabelSpacingPx = count <= 14 ? 46 : 84;
-  const minStep = count <= 14 ? 1 : Math.max(2, Math.ceil(minLabelSpacingPx / barPitchPx));
-  const tickIndices = computeVisibleTickIndices(count, minStep);
+  const thinLabels = count > 14;
+  // Matches the kit's group width: the longest label (about 7px a character) or, unlabeled, a value.
+  const pitchPx = thinLabels ? 26 : 50;
+  const minStep = thinLabels ? Math.ceil(84 / pitchPx) : 1;
 
   return {
-    minWidthPx,
-    maxWidthPx,
-    desktopAutoWidth,
-    viewWidth,
-    height,
-    barWidth,
-    scale,
-    axisFontPx,
-    axisOffsetYPx,
-    valueFontPx,
-    valueOffsetYPx,
-    hideValues,
-    tickIndices,
+    // Wrapper padding (40px) plus the chart's own side padding (16px).
+    minWidthPx: 56 + count * pitchPx,
+    height: 210,
+    thinLabels,
+    hideValues: thinLabels,
+    tickIndices: computeVisibleTickIndices(count, minStep),
   };
 }

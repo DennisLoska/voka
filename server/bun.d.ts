@@ -43,7 +43,7 @@ declare module "bun:sqlite" {
     ): Statement<ReturnType, ParamsType>;
     transaction<Args extends unknown[], Result>(
       fn: (...args: Args) => Result,
-    ): (...args: Args) => Result;
+    ): ((...args: Args) => Result) & { immediate(...args: Args): Result };
     close(throwOnError?: boolean): void;
   }
 }

@@ -1,6 +1,6 @@
 # Voka - Agent Guide
 
-Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabulary and concept mastery web app built with SolidJS, Hono, Bun SQLite (`bun:sqlite`), and `@pelen/kit@0.12.0`.
+Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabulary and concept mastery web app built with SolidJS, Hono, Bun SQLite (`bun:sqlite`), and `@pelen/kit@0.16.0`.
 
 ## 12-Factor Data & Config Split
 
@@ -19,14 +19,14 @@ Voka is a personal, mobile-first spaced-repetition (FSRS-5 / Anki-style) vocabul
 | `src/components/CardTutorDrawer.tsx` | Mobile-first Card-Aware AI Tutor built with `@pelen/kit/ui` `<ChatSidebar>`, `<ChatPanel>`, and `createPelenChat` streaming card-anchored SSE replies from `POST /api/tutor/chat` |
 | `src/components/RecallHistorySidebar.tsx` | Per-card Active Recall History slide-over displaying accuracy metrics, recurring missing points, and paginated attempt logs |
 | `src/components/RelatedCardsSection.tsx` | Semantically related cards list (compact and drawer variants) with similarity badges and concept-graph jump actions |
-| `src/components/AiSettingsSection.tsx` | Multi-provider AI status and SQLite-backed LM Studio runtime endpoint form, plus Chat and Embedding `<AiCapabilityCard>`s and the `<VoiceSettingsCard>` sharing one `createAiSettings` controller |
+| `src/components/AiSettingsSection.tsx` | SQLite-backed LM Studio runtime endpoint form, plus the `@pelen/kit/ui` AI settings blocks (one card each for Text, Embedding, Speech to text with its fallback ladder; providers and models) under one `AiSettingsProvider`, and the voice mode, chat preference and VAD blocks |
 | `src/lib/navigation.ts` | Primary 5-item `@pelen/kit/ui` `AppShell` navigation items (`Review`, `Glossary`, `Chat`, `Stats`, `Settings`) and route-title mapping |
 | `server/main.ts` | Production Bun entry: binds `HOST:PORT` (default `0.0.0.0:3010`), auto-seeds SQLite from `VOKA_SEED_PATH` if empty, serves `/api/*` + `dist/` |
 | `server/app.ts` | Hono app mounting Voka REST routes (`server/routes/voka.ts`), `/api/review/grade`, `/api/tutor/chat`, `/api/ai/runtime`, and Pelen chat/settings routes under `/api` |
 | `server/db.ts` | Bun SQLite schema (`domains`, `cards`, `review_logs`, `curation_runs`, `ai_settings`, `ai_ladder`, `ai_disabled_models`, `card_embeddings`, `recall_attempts`), `openDb`, `upsertDeck`, `resolveSeedPath`, `seedFromFileIfEmpty` |
 | `server/fsrs.ts` | Pure FSRS-5 spaced-repetition scheduler (`scheduleCard`, `previewIntervals`, mastery threshold) |
 | `server/router.ts` | Multi-provider `@pelen/kit/ai` router (Anthropic, OpenCode Go, OpenAI, Google Gemini, LM Studio) with separate chat and embedding ladders and deterministic Offline Mode fallback |
-| `server/ai-store.ts` | SQLite-backed chat and embedding fallback ladders, disabled models, model override, and validated LM Studio runtime config stores |
+| `server/ai-store.ts` | SQLite `AiSettingsStore` (one fallback ladder per capability and disabled models; no model overrides) and validated LM Studio runtime config |
 | `server/tutor.ts` | Server-side card-anchored tutor system prompt builder and deterministic Offline Mode tutor reply formatter |
 | `server/grader.ts` | Structured Active Recall grading prompt builder, schema, and deterministic Offline Mode grader for `POST /api/review/grade` |
 | `server/recall-history.ts` | SQLite persistence, accuracy and recurring-gap summaries, and `get_card_recall_history` AI tool for per-card active recall attempts |
@@ -62,7 +62,7 @@ Mobile usability at `390x844` is a binding architectural invariant, not an after
 Before writing or refactoring UI, chat, AI routing, theme, or test code in Voka:
 
 - **Read the shipped skills first:** Check the relevant `node_modules/@pelen/kit/skills/*/SKILL.md` files (`pelen`, `pelen-ui`, `pelen-chat`, `pelen-ai`, `pelen-themes`, `pelen-testing`) and inspect `@pelen/kit`'s TypeScript declarations before inventing abstractions.
-- **Compose high-level `@pelen/kit/ui` components instead of hand-rolling equivalents:** Always reuse `<ChatSidebar>`, `<ChatPanel>`, `createPelenChat`, `<AiSettingsPanel>`, `<PageHeader>`, `<MetricCard>`, `<BarChart>`, `<ProgressBar>`, `<ThemeSwitcher>`, `<Toaster>`, and the 68 built-in `ICON_CATALOG` icons before writing custom HTML, CSS, state reducers, or SVG icons (`createIcon` is reserved for icons genuinely absent from `ICON_CATALOG`).
+- **Compose high-level `@pelen/kit/ui` components instead of hand-rolling equivalents:** Always reuse `<ChatSidebar>`, `<ChatPanel>`, `createPelenChat`, `<AiSettingsProvider>` with its settings blocks, `<PageHeader>`, `<MetricCard>`, `<BarChart>`, `<ProgressBar>`, `<ThemeSwitcher>`, `<Toaster>`, and the 70 built-in `ICON_CATALOG` icons before writing custom HTML, CSS, state reducers, or SVG icons (`createIcon` is reserved for icons genuinely absent from `ICON_CATALOG`).
 - **Use `@pelen/kit/testing` for router and chat tests:** Exercise multi-provider routing, cooldowns, fallbacks, and chat handlers with `createTestRouter`, `scriptedProvider`, `reply`, `fail`, `expectRoutes`, and `runChatTurn` instead of hand-rolled `custom()` transports.
 
 ## Key Conventions

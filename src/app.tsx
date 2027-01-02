@@ -39,6 +39,7 @@ import {
 import { CardTutorDrawer, type TutorCardContext } from "./components/CardTutorDrawer.tsx";
 import { VokaLogo } from "./components/VokaBrand.tsx";
 import { fetchStats } from "./lib/api.ts";
+import { createVokaChatSettings } from "./lib/chat-settings.ts";
 import { IconBarChart, IconBookOpen, IconFlip, IconLayers } from "./lib/domain-style.tsx";
 import {
   createLocalVoiceOrtLoader,
@@ -219,6 +220,27 @@ function AppContent(): JSX.Element {
     }
   };
 
+  /** Hands-free speech outside a composer lands in the drawer draft, which must not stay unseen. */
+  const revealDictationDraft = () => {
+    if (currentPath() === "/chat" || untrack(chatOpen)) return;
+    // Opening the drawer takes focus, and a dialog would cover it.
+    const typing = document.activeElement?.matches("input, textarea, [contenteditable='true']");
+    if (typing || document.querySelector("[role='dialog'], [role='alertdialog']")) {
+      toast({ title: "Dictation added to the chat draft" });
+      return;
+    }
+    setChatOpen(true);
+  };
+
+  const handleTranscript = (text: string, mode: VoiceMode) => {
+    const target = activeVoiceTarget ?? resolveCurrentVoiceTarget();
+    if (mode !== "browser") {
+      activeVoiceTarget = null;
+      browserDictationAnchor = null;
+    }
+    applyTranscriptToTarget(text, mode, target);
+  };
+
   const initialLocalVoiceModelId = getInitialLocalVoiceModelId();
   let lastAutoLocalVoiceModelId = initialLocalVoiceModelId;
   const localVoiceEngine = createLocalWebGpuEngine({
@@ -249,14 +271,13 @@ function AppContent(): JSX.Element {
       };
     },
     localEngine: localVoiceEngine,
-    onTranscript: (text, mode) => {
-      const target = activeVoiceTarget ?? resolveCurrentVoiceTarget();
-      if (mode !== "browser") {
-        activeVoiceTarget = null;
-        browserDictationAnchor = null;
-      }
-      applyTranscriptToTarget(text, mode, target);
+    // The browser sends only the new words of hands-free speech, so append them like a
+    // single recording instead of treating them as the whole dictation so far.
+    onVadTranscript: (text) => {
+      revealDictationDraft();
+      handleTranscript(text, "provider");
     },
+    onTranscript: (text, mode) => handleTranscript(text, mode),
     onError: (message) => {
       activeVoiceTarget = null;
       browserDictationAnchor = null;
@@ -644,6 +665,13 @@ function AppContent(): JSX.Element {
       {/* Global Floating Voice Activity Detection (VAD) toggle and Alt+V shortcut */}
       <FloatingVadButton
         controller={voice}
+        // The chat composers carry their own toggle; the floating button would cover them.
+        // Hidden, it keeps the keyboard shortcut.
+        hidden={
+          isFullChatRoute() ||
+          (chatOpen() && isMobileViewport()) ||
+          Boolean(glossaryInspectedCard())
+        }
         bottomOffset={reviewLauncherBottomOffset()}
       />
 
@@ -668,7 +696,7 @@ function AppContent(): JSX.Element {
 export function App(): JSX.Element {
   return (
     <PelenApiProvider apiBase="/api">
-      <ChatSettingsProvider storageKey="voka-chat-settings">
+      <ChatSettingsProvider settings={createVokaChatSettings()}>
         <AppContent />
       </ChatSettingsProvider>
     </PelenApiProvider>

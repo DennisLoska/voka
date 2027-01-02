@@ -33,7 +33,7 @@ const FLIP_DIRECTION_OPTIONS: SelectOption[] = [
 ];
 
 export interface SettingsViewProps {
-  voiceController?: VoiceController;
+  voiceController: VoiceController;
 }
 
 export function SettingsView(props: SettingsViewProps): JSX.Element {

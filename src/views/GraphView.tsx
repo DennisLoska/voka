@@ -2920,7 +2920,7 @@ export function GraphView(props: GraphViewProps): JSX.Element {
       >
         <SheetContent
           side="right"
-          class="z-[60] flex w-[min(94vw,30rem)] flex-col overflow-hidden p-0"
+          class="z-[60] flex w-[min(94vw,30rem)] flex-col gap-0 overflow-hidden p-0"
         >
           <Show when={inspectCard()}>
             {(card) => (

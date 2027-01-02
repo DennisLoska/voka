@@ -4,7 +4,7 @@ import { mkdtempSync, unlinkSync, rmdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PelenError } from "@pelen/kit/ai";
-import { capabilityState, type AiSettingsSnapshot } from "@pelen/kit/chat";
+import type { AiSettingsSnapshot } from "@pelen/kit/chat";
 import { createTestRouter, reply, scriptedProvider } from "@pelen/kit/testing";
 import { createApp } from "../server/app.ts";
 import { openDb, upsertDeck, type CardWithDomainRow } from "../server/db.ts";
@@ -115,8 +115,8 @@ async function saveEmbeddingLadder(
   app: App,
   routes: Array<{ provider: string; model: string }> | null,
 ) {
-  const revision = capabilityState(await readSettings(app), "embedding")?.ladder?.revision;
-  return sendJson(app, "PUT", "/api/ai/settings/capabilities", {
+  const revision = (await readSettings(app)).capabilities.embedding?.ladder?.revision;
+  return sendJson(app, "PUT", "/api/ai/settings/ladders", {
     capability: "embedding",
     expectedRevision: revision,
     routes,
@@ -264,7 +264,7 @@ describe("embedding capability settings", () => {
     try {
       const app = createApp(LM_ENV, { db: db1, autoSeed: false, lmstudioFetch: lm.lmstudioFetch });
       const before = await readSettings(app);
-      const embedding = capabilityState(before, "embedding");
+      const embedding = before.capabilities.embedding;
       expect(embedding?.effective).toEqual({ provider: "lmstudio", model: QWEN });
       expect(embedding?.ladder).toEqual({
         revision: "0",
@@ -275,13 +275,12 @@ describe("embedding capability settings", () => {
       expect(embedding?.catalog.map((entry) => entry.model)).toContain(NOMIC);
       // The local TF-IDF index is an app-level fallback, never a selectable step.
       expect(JSON.stringify(before)).not.toContain(LOCAL_EMBEDDING_MODEL);
-      // Voka has no image generation, and voice keeps its own override card.
-      expect(capabilityState(before, "image")).toBeUndefined();
-      expect(before.voiceSettings?.ladderSettings).toBeUndefined();
+      // Voka has no image generation.
+      expect(before.capabilities.image).toBeUndefined();
 
       const saved = await saveEmbeddingLadder(app, [{ provider: "lmstudio", model: NOMIC }]);
       expect(saved.status).toBe(200);
-      const stale = await sendJson(app, "PUT", "/api/ai/settings/capabilities", {
+      const stale = await sendJson(app, "PUT", "/api/ai/settings/ladders", {
         capability: "embedding",
         expectedRevision: "0",
         routes: null,
@@ -301,15 +300,15 @@ describe("embedding capability settings", () => {
     try {
       const app = createApp(LM_ENV, { db: db2, autoSeed: false, lmstudioFetch: lm.lmstudioFetch });
       const after = await readSettings(app);
-      const embedding = capabilityState(after, "embedding");
+      const embedding = after.capabilities.embedding;
       expect(embedding?.ladder?.revision).toBe("1");
       expect(embedding?.ladder?.saved).toEqual([{ provider: "lmstudio", model: NOMIC }]);
       expect(embedding?.effective).toEqual({ provider: "lmstudio", model: NOMIC });
-      expect(after.ladderSettings?.revision).toBe("0");
-      expect(after.ladderSettings?.saved).toBeNull();
+      expect(after.capabilities.chat?.ladder?.revision).toBe("0");
+      expect(after.capabilities.chat?.ladder?.saved).toBeNull();
 
       expect((await saveEmbeddingLadder(app, null)).status).toBe(200);
-      const reset = capabilityState(await readSettings(app), "embedding");
+      const reset = (await readSettings(app)).capabilities.embedding;
       expect(reset?.ladder?.saved).toBeNull();
       expect(reset?.effective).toEqual({ provider: "lmstudio", model: QWEN });
       await settleIndex(app);

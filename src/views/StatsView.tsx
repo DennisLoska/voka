@@ -71,8 +71,9 @@ type CommittedRangeQuery =
   | { mode: "custom"; from: string; to: string };
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const BAR_CHART_LEFT_PAD = 20;
-const BAR_CHART_RIGHT_PAD = 20;
+// Vertical `<BarChart>` padding in CSS pixels.
+const BAR_CHART_LEFT_PAD = 8;
+const BAR_CHART_RIGHT_PAD = 8;
 const BAR_CHART_TOP_PAD = 24;
 const BAR_CHART_BOTTOM_PAD = 32;
 
@@ -288,9 +289,15 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     const activeDate = selectedDay()?.date ?? null;
     const totalDays = history.length;
     const rolling24h = isRolling24hActive();
+    const { thinLabels } = chartLayout();
     return history.map((day) => ({
       id: day.date,
-      label: rolling24h && totalDays === 1 ? "Last 24h" : formatAxisDateLabel(day.date, totalDays),
+      // Thinned ranges get their tick labels from the decoration effect below.
+      label: thinLabels
+        ? ""
+        : rolling24h && totalDays === 1
+          ? "Last 24h"
+          : formatAxisDateLabel(day.date, totalDays),
       value: day.reviews,
       color:
         day.date === activeDate
@@ -337,9 +344,28 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     }
   };
 
+  // A redraw replaces the focused bar, so remember that the chart had focus.
+  let chartHasFocus = false;
+
   createEffect(() => {
     const el = chartInnerEl();
     if (!el) return;
+    const onFocusIn = () => {
+      chartHasFocus = true;
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      const bar = event.target as Element;
+      // A removed bar also blurs; only a bar that is still there means the user moved away.
+      queueMicrotask(() => {
+        if (bar.isConnected) chartHasFocus = el.contains(document.activeElement);
+      });
+    };
+    el.addEventListener("focusin", onFocusIn);
+    el.addEventListener("focusout", onFocusOut);
+    onCleanup(() => {
+      el.removeEventListener("focusin", onFocusIn);
+      el.removeEventListener("focusout", onFocusOut);
+    });
     el.addEventListener("keydown", handleChartKeyDown);
     onCleanup(() => el.removeEventListener("keydown", handleChartKeyDown));
   });
@@ -353,7 +379,7 @@ export function StatsView(props: StatsViewProps): JSX.Element {
     const container = chartInnerEl();
     if (!container || items.length === 0) return;
 
-    const shouldFocus = restoreBarFocus;
+    let shouldFocus = restoreBarFocus;
     restoreBarFocus = false;
 
     let cancelled = false;
@@ -361,7 +387,7 @@ export function StatsView(props: StatsViewProps): JSX.Element {
       cancelled = true;
     });
 
-    queueMicrotask(() => {
+    const decorate = () => {
       if (cancelled) return;
       const svg = container.querySelector<SVGSVGElement>("svg");
       if (!svg) return;
@@ -371,11 +397,12 @@ export function StatsView(props: StatsViewProps): JSX.Element {
       );
 
       const count = items.length;
-      const plotWidth = layout.viewWidth - BAR_CHART_LEFT_PAD - BAR_CHART_RIGHT_PAD;
+      const viewWidth = svg.viewBox.baseVal.width;
+      const plotWidth = viewWidth - BAR_CHART_LEFT_PAD - BAR_CHART_RIGHT_PAD;
       const groupWidth = plotWidth / Math.max(1, count);
       const baselineY = layout.height - BAR_CHART_BOTTOM_PAD;
       const plotHeight = Math.max(1, baselineY - BAR_CHART_TOP_PAD);
-      const minVisibleBarSvgHeight = Math.max(2, Math.round(3 / layout.scale));
+      const minVisibleBarSvgHeight = 3;
 
       let activeRect: SVGRectElement | null = null;
 
@@ -386,7 +413,11 @@ export function StatsView(props: StatsViewProps): JSX.Element {
 
         // 1. Axis tick visibility + outer edge alignment to prevent clipping on long ranges
         const axisText = group.querySelector<SVGTextElement>(":scope > text");
+        const dayLabel = formatAxisDateLabel(item.id, count);
         if (axisText) {
+          if (layout.thinLabels) {
+            axisText.textContent = layout.tickIndices.has(idx) ? dayLabel : "";
+          }
           if (layout.tickIndices.has(idx)) {
             axisText.removeAttribute("data-axis-hidden");
             if (count > 14) {
@@ -412,6 +443,12 @@ export function StatsView(props: StatsViewProps): JSX.Element {
           barRect.setAttribute("tabindex", isSelected ? "0" : "-1");
           barRect.setAttribute("aria-pressed", isSelected ? "true" : "false");
           barRect.setAttribute("data-bar-date", item.id);
+          if (layout.thinLabels) {
+            const name = `${dayLabel}: ${item.value ?? 0}`;
+            barRect.setAttribute("aria-label", name);
+            const title = barRect.querySelector("title");
+            if (title) title.textContent = name;
+          }
 
           const rawHeight = Number(barRect.getAttribute("height") ?? "0");
           if (Number.isFinite(rawHeight) && rawHeight < minVisibleBarSvgHeight) {
@@ -443,14 +480,35 @@ export function StatsView(props: StatsViewProps): JSX.Element {
         hitRect.setAttribute("height", String(plotHeight));
       });
 
-      if (shouldFocus && activeRect) {
+      const lostFocus = chartHasFocus && document.activeElement === document.body;
+      if ((shouldFocus || lostFocus) && activeRect) {
         (activeRect as SVGRectElement).focus();
         (activeRect as SVGRectElement).scrollIntoView({
           block: "nearest",
           inline: "nearest",
         });
       }
+    };
+
+    // `<BarChart>` redraws its groups whenever its data or measured width changes, possibly after
+    // this effect ran. Decorate again on each redraw, ignoring the mutations made here.
+    const observer = new MutationObserver(() => redecorate());
+    const redecorate = () => {
+      decorate();
+      observer.takeRecords();
+    };
+    observer.observe(container, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["viewBox"],
     });
+    queueMicrotask(redecorate);
+    // Only the redraws of this change may move focus back to the bar, not a later resize.
+    requestAnimationFrame(() => {
+      shouldFocus = false;
+    });
+    onCleanup(() => observer.disconnect());
   });
 
   // Auto-scroll horizontally-scrollable chart to the latest day ONLY when the date range changes
@@ -815,25 +873,8 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                     <div
                       ref={setChartInnerEl}
                       class="voka-activity-chart px-5 pb-7"
-                      classList={{
-                        "mx-auto": chartLayout().maxWidthPx !== null,
-                      }}
-                      data-desktop-auto-width={chartLayout().desktopAutoWidth ? "true" : "false"}
                       data-hide-values={chartLayout().hideValues ? "true" : "false"}
-                      style={{
-                        "--voka-chart-min-w":
-                          chartLayout().minWidthPx > 0
-                            ? `${chartLayout().minWidthPx}px`
-                            : "0px",
-                        "max-width":
-                          chartLayout().maxWidthPx !== null
-                            ? `${chartLayout().maxWidthPx}px`
-                            : undefined,
-                        "--voka-axis-font-size": `${chartLayout().axisFontPx}px`,
-                        "--voka-axis-offset-y": `${chartLayout().axisOffsetYPx}px`,
-                        "--voka-value-font-size": `${chartLayout().valueFontPx}px`,
-                        "--voka-value-offset-y": `-${chartLayout().valueOffsetYPx}px`,
-                      }}
+                      style={{ "min-width": `${chartLayout().minWidthPx}px` }}
                     >
                       <BarChart
                         orientation="vertical"
@@ -845,7 +886,6 @@ export function StatsView(props: StatsViewProps): JSX.Element {
                         }
                         formatValue={(value) => String(value)}
                         height={chartLayout().height}
-                        barWidth={chartLayout().barWidth}
                         onBarSelect={(item) => {
                           const match = activityHistory().find((day) => day.date === item.id);
                           if (match) setSelectedDay(match);
