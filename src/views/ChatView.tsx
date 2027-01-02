@@ -494,7 +494,8 @@ export function ChatView(props: ChatViewProps): JSX.Element {
         aria-label="Recent chats"
         style={sessionsCollapsed() ? undefined : { width: `${effectiveSidebarWidth()}px` }}
         class={cn(
-          "relative hidden min-h-0 shrink-0 border-r border-border bg-card/40 md:flex",
+          // The bottom padding keeps the floating VAD button off the session list.
+          "relative hidden min-h-0 shrink-0 border-r border-border bg-card/40 pb-20 md:flex",
           sessionsCollapsed() && "w-12",
         )}
       >
