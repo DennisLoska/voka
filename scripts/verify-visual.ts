@@ -5927,7 +5927,22 @@ export async function runVisualVerification(
         await page.locator('[data-testid="chat-page-view"]').waitFor({ state: "visible" });
         await waitForStableFrame(page);
 
-        const floatingVadVisible = await page.locator("[data-floating-vad-button]").isVisible();
+        const vadBox = await page.locator("[data-floating-vad-button]").boundingBox();
+        const coveredByVad: string[] = [];
+        for (const selector of [".voka-chat-composer", ".voka-chat-sessions"]) {
+          const element = page.locator(`${selector}:visible`).first();
+          const target = (await element.count()) ? await element.boundingBox() : null;
+          if (
+            vadBox &&
+            target &&
+            vadBox.x < target.x + target.width &&
+            vadBox.x + vadBox.width > target.x &&
+            vadBox.y < target.y + target.height &&
+            vadBox.y + vadBox.height > target.y
+          ) {
+            coveredByVad.push(selector);
+          }
+        }
         const textarea = page.locator(".voka-chat-composer textarea").first();
         await textarea.fill("Explain");
         const micBtn = page.locator('.voka-chat-composer button[aria-label="Start voice input"]');
@@ -5985,8 +6000,8 @@ export async function runVisualVerification(
         const voiceDiag = diagnostics.snapshot();
         const voiceFailures = evaluateBaseFailures(recordingLayout, voiceDarkTheme, voiceDiag);
 
-        if (floatingVadVisible) {
-          voiceFailures.push("Floating VAD button covers the chat composer on /chat");
+        if (coveredByVad.length > 0) {
+          voiceFailures.push(`Floating VAD button covers ${coveredByVad.join(", ")} on /chat`);
         }
         if (finalDraft !== "Explain idempotency keys in APIs") {
           voiceFailures.push(

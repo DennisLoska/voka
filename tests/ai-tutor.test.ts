@@ -722,12 +722,36 @@ describe("SQLite AI settings persistence across DB reopen", () => {
     // The choice goes first, ahead of the saved ladder.
     expect(migrate(pin, JSON.stringify([other, pin]))).toBe(JSON.stringify([pin, other]));
     expect(migrate(pin, null)).toBe(JSON.stringify([pin]));
-    // A choice whose provider is gone leaves the saved ladder as it was.
-    expect(migrate(gone, JSON.stringify([other]))).toBe(JSON.stringify([other]));
-    // A saved step whose provider is gone must not disable the choice.
-    expect(migrate(pin, JSON.stringify([gone]))).toBe(JSON.stringify([pin]));
+    // A step whose provider is gone stays saved; the kit skips it.
+    expect(migrate(gone, JSON.stringify([other]))).toBe(JSON.stringify([gone, other]));
+    expect(migrate(pin, JSON.stringify([gone]))).toBe(JSON.stringify([pin, gone]));
     // A damaged ladder row does not stop the server from starting.
     expect(migrate(pin, "{bad")).toBe(JSON.stringify([pin]));
+  });
+
+  test("skips only the unavailable step of a saved ladder", async () => {
+    const db = openDb(":memory:");
+    try {
+      const saved = [
+        { provider: "lmstudio", model: "local-model" },
+        { provider: "openai", model: "gpt-6-luna" },
+      ];
+      createSqliteAiSettingsStore(db).saveLadder(undefined, {
+        capability: "chat",
+        expectedRevision: "0",
+        routes: saved,
+      });
+      const app = createApp(
+        { VOKA_DB_PATH: ":memory:", ANTHROPIC_API_KEY: "a", OPENAI_API_KEY: "o" },
+        { db, autoSeed: false },
+      );
+      const res = await app.fetch(new Request("http://127.0.0.1:3010/api/ai/settings"));
+      const chat = ((await res.json()) as AiSettingsSnapshot).capabilities.chat!;
+      expect(chat.ladder?.saved).toEqual(saved);
+      expect(chat.effective).toEqual({ provider: "openai", model: "gpt-6-luna" });
+    } finally {
+      db.close();
+    }
   });
 
   test("keeps a pre-0.16 voice override as the speech-to-text ladder", () => {

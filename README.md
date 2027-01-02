@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/Hono-4.x-E36002?style=flat-square&logo=hono&logoColor=white" alt="Hono 4.x" />
   <img src="https://img.shields.io/badge/SQLite-bun%3Asqlite-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite (bun:sqlite)" />
   <img src="https://img.shields.io/badge/FSRS--5-Spaced%20Repetition-6366F1?style=flat-square" alt="FSRS-5 Spaced Repetition" />
-  <a href="https://pelen.dev"><img src="https://img.shields.io/badge/%40pelen%2Fkit-0.16.0-0EA5E9?style=flat-square" alt="@pelen/kit 0.16.0" /></a>
+  <a href="https://pelen.dev"><img src="https://img.shields.io/badge/%40pelen%2Fkit-0.16.1-0EA5E9?style=flat-square" alt="@pelen/kit 0.16.1" /></a>
   <img src="https://img.shields.io/badge/Biome-lint-60A5FA?style=flat-square&logo=biome&logoColor=white" alt="Biome lint" />
 </p>
 

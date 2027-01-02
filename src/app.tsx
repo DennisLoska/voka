@@ -665,13 +665,8 @@ function AppContent(): JSX.Element {
       {/* Global Floating Voice Activity Detection (VAD) toggle and Alt+V shortcut */}
       <FloatingVadButton
         controller={voice}
-        // The chat composers carry their own toggle; the floating button would cover them.
-        // Hidden, it keeps the keyboard shortcut.
-        hidden={
-          isFullChatRoute() ||
-          (chatOpen() && isMobileViewport()) ||
-          Boolean(glossaryInspectedCard())
-        }
+        // A Glossary card sheet has its own launcher. Hidden, the button keeps its shortcut.
+        hidden={Boolean(glossaryInspectedCard())}
         bottomOffset={reviewLauncherBottomOffset()}
       />
 

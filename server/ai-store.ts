@@ -261,14 +261,10 @@ export function createSqliteAiSettingsStore<Ctx = undefined>(
 
 /**
  * Removes the pre-0.16 model overrides from `ai_settings`. A saved choice becomes the first step of
- * that capability's fallback ladder, which is now the only way to choose a model. The router rejects
- * a whole ladder for one unusable step, so `isUsable` picks what was in effect before: the choice
- * with the saved ladder, else the choice alone, else (the choice itself is unusable) the ladder.
+ * that capability's fallback ladder, which is now the only way to choose a model. A step whose
+ * provider is unavailable is skipped, so the saved steps stay as they are behind the choice.
  */
-export function migrateModelOverrides(
-  db: Database,
-  isUsable: (capability: AiCapability, routes: readonly AiRoute[]) => boolean,
-): void {
+export function migrateModelOverrides(db: Database): void {
   const pins = [
     ["model_override", "chat"],
     ["voice_override", "transcription"],
@@ -286,7 +282,7 @@ export function migrateModelOverrides(
       const row = readPin.get(key);
       if (!row) continue;
       const [pin] = parseRoutesJson(`[${row.value_json}]`) ?? [];
-      if (pin && isUsable(capability, [pin])) {
+      if (pin) {
         const scope = ladderScope(capability);
         const ladder = readLadder.get(scope);
         const saved = parseRoutesJson(ladder?.routes_json ?? null) ?? [];
@@ -301,7 +297,7 @@ export function migrateModelOverrides(
         ).run(
           scope,
           (ladder?.revision ?? 0) + 1,
-          JSON.stringify(isUsable(capability, merged) ? merged : [pin]),
+          JSON.stringify(merged),
           new Date().toISOString(),
         );
       }
